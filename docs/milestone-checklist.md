@@ -11,9 +11,9 @@ marked with its actual status and the evidence that supports it. Version remains
 | Branch | `main` |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
-| Latest verified code commit | `bfffc79` |
-| Latest verified CI run | `49648561303` (passed) |
-| Local suite at that commit | 343 tests: 289 library + 52 binary + 2 integration, zero failures |
+| Latest verified code commit | `e6c7c3a` |
+| Latest verified CI run | `49655124113` (passed) |
+| Local suite at that commit | 344 tests: 289 library + 53 binary + 2 integration, zero failures |
 
 ## Gate matrix
 
@@ -43,6 +43,9 @@ Status: **Done**, **Done with documented limit**, **Blocked** (platform), **Open
 | Alerts and notifications | Done with documented limit | Rules with hysteresis/duration/cooldown, enable/disable/delete, acknowledgment, opt-in desktop notifications; GPUI test | No per-rule device/metric editor |
 | Process history | Done | Bounded `ProcessHistoryStore` (PID + start time identity), pin/unpin UI, GPUI test | - |
 | Verification | Done | `fmt`, `clippy -D warnings`, 343 tests, docs with `-D warnings`, release build, native startup, CI green on `bfffc79` | See accepted blockers |
+
+All remaining gates are the platform blockers below; there is no open testable
+implementation work recorded in this matrix.
 
 ## Accepted platform blockers
 
