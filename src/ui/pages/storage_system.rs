@@ -405,6 +405,49 @@ impl HardwareScopeApp {
                             )),
                     ),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(self.tr("history.recording_name")),
+                    )
+                    .child({
+                        let cursor = self.view.recording_name.cursor;
+                        let mut rendered = self.view.recording_name.text.clone();
+                        if self.view.recording_name_focused {
+                            rendered.insert(cursor.min(rendered.len()), '▌');
+                        }
+                        div()
+                            .id("recording-name")
+                            .debug_selector(|| "recording-name".to_string())
+                            .flex_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(theme.surface_alt)
+                            .border_1()
+                            .border_color(if self.view.recording_name_focused {
+                                theme.accent
+                            } else {
+                                theme.border
+                            })
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .cursor_text()
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.view.recording_name_focused = true;
+                                window.focus(&app.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(rendered)
+                    }),
+            )
             .child(body)
             .child(
                 div()

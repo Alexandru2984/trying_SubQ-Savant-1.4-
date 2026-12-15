@@ -1575,3 +1575,33 @@ async fn alert_metric_can_be_changed_from_the_interface(cx: &mut TestAppContext)
     let after = app.read_with(cx, |app, _| app.settings.alerts[0].metric);
     assert_ne!(before, after, "the metric chip must change the rule");
 }
+
+#[gpui::test]
+async fn recording_name_is_user_defined(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("rec.sqlite3");
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.storage = Some(Storage::open(&database).unwrap());
+        app.profile_owned = true;
+        app.database_path = database;
+    });
+    click(cx, "nav-HIS");
+    click(cx, "recording-name");
+    for _ in 0.."Recording".len() {
+        cx.simulate_keystrokes("backspace");
+    }
+    cx.simulate_input("Custom recording");
+    // The recording lifecycle itself is covered by storage tests; here the
+    // edited name is what must reach the persisted session.
+    app.update(cx, |app, _| app.toggle_recording());
+    app.update(cx, |app, _| app.toggle_recording());
+    assert_eq!(
+        app.read_with(cx, |app, _| app.sessions[0].label.clone()),
+        "Custom recording"
+    );
+}

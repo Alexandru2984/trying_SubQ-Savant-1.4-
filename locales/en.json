@@ -659,5 +659,6 @@
   "snapshot.import": "Import",
   "snapshot.imported": "Hardware snapshot imported",
   "snapshot.import_failed": "Import failed:",
-  "snapshot.renamed": "Hardware snapshot metadata saved"
+  "snapshot.renamed": "Hardware snapshot metadata saved",
+  "history.recording_name": "Recording name"
 }

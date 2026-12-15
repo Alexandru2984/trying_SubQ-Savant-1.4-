@@ -1614,9 +1614,17 @@ impl HardwareScopeApp {
                     self.settings.recording_metrics.iter().cloned(),
                 )
             };
+            let name = {
+                let trimmed = self.view.recording_name.text.trim();
+                if trimmed.is_empty() {
+                    "Recording".to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            };
             match RecordingSession::start_with_selection(
-                &database_path(),
-                "Manual recording",
+                &self.database_path,
+                &name,
                 self.settings.sampling_interval_ms,
                 Duration::from_millis(500),
                 selection,
@@ -1981,7 +1989,7 @@ impl HardwareScopeApp {
                 session.feed().submit_marker("start", unix_millis());
             } else if self.profile_owned {
                 match RecordingSession::start(
-                    &database_path(),
+                    &self.database_path,
                     "Benchmark telemetry",
                     self.settings.sampling_interval_ms,
                     Duration::from_millis(500),
@@ -3137,6 +3145,39 @@ impl HardwareScopeApp {
                 }
             }
             self.view.snapshot_edit = Some(edit);
+            cx.notify();
+            return;
+        }
+        if self.view.recording_name_focused {
+            let keystroke = &event.keystroke;
+            let extend = keystroke.modifiers.shift;
+            if keystroke.modifiers.control && keystroke.key == "v" {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    self.view.recording_name.paste(&text);
+                }
+                cx.notify();
+                return;
+            }
+            match keystroke.key.as_str() {
+                "escape" | "enter" => self.view.recording_name_focused = false,
+                "backspace" => self.view.recording_name.backspace(),
+                "delete" => self.view.recording_name.delete(),
+                "left" => self.view.recording_name.move_left(extend),
+                "right" => self.view.recording_name.move_right(extend),
+                "home" => self.view.recording_name.home(extend),
+                "end" => self.view.recording_name.end(extend),
+                "space" => self.view.recording_name.insert(" "),
+                _ => {
+                    if let Some(character) = &keystroke.key_char
+                        && !keystroke.modifiers.control
+                        && !keystroke.modifiers.alt
+                    {
+                        self.view.recording_name.insert(character);
+                    }
+                }
+            }
             cx.notify();
             return;
         }

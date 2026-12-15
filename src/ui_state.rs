@@ -518,6 +518,9 @@ pub struct ViewState {
     pub session_edit: Option<SessionEdit>,
     /// Inline saved-snapshot name/description editor (reuses the same shape).
     pub snapshot_edit: Option<SessionEdit>,
+    /// Name used when starting a new recording.
+    pub recording_name: TextInput,
+    pub recording_name_focused: bool,
     /// Ctrl+K command palette.
     pub command_palette_open: bool,
     pub command_query: String,
@@ -556,6 +559,8 @@ impl Default for ViewState {
             benchmark_compare: Vec::new(),
             session_edit: None,
             snapshot_edit: None,
+            recording_name: TextInput::new("Recording"),
+            recording_name_focused: false,
             command_palette_open: false,
             command_query: String::new(),
             command_index: 0,
