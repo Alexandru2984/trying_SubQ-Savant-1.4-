@@ -1654,6 +1654,16 @@ impl HardwareScopeApp {
                                     cx.notify();
                                 }),
                             ))
+                            .child(tagged_chip(
+                                theme,
+                                "HTML",
+                                "history-export-html",
+                                false,
+                                cx.listener(|app, _, _, cx| {
+                                    app.export_comparison(ReportFormat::Html);
+                                    cx.notify();
+                                }),
+                            ))
                         },
                     ),
             )
