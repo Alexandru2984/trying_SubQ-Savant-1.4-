@@ -678,30 +678,47 @@ impl HardwareScopeApp {
             .child({
                 let mut table = div().flex().flex_col().gap_1();
                 for (workload, points) in self.scaling_summary() {
+                    let maximum = points
+                        .iter()
+                        .map(|(_, throughput, _, _)| *throughput)
+                        .fold(0.0, f64::max)
+                        .max(1.0);
+                    let mut rows = div().flex().flex_col().gap_1();
+                    for (threads, throughput, relative, efficiency) in points {
+                        rows = rows.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(9.0))
+                                .font_family(theme.mono_font.clone())
+                                .text_color(theme.text_faint)
+                                .child(div().w(px(56.0)).child(format!("{threads}T")))
+                                .child(div().w(px(150.0)).child(bar(
+                                    theme,
+                                    Some(throughput / maximum),
+                                    theme.chart_cpu,
+                                )))
+                                .child(div().w(px(90.0)).child(format!("{throughput:.0}/s")))
+                                .child(div().child(format!(
+                                    "×{:.2} · {:.0}%",
+                                    relative.unwrap_or(0.0),
+                                    efficiency.unwrap_or(0.0) * 100.0
+                                ))),
+                        );
+                    }
                     table = table.child(
                         div()
                             .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap_3()
-                            .text_size(px(9.5))
-                            .font_family(theme.mono_font.clone())
-                            .text_color(theme.text_faint)
+                            .flex_col()
+                            .gap_1()
                             .child(
                                 div()
-                                    .w(px(110.0))
+                                    .text_size(px(9.5))
                                     .text_color(theme.text_muted)
                                     .child(workload),
                             )
-                            .children(points.into_iter().map(
-                                |(threads, throughput, relative, efficiency)| {
-                                    div().child(format!(
-                                        "{threads}T {throughput:.0}/s ×{:.2} ({:.0}%)",
-                                        relative.unwrap_or(0.0),
-                                        efficiency.unwrap_or(0.0) * 100.0
-                                    ))
-                                },
-                            )),
+                            .child(rows),
                     );
                 }
                 table
