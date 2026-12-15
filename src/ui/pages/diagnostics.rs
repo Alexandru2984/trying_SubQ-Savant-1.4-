@@ -49,6 +49,33 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
+                        "NAME",
+                        format!("snap-name-{index}"),
+                        self.view
+                            .snapshot_edit
+                            .as_ref()
+                            .is_some_and(|edit| edit.id == id && edit.field == SessionField::Name),
+                        cx.listener(move |app, _, window, cx| {
+                            app.start_snapshot_edit(id, SessionField::Name);
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "DESC",
+                        format!("snap-desc-{index}"),
+                        self.view.snapshot_edit.as_ref().is_some_and(|edit| {
+                            edit.id == id && edit.field == SessionField::Description
+                        }),
+                        cx.listener(move |app, _, window, cx| {
+                            app.start_snapshot_edit(id, SessionField::Description);
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
                         if armed {
                             self.tr("snapshot.confirm_delete")
                         } else {
@@ -62,6 +89,40 @@ impl HardwareScopeApp {
                         }),
                     )),
             );
+            if let Some(edit) = &self.view.snapshot_edit
+                && edit.id == id
+            {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .bg(theme.surface_alt)
+                        .rounded_md()
+                        .child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                            self.tr(match edit.field {
+                                SessionField::Name => "history.name",
+                                SessionField::Description => "history.description",
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_family(theme.mono_font.clone())
+                                .text_size(px(10.5))
+                                .text_color(theme.text)
+                                .child(format!("{}▌", edit.input.text)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(theme.text_faint)
+                                .child(self.tr("history.edit_hint")),
+                        ),
+                );
+            }
         }
         let summary = self
             .snapshot_comparison

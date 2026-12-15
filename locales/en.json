@@ -658,5 +658,6 @@
   "backup.restoring": "Restoring profile into an isolated directory...",
   "snapshot.import": "Import",
   "snapshot.imported": "Hardware snapshot imported",
-  "snapshot.import_failed": "Import failed:"
+  "snapshot.import_failed": "Import failed:",
+  "snapshot.renamed": "Hardware snapshot metadata saved"
 }

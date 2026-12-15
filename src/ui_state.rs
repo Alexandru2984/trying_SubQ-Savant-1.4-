@@ -516,6 +516,8 @@ pub struct ViewState {
     pub benchmark_compare: Vec<usize>,
     /// Inline recording name/description editor.
     pub session_edit: Option<SessionEdit>,
+    /// Inline saved-snapshot name/description editor (reuses the same shape).
+    pub snapshot_edit: Option<SessionEdit>,
     /// Ctrl+K command palette.
     pub command_palette_open: bool,
     pub command_query: String,
@@ -553,6 +555,7 @@ impl Default for ViewState {
             workspace_rename: None,
             benchmark_compare: Vec::new(),
             session_edit: None,
+            snapshot_edit: None,
             command_palette_open: false,
             command_query: String::new(),
             command_index: 0,

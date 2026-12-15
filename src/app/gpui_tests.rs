@@ -1462,3 +1462,37 @@ async fn recorded_sessions_can_be_compared_from_history(cx: &mut TestAppContext)
         Some(b)
     );
 }
+
+#[gpui::test]
+async fn snapshot_metadata_can_be_renamed(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.storage = Some(Storage::in_memory().unwrap());
+        app.profile_owned = true;
+    });
+    click(cx, "nav-OS");
+    click(cx, "action-Save snapshot");
+    let original = app.read_with(cx, |app, _| app.saved_snapshots[0].name.clone());
+    click(cx, "snap-name-0");
+    for _ in 0..original.chars().count() {
+        cx.simulate_keystrokes("backspace");
+    }
+    cx.simulate_input("Renamed snapshot");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.saved_snapshots[0].name.clone()),
+        "Renamed snapshot"
+    );
+    assert_eq!(
+        app.read_with(cx, |app, _| {
+            app.storage.as_ref().unwrap().snapshots().unwrap()[0]
+                .name
+                .clone()
+        }),
+        "Renamed snapshot"
+    );
+}

@@ -658,5 +658,6 @@
   "backup.restoring": "Se restaurează profilul într-un director izolat...",
   "snapshot.import": "Importă",
   "snapshot.imported": "Snapshot hardware importat",
-  "snapshot.import_failed": "Importul a eșuat:"
+  "snapshot.import_failed": "Importul a eșuat:",
+  "snapshot.renamed": "Metadatele snapshot-ului au fost salvate"
 }

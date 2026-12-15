@@ -1721,6 +1721,58 @@ impl HardwareScopeApp {
         }
     }
 
+    pub(crate) fn start_snapshot_edit(
+        &mut self,
+        id: i64,
+        field: hardwarescope::ui_state::SessionField,
+    ) {
+        use hardwarescope::ui_state::{SessionEdit, SessionField, TextInput};
+        let Some(saved) = self.saved_snapshots.iter().find(|saved| saved.id == id) else {
+            return;
+        };
+        let text = match field {
+            SessionField::Name => saved.name.clone(),
+            SessionField::Description => saved.description.clone(),
+        };
+        self.view.snapshot_edit = Some(SessionEdit {
+            id,
+            field,
+            input: TextInput::new(text),
+        });
+        self.view.search_focused = false;
+    }
+
+    pub(crate) fn commit_snapshot_edit(&mut self) {
+        use hardwarescope::ui_state::SessionField;
+        let Some(edit) = self.view.snapshot_edit.take() else {
+            return;
+        };
+        let Some(saved) = self
+            .saved_snapshots
+            .iter()
+            .find(|saved| saved.id == edit.id)
+            .cloned()
+        else {
+            return;
+        };
+        let (name, description) = match edit.field {
+            SessionField::Name => (edit.input.text, saved.description),
+            SessionField::Description => (saved.name, edit.input.text),
+        };
+        let outcome = self
+            .storage
+            .as_mut()
+            .map(|storage| storage.rename_snapshot(edit.id, &name, &description));
+        match outcome {
+            Some(Ok(_)) => {
+                self.reload_snapshots();
+                self.status_message = self.tr("snapshot.renamed").to_string();
+            }
+            Some(Err(error)) => self.status_message = format!("Rename failed: {error}"),
+            None => self.status_message = "Local storage is unavailable".to_string(),
+        }
+    }
+
     pub(crate) fn preview_retention(&mut self) {
         let Some(storage) = &self.storage else {
             return;
@@ -2937,6 +2989,41 @@ impl HardwareScopeApp {
                 }
             }
             self.view.session_edit = Some(edit);
+            cx.notify();
+            return;
+        }
+        if let Some(mut edit) = self.view.snapshot_edit.clone() {
+            let keystroke = &event.keystroke;
+            let extend = keystroke.modifiers.shift;
+            match keystroke.key.as_str() {
+                "enter" => {
+                    self.view.snapshot_edit = Some(edit);
+                    self.commit_snapshot_edit();
+                    cx.notify();
+                    return;
+                }
+                "escape" => {
+                    self.view.snapshot_edit = None;
+                    cx.notify();
+                    return;
+                }
+                "backspace" => edit.input.backspace(),
+                "delete" => edit.input.delete(),
+                "left" => edit.input.move_left(extend),
+                "right" => edit.input.move_right(extend),
+                "home" => edit.input.home(extend),
+                "end" => edit.input.end(extend),
+                "space" => edit.input.insert(" "),
+                _ => {
+                    if let Some(character) = &keystroke.key_char
+                        && !keystroke.modifiers.control
+                        && !keystroke.modifiers.alt
+                    {
+                        edit.input.insert(character);
+                    }
+                }
+            }
+            self.view.snapshot_edit = Some(edit);
             cx.notify();
             return;
         }
