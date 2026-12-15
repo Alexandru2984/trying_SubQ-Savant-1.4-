@@ -16,6 +16,7 @@ pub mod inventory;
 pub mod metrics;
 pub mod model;
 pub mod platform;
+pub mod process_history;
 pub mod profile_lock;
 pub mod report;
 pub mod sampling;
