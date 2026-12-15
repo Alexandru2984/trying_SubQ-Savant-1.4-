@@ -49,6 +49,77 @@ const MAX_TRACKED_METRICS: usize = 512;
 /// Pending SMART query: result channel and the worker to join.
 type SmartQuery = (Receiver<(String, SmartData)>, JoinHandle<()>);
 
+/// Result of one background historical query. Primary and comparison series
+/// are fetched together so one generation identifies one complete request.
+#[derive(Debug)]
+pub(crate) struct HistoryQuery {
+    pub generation: u64,
+    pub session_id: i64,
+    pub metrics: Option<Vec<String>>,
+    pub series: Option<Vec<hardwarescope::history::SeriesPoint>>,
+    pub summary: Option<hardwarescope::storage::MetricSummary>,
+    pub compare_series: Option<Vec<hardwarescope::history::SeriesPoint>>,
+    pub compare_summary: Option<hardwarescope::storage::MetricSummary>,
+    pub error: Option<String>,
+}
+
+/// One complete historical query payload.
+type HistoryPayload = (
+    Vec<String>,
+    Option<Vec<hardwarescope::history::SeriesPoint>>,
+    Option<hardwarescope::storage::MetricSummary>,
+    Option<Vec<hardwarescope::history::SeriesPoint>>,
+    Option<hardwarescope::storage::MetricSummary>,
+);
+
+/// Historical analysis state. Only one query is outstanding at a time and
+/// results from an older generation are discarded.
+#[derive(Debug, Default)]
+pub(crate) struct RecordingAnalysis {
+    pub session_id: Option<i64>,
+    pub compare_session_id: Option<i64>,
+    pub metrics: Vec<String>,
+    pub selected_metric: Option<String>,
+    pub series: Vec<hardwarescope::history::SeriesPoint>,
+    pub compare_series: Vec<hardwarescope::history::SeriesPoint>,
+    pub summary: Option<hardwarescope::storage::MetricSummary>,
+    pub compare_summary: Option<hardwarescope::storage::MetricSummary>,
+    pub loading: bool,
+    pub error: Option<String>,
+    generation: u64,
+    deferred: Option<(i64, Option<i64>, Option<String>)>,
+}
+
+impl RecordingAnalysis {
+    /// Apply a current-generation result. Returns a metric to query when a
+    /// metric list arrived without a selection.
+    pub(crate) fn accept(&mut self, result: HistoryQuery) -> Option<(i64, String)> {
+        if result.generation != self.generation {
+            return None;
+        }
+        self.loading = false;
+        self.error = result.error;
+        if let Some(metrics) = result.metrics {
+            self.metrics = metrics;
+        }
+        if let Some(series) = result.series {
+            self.series = series;
+            self.summary = result.summary;
+        }
+        if let Some(series) = result.compare_series {
+            self.compare_series = series;
+            self.compare_summary = result.compare_summary;
+        }
+        if self.selected_metric.is_none()
+            && let Some(first) = self.metrics.first().cloned()
+        {
+            self.selected_metric = Some(first.clone());
+            return Some((result.session_id, first));
+        }
+        None
+    }
+}
+
 /// Directory that a native file prompt can select.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DestinationKind {
@@ -150,6 +221,9 @@ pub struct HardwareScopeApp {
     inventory_pending: Option<Receiver<Inventory>>,
     inventory_handle: Option<JoinHandle<()>>,
     settings_path: std::path::PathBuf,
+    pub(crate) analysis: RecordingAnalysis,
+    history_pending: Option<(Receiver<HistoryQuery>, JoinHandle<()>)>,
+    pub(crate) database_path: PathBuf,
     pub(crate) report: ReportUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
@@ -277,6 +351,9 @@ impl HardwareScopeApp {
             inventory_pending: None,
             inventory_handle: None,
             settings_path: settings_path(),
+            analysis: RecordingAnalysis::default(),
+            history_pending: None,
+            database_path: database_path(),
             report: ReportUi::new(),
             theme,
             system_prefers_dark,
@@ -449,6 +526,25 @@ impl HardwareScopeApp {
                 state => format!("{device}: {}", self.tr(state_key(state))),
             };
             self.smart.insert(device, data);
+            changed = true;
+        }
+
+        // Background historical query: discard obsolete generations.
+        let received = self
+            .history_pending
+            .as_ref()
+            .and_then(|(receiver, _)| receiver.try_recv().ok());
+        if let Some(result) = received {
+            if let Some((_, handle)) = self.history_pending.take() {
+                let _ = handle.join();
+            }
+            let follow_up = self.analysis.accept(result);
+            if let Some((session, metric)) = follow_up {
+                let compare = self.analysis.compare_session_id;
+                self.request_history_query(session, compare, Some(metric));
+            } else if let Some((session, compare, metric)) = self.analysis.deferred.take() {
+                self.spawn_history_query(session, compare, metric);
+            }
             changed = true;
         }
 
@@ -630,6 +726,160 @@ impl HardwareScopeApp {
         self.settings.validate();
         self.apply_sampling_config();
         self.persist();
+    }
+
+    fn spawn_history_query(
+        &mut self,
+        session_id: i64,
+        compare_session_id: Option<i64>,
+        metric: Option<String>,
+    ) {
+        let generation = self.analysis.generation;
+        let database = self.database_path.clone();
+        let worker_metric = metric.clone();
+        let (sender, receiver) = channel();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-history".to_string())
+            .spawn(move || {
+                let result = (|| -> Result<HistoryPayload, String> {
+                    let storage =
+                        Storage::open_read_only(&database).map_err(|error| error.to_string())?;
+                    let metrics: Vec<String> = storage
+                        .session_metrics(session_id)
+                        .map_err(|error| error.to_string())?
+                        .into_iter()
+                        .map(|(metric, _)| metric)
+                        .collect();
+                    let Some(metric) = &worker_metric else {
+                        return Ok((metrics, None, None, None, None));
+                    };
+                    let series = storage
+                        .query_series(
+                            session_id,
+                            metric,
+                            0,
+                            hardwarescope::storage::MAX_TIMESTAMP_MS,
+                            2000,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    let summary = storage
+                        .metric_summary(session_id, metric)
+                        .map_err(|error| error.to_string())?;
+                    let (compare_series, compare_summary) = match compare_session_id {
+                        Some(other) => {
+                            let series = storage
+                                .query_series(
+                                    other,
+                                    metric,
+                                    0,
+                                    hardwarescope::storage::MAX_TIMESTAMP_MS,
+                                    2000,
+                                )
+                                .map_err(|error| error.to_string())?;
+                            let summary = storage
+                                .metric_summary(other, metric)
+                                .map_err(|error| error.to_string())?;
+                            (Some(series), Some(summary))
+                        }
+                        None => (None, None),
+                    };
+                    Ok((
+                        metrics,
+                        Some(series),
+                        Some(summary),
+                        compare_series,
+                        compare_summary,
+                    ))
+                })();
+                let payload = match result {
+                    Ok((metrics, series, summary, compare_series, compare_summary)) => {
+                        HistoryQuery {
+                            generation,
+                            session_id,
+                            metrics: Some(metrics),
+                            series,
+                            summary,
+                            compare_series,
+                            compare_summary,
+                            error: None,
+                        }
+                    }
+                    Err(error) => HistoryQuery {
+                        generation,
+                        session_id,
+                        metrics: None,
+                        series: None,
+                        summary: None,
+                        compare_series: None,
+                        compare_summary: None,
+                        error: Some(error),
+                    },
+                };
+                let _ = sender.send(payload);
+            })
+            .ok();
+        if let Some(handle) = handle {
+            self.history_pending = Some((receiver, handle));
+        }
+    }
+
+    fn request_history_query(
+        &mut self,
+        session_id: i64,
+        compare_session_id: Option<i64>,
+        metric: Option<String>,
+    ) {
+        self.analysis.generation += 1;
+        self.analysis.loading = true;
+        self.analysis.error = None;
+        if self.history_pending.is_some() {
+            self.analysis.deferred = Some((session_id, compare_session_id, metric));
+        } else {
+            self.spawn_history_query(session_id, compare_session_id, metric);
+        }
+    }
+
+    pub(crate) fn open_recording(&mut self, session_id: i64) {
+        let generation = self.analysis.generation + 1;
+        self.analysis = RecordingAnalysis {
+            session_id: Some(session_id),
+            generation,
+            loading: true,
+            ..RecordingAnalysis::default()
+        };
+        self.request_history_query(session_id, None, None);
+    }
+
+    pub(crate) fn close_recording(&mut self) {
+        let generation = self.analysis.generation + 1;
+        self.analysis = RecordingAnalysis {
+            generation,
+            ..RecordingAnalysis::default()
+        };
+    }
+
+    pub(crate) fn select_history_metric(&mut self, metric: String) {
+        let Some(session) = self.analysis.session_id else {
+            return;
+        };
+        self.analysis.selected_metric = Some(metric.clone());
+        self.request_history_query(session, self.analysis.compare_session_id, Some(metric));
+    }
+
+    pub(crate) fn compare_recording(&mut self, session_id: i64) {
+        let Some(session) = self.analysis.session_id else {
+            return;
+        };
+        self.analysis.compare_session_id = Some(session_id);
+        if let Some(metric) = self.analysis.selected_metric.clone() {
+            self.request_history_query(session, Some(session_id), Some(metric));
+        }
+    }
+
+    pub(crate) fn stop_comparing(&mut self) {
+        self.analysis.compare_session_id = None;
+        self.analysis.compare_series.clear();
+        self.analysis.compare_summary = None;
     }
 
     pub(crate) fn handle_chart_event(&mut self, id: &str, event: crate::ui::charts::ChartEvent) {
@@ -1765,6 +2015,9 @@ impl Drop for HardwareScopeApp {
         if let Some(handle) = self.inventory_handle.take() {
             let _ = handle.join();
         }
+        if let Some((_, handle)) = self.history_pending.take() {
+            let _ = handle.join();
+        }
         // 4. Stop forwarding samples, then flush and close the recording.
         if let Some(engine) = &mut self.engine {
             let _ = engine.stop_recording_sync(Duration::from_secs(2));
@@ -1794,6 +2047,51 @@ mod tests {
             "DejaVu Sans"
         );
         assert_eq!(pick_font(&[], &["Missing"], "Fallback"), "Fallback");
+    }
+
+    #[test]
+    fn obsolete_history_results_are_rejected() {
+        let mut analysis = RecordingAnalysis {
+            generation: 5,
+            session_id: Some(1),
+            ..RecordingAnalysis::default()
+        };
+        let obsolete = HistoryQuery {
+            generation: 4,
+            session_id: 1,
+            metrics: Some(vec!["m".to_string()]),
+            series: Some(vec![hardwarescope::history::SeriesPoint {
+                at_ms: 1,
+                value: Some(9.0),
+            }]),
+            summary: None,
+            compare_series: None,
+            compare_summary: None,
+            error: None,
+        };
+        assert!(analysis.accept(obsolete).is_none());
+        assert!(
+            analysis.metrics.is_empty(),
+            "obsolete result must not be applied"
+        );
+
+        let current = HistoryQuery {
+            generation: 5,
+            session_id: 1,
+            metrics: Some(vec!["m".to_string()]),
+            series: Some(vec![hardwarescope::history::SeriesPoint {
+                at_ms: 2,
+                value: Some(3.0),
+            }]),
+            summary: None,
+            compare_series: None,
+            compare_summary: None,
+            error: None,
+        };
+        let follow = analysis.accept(current);
+        assert_eq!(analysis.metrics, vec!["m".to_string()]);
+        assert_eq!(analysis.series[0].value, Some(3.0));
+        assert_eq!(follow, Some((1, "m".to_string())));
     }
 
     #[test]
@@ -1889,6 +2187,9 @@ mod gpui_tests {
                 "hardwarescope-gpui-test-{}.json",
                 std::process::id()
             )),
+            analysis: RecordingAnalysis::default(),
+            history_pending: None,
+            database_path: std::env::temp_dir().join("hardwarescope-gpui-test.sqlite3"),
             report: ReportUi::new(),
             theme,
             system_prefers_dark: true,

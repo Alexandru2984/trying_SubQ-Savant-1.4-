@@ -116,3 +116,10 @@ profile ownership and recording reliability.
 - **HS-21 session listing**: bounded `sessions_page` with escaped search, status filter, stable newest-first ordering and total count; tests for pagination, literal `%`, filters and clamped limits.
 - **HS-22 duplicate observations**: explicit `ON CONFLICT ... DO UPDATE` upsert (no delete/reinsert); submitted observations are distinguished from distinct stored rows and `RecordingStatus::stored_rows` records the latter after close. Regression test.
 - Latest local suite: 254 tests (230 library + 24 binary), all passing.
+
+## 0.5.0 continuation - history workspace
+
+- **HS-23 query cancellation**: one bounded background History worker; generation-based obsolete-result rejection; a single deferred request replaces rapid clicks. Deterministic `obsolete_history_results_are_rejected` test.
+- **Native History analysis**: session OPEN action, metric chips from the stored session, interactive historical chart reusing the Phase A component, exact per-metric summary (samples/valid/missing/min/max/mean), and two-session comparison with independent summaries. Queries use the read-only SQLite connection on a worker thread.
+- Still missing from Phase B: recording metric selection before recording, raw CSV/JSON/HTML comparison exports, storage-management preview, restart acceptance.
+- Latest suite: 255 tests (230 library + 25 binary), all passing.

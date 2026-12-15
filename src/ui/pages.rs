@@ -1365,6 +1365,218 @@ impl HardwareScopeApp {
             .child(list)
     }
 
+    fn history_analysis_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let analysis = &self.analysis;
+        let session = analysis.session_id.unwrap_or(0);
+        let mut metric_chips = div().flex().flex_wrap().gap_2();
+        for metric in &analysis.metrics {
+            let value = metric.clone();
+            metric_chips = metric_chips.child(chip(
+                theme,
+                metric.clone(),
+                analysis.selected_metric.as_deref() == Some(metric.as_str()),
+                cx.listener(move |app, _, _, cx| {
+                    app.select_history_metric(value.clone());
+                    cx.notify();
+                }),
+            ));
+        }
+        if analysis.metrics.is_empty() {
+            metric_chips = metric_chips.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("history.no_metrics")),
+            );
+        }
+
+        let compare = analysis.compare_session_id;
+        let title = format!(
+            "#{session}{} · {}",
+            compare
+                .map(|other| format!(" vs #{other}"))
+                .unwrap_or_default(),
+            analysis
+                .selected_metric
+                .clone()
+                .unwrap_or_else(|| self.tr("history.no_metric_selected").to_string())
+        );
+        let mut chart_series = Vec::new();
+        let mut legend = Vec::new();
+        if !analysis.series.is_empty() {
+            chart_series.push((analysis.series.clone(), theme.accent));
+            legend.push(("A", theme.accent));
+        }
+        if !analysis.compare_series.is_empty() {
+            chart_series.push((analysis.compare_series.clone(), theme.warning));
+            legend.push(("B", theme.warning));
+        }
+
+        let mut comparison_choices = div().flex().flex_wrap().gap_2();
+        for row in self
+            .sessions
+            .iter()
+            .filter(|row| Some(row.id) != analysis.session_id)
+            .take(8)
+        {
+            let id = row.id;
+            comparison_choices = comparison_choices.child(tagged_chip(
+                theme,
+                format!("#{id} {}", row.label),
+                format!("cmp-{id}"),
+                compare == Some(id),
+                cx.listener(move |app, _, _, cx| {
+                    app.compare_recording(id);
+                    cx.notify();
+                }),
+            ));
+        }
+        if compare.is_some() {
+            comparison_choices = comparison_choices.child(tagged_chip(
+                theme,
+                self.tr("history.stop_compare"),
+                "cmp-stop".to_string(),
+                false,
+                cx.listener(|app, _, _, cx| {
+                    app.stop_comparing();
+                    cx.notify();
+                }),
+            ));
+        }
+
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(section_title(theme, format!("Recording #{session}")))
+                            .when(analysis.loading, |this| {
+                                this.child(badge(theme, self.tr("common.loading"), theme.accent))
+                            }),
+                    )
+                    .child(tagged_chip(
+                        theme,
+                        "CLOSE",
+                        "history-analysis-close".to_string(),
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.close_recording();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .when_some(analysis.error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.danger)
+                        .child(error),
+                )
+            })
+            .child(metric_chips)
+            .when(!chart_series.is_empty(), |this| {
+                this.child(self.chart_card(
+                    theme,
+                    "history-analysis",
+                    title,
+                    chart_series,
+                    legend,
+                    Unit::Count,
+                    cx,
+                ))
+            })
+            .when_some(analysis.summary.clone(), |this, summary| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(kv_value(
+                            theme,
+                            self.tr("history.samples"),
+                            summary.samples.to_string(),
+                        ))
+                        .child(kv_value(theme, "valid", summary.valid.to_string()))
+                        .child(kv_value(theme, "missing", summary.missing.to_string()))
+                        .child(kv_value(
+                            theme,
+                            self.tr("common.min"),
+                            summary
+                                .min
+                                .map(|v| Unit::Count.format(v))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            self.tr("common.max"),
+                            summary
+                                .max
+                                .map(|v| Unit::Count.format(v))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            self.tr("common.avg"),
+                            summary
+                                .average
+                                .map(|v| format!("{v:.4}"))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        )),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(section_title(theme, self.tr("history.compare")))
+                    .child(comparison_choices),
+            )
+            .when_some(analysis.compare_summary.clone(), |this, summary| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(kv_value(theme, "B samples", summary.samples.to_string()))
+                        .child(kv_value(
+                            theme,
+                            "B min",
+                            summary
+                                .min
+                                .map(|v| format!("{v:.4}"))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "B max",
+                            summary
+                                .max
+                                .map(|v| format!("{v:.4}"))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "B avg",
+                            summary
+                                .average
+                                .map(|v| format!("{v:.4}"))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        )),
+                )
+            })
+    }
+
     fn storage_health_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows = div().flex().flex_col();
         for disk in self
@@ -3963,6 +4175,16 @@ impl HardwareScopeApp {
                             }
                         },
                     )))
+                    .child(tagged_chip(
+                        theme,
+                        "OPEN",
+                        format!("open-{id}"),
+                        self.analysis.session_id == Some(id),
+                        cx.listener(move |app, _, _, cx| {
+                            app.open_recording(id);
+                            cx.notify();
+                        }),
+                    ))
                     .child(chip(
                         theme,
                         "CSV",
@@ -4155,6 +4377,9 @@ impl HardwareScopeApp {
                             ),
                     ),
             )
+            .when(self.analysis.session_id.is_some(), |this| {
+                this.child(self.history_analysis_panel(theme, cx))
+            })
             .child(
                 self.panel_with(
                     theme,
