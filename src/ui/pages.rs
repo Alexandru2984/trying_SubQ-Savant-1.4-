@@ -4868,6 +4868,16 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .child(tagged_chip(
+                        theme,
+                        "CORRELATE TELEMETRY",
+                        "correlate-telemetry",
+                        self.benchmark.correlate_telemetry,
+                        cx.listener(|app, _, _, cx| {
+                            app.benchmark.correlate_telemetry = !app.benchmark.correlate_telemetry;
+                            cx.notify();
+                        }),
+                    ))
                     .when(workload.is_gpu(), |this| {
                         this.child(tagged_chip(
                             theme,

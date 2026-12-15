@@ -185,6 +185,9 @@ pub(crate) struct BenchmarkUi {
     pub storage_confirmed: bool,
     pub direct_io: bool,
     pub gpu_software: bool,
+    pub correlate_telemetry: bool,
+    pub telemetry_session: Option<i64>,
+    pub telemetry_started_by_app: bool,
     pub running: bool,
     pub progress: Arc<AtomicU8>,
     pub cancel: Arc<AtomicBool>,
@@ -204,6 +207,9 @@ impl BenchmarkUi {
             storage_confirmed: false,
             direct_io: false,
             gpu_software: false,
+            correlate_telemetry: false,
+            telemetry_session: None,
+            telemetry_started_by_app: false,
             running: false,
             progress: Arc::new(AtomicU8::new(0)),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -503,7 +509,34 @@ impl HardwareScopeApp {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
-        if let Some(result) = received {
+        if let Some(mut result) = received {
+            if self.benchmark.telemetry_session.is_some() {
+                let marker = if result.cancelled {
+                    "cancelled"
+                } else if result.error.is_some() {
+                    "failed"
+                } else {
+                    "completed"
+                };
+                if let Some(session) = &self.recording {
+                    session.feed().submit_marker(marker, unix_millis());
+                }
+            }
+            if let Some(id) = self.benchmark.telemetry_session.take() {
+                result
+                    .notes
+                    .push(format!("correlated telemetry recording #{id}"));
+                if self.benchmark.telemetry_started_by_app {
+                    if let Some(engine) = &mut self.engine {
+                        let _ = engine.stop_recording_sync(Duration::from_secs(5));
+                    }
+                    if let Some(session) = self.recording.take() {
+                        let _ = session.stop();
+                    }
+                    self.reload_sessions();
+                }
+                self.benchmark.telemetry_started_by_app = false;
+            }
             self.benchmark.running = false;
             self.benchmark.receiver = None;
             self.benchmark.error = result.error.clone();
@@ -1773,6 +1806,37 @@ impl HardwareScopeApp {
             direct_io: self.benchmark.direct_io,
             gpu_software: self.benchmark.gpu_software,
         };
+        // Opt-in telemetry correlation reuses the existing recording engine.
+        self.benchmark.telemetry_session = None;
+        self.benchmark.telemetry_started_by_app = false;
+        if self.benchmark.correlate_telemetry {
+            if let Some(session) = &self.recording {
+                self.benchmark.telemetry_session = Some(session.status().session_id);
+                session.feed().submit_marker("start", unix_millis());
+            } else if self.profile_owned {
+                match RecordingSession::start(
+                    &database_path(),
+                    "Benchmark telemetry",
+                    self.settings.sampling_interval_ms,
+                    Duration::from_millis(500),
+                ) {
+                    Ok(session) => {
+                        let id = session.status().session_id;
+                        let feed = session.feed();
+                        if let Some(engine) = &mut self.engine {
+                            engine.start_recording(feed.clone());
+                        }
+                        self.recording = Some(session);
+                        self.benchmark.telemetry_session = Some(id);
+                        self.benchmark.telemetry_started_by_app = true;
+                        feed.submit_marker("start", unix_millis());
+                    }
+                    Err(error) => {
+                        self.status_message = format!("Telemetry correlation unavailable: {error}")
+                    }
+                }
+            }
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU8::new(0));
         let worker_cancel = Arc::clone(&cancel);
@@ -3426,6 +3490,8 @@ mod gpui_tests {
         click(cx, "chip-Storage sequential");
         click(cx, "bench-direct-io");
         assert!(app.read_with(cx, |app, _| app.benchmark.direct_io));
+        click(cx, "correlate-telemetry");
+        assert!(app.read_with(cx, |app, _| app.benchmark.correlate_telemetry));
     }
 
     #[gpui::test]

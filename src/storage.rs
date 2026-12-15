@@ -1190,8 +1190,8 @@ pub struct RecordingFeed {
 impl RecordingFeed {
     /// Submit one batch without blocking. The queue is bounded; overflow is
     /// counted and reported rather than growing memory.
-    pub fn submit(&self, mut samples: Vec<SampleRow>) {
-        samples.retain(|sample| self.selection.allows(&sample.metric_id));
+    /// Enqueue already-filtered samples.
+    fn enqueue(&self, samples: Vec<SampleRow>) {
         if samples.is_empty()
             || self.paused.load(Ordering::Relaxed)
             || self.stopping.load(Ordering::Relaxed)
@@ -1216,6 +1216,21 @@ impl RecordingFeed {
                 }
             }
         }
+    }
+
+    pub fn submit(&self, mut samples: Vec<SampleRow>) {
+        samples.retain(|sample| self.selection.allows(&sample.metric_id));
+        self.enqueue(samples);
+    }
+
+    /// Benchmark lifecycle markers bypass the metric filter so a correlated
+    /// recording always identifies warm-up, measurement and completion.
+    pub fn submit_marker(&self, kind: &str, at_ms: u64) {
+        self.enqueue(vec![SampleRow {
+            metric_id: format!("marker.benchmark.{kind}"),
+            timestamp_ms: at_ms,
+            value: Some(at_ms as f64),
+        }]);
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -1674,6 +1689,38 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.metric_id == "cpu.usage"));
         assert_eq!(selection.selected(), Some(vec!["cpu.usage".to_string()]));
+    }
+
+    #[test]
+    fn benchmark_markers_bypass_the_metric_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("markers.sqlite3");
+        let selection = MetricSelection::from_metrics(["cpu.usage".to_string()]);
+        let session = RecordingSession::start_with_selection(
+            &path,
+            "markers",
+            1000,
+            Duration::from_millis(500),
+            selection,
+        )
+        .unwrap();
+        let feed = session.feed();
+        feed.submit(vec![sample("gpu.usage", 1, Some(1.0))]);
+        feed.submit_marker("start", 10);
+        feed.submit_marker("measurement_end", 20);
+        let status = session.stop();
+        assert_eq!(status.state, RecordingState::Completed);
+        let storage = Storage::open_read_only(&path).unwrap();
+        let rows = storage.session_samples(status.session_id).unwrap();
+        assert_eq!(rows.len(), 2, "only markers, no filtered metric: {rows:?}");
+        assert!(
+            rows.iter()
+                .all(|row| row.metric_id.starts_with("marker.benchmark."))
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.metric_id == "marker.benchmark.start")
+        );
     }
 
     #[test]
