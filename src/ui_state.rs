@@ -497,6 +497,8 @@ pub struct ViewState {
     pub benchmark_delete_armed: bool,
     /// Inline workspace rename: (index, edited name).
     pub workspace_rename: Option<(usize, TextInput)>,
+    /// Indices of benchmark results selected for comparison (max two).
+    pub benchmark_compare: Vec<usize>,
     /// Ctrl+K command palette.
     pub command_palette_open: bool,
     pub command_query: String,
@@ -532,6 +534,7 @@ impl Default for ViewState {
             dashboard_editing: false,
             benchmark_delete_armed: false,
             workspace_rename: None,
+            benchmark_compare: Vec::new(),
             command_palette_open: false,
             command_query: String::new(),
             command_index: 0,

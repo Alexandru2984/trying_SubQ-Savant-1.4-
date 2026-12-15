@@ -635,5 +635,13 @@
   "benchmarks.memory_write": "Memory sequential write",
   "benchmarks.memory_latency_sweep": "Memory latency sweep",
   "benchmarks.storage_random_read": "Storage random read 4 KiB",
-  "benchmarks.storage_random_write": "Storage random write 4 KiB"
+  "benchmarks.storage_random_write": "Storage random write 4 KiB",
+  "benchmarks.comparison": "Result comparison",
+  "benchmarks.select_two_results": "Select two results with COMPARE",
+  "benchmarks.incompatible.workload": "Different workload",
+  "benchmarks.incompatible.version": "Different workload version",
+  "benchmarks.incompatible.unit": "Different measurement unit",
+  "benchmarks.incompatible.threads": "Different thread count",
+  "benchmarks.incompatible.missing": "Missing throughput measurement",
+  "benchmarks.incompatible.zero": "Baseline throughput is zero"
 }

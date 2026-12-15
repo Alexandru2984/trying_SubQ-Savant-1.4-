@@ -8,7 +8,8 @@ use gpui::{
 };
 
 use hardwarescope::alerts::AlertRule;
-use hardwarescope::benchmark::Workload;
+use hardwarescope::bench_suite::{ComparableRun, compare_runs};
+use hardwarescope::benchmark::{BenchmarkResult, Workload};
 use hardwarescope::history::SeriesPoint;
 use hardwarescope::model::snapshot::{DiskKind, ProcessSample, SensorCategory, SensorReading};
 use hardwarescope::model::{Availability, Unit};
@@ -4669,7 +4670,7 @@ impl HardwareScopeApp {
         if self.benchmark.results.is_empty() {
             results = results.child(empty_state(theme, self.tr("benchmarks.no_results")));
         }
-        for result in self.benchmark.results.iter().take(8) {
+        for (index, result) in self.benchmark.results.iter().take(8).enumerate() {
             let rows = vec![
                 (
                     "benchmarks.throughput",
@@ -4759,6 +4760,16 @@ impl HardwareScopeApp {
                                 } else {
                                     theme.success
                                 },
+                            ))
+                            .child(tagged_chip(
+                                theme,
+                                "COMPARE",
+                                format!("compare-{index}"),
+                                self.view.benchmark_compare.contains(&index),
+                                cx.listener(move |app, _, _, cx| {
+                                    app.toggle_benchmark_compare(index);
+                                    cx.notify();
+                                }),
                             )),
                     )
                     .child(self.kv_panel_inner(theme, rows))
@@ -4974,6 +4985,7 @@ impl HardwareScopeApp {
             )
             .child(self.benchmark_suite_panel(theme, cx))
             .child(self.panel_with(theme, "benchmarks.results", None, results))
+            .child(self.benchmark_comparison_panel(theme))
     }
 
     fn benchmark_suite_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5137,6 +5149,88 @@ impl HardwareScopeApp {
                 }
                 table
             })
+    }
+
+    fn benchmark_comparison_panel(&self, theme: &Theme) -> impl IntoElement {
+        let mut body = div().flex().flex_col().gap_2();
+        if self.view.benchmark_compare.len() == 2 {
+            let a = &self.benchmark.results[self.view.benchmark_compare[0]];
+            let b = &self.benchmark.results[self.view.benchmark_compare[1]];
+            let describe = |result: &BenchmarkResult| {
+                format!(
+                    "{} · {}T · {}",
+                    result.workload.as_str(),
+                    result.threads,
+                    result
+                        .throughput_ops_per_sec
+                        .map(|value| format!("{value:.1} {}/s", result.operation_unit))
+                        .or_else(|| result
+                            .throughput_bytes_per_sec
+                            .map(|value| Unit::BytesPerSecond.format(value)))
+                        .unwrap_or_else(|| "unavailable".to_string())
+                )
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(kv_value(theme, "A", describe(a)))
+                    .child(kv_value(theme, "B", describe(b))),
+            );
+            match (comparable_run(a), comparable_run(b)) {
+                (Some(first), Some(second)) => match compare_runs(&first, &second) {
+                    Ok(comparison) => {
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_3()
+                                .child(kv_value(
+                                    theme,
+                                    "relative",
+                                    format!("×{:.3}", comparison.relative),
+                                ))
+                                .child(kv_value(
+                                    theme,
+                                    "difference",
+                                    format!("{:+.1} %", comparison.percent),
+                                )),
+                        );
+                    }
+                    Err(reason) => {
+                        body = body.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme.warning)
+                                .child(self.tr(reason.label_key())),
+                        );
+                    }
+                },
+                _ => {
+                    body = body.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.warning)
+                            .child(self.tr("benchmarks.incompatible.missing")),
+                    );
+                }
+            }
+        } else {
+            body = body.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("benchmarks.select_two_results")),
+            );
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("benchmarks.comparison")))
+            .child(body)
     }
 
     // ------------------------------------------------------------------ History
@@ -6073,4 +6167,16 @@ fn process_row(
                 }),
             )
         })
+}
+
+fn comparable_run(result: &BenchmarkResult) -> Option<ComparableRun> {
+    Some(ComparableRun {
+        workload: result.workload.as_str(),
+        workload_version: result.workload_version,
+        operation_unit: result.operation_unit.clone(),
+        threads: result.threads,
+        throughput: result
+            .throughput_ops_per_sec
+            .or(result.throughput_bytes_per_sec)?,
+    })
 }

@@ -173,6 +173,83 @@ impl ScalingAnalysis {
     }
 }
 
+/// Minimal identity of one benchmark run for comparison.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComparableRun {
+    pub workload: &'static str,
+    pub workload_version: u32,
+    pub operation_unit: String,
+    pub threads: usize,
+    pub throughput: f64,
+}
+
+/// Relative difference between two compatible runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunComparison {
+    pub baseline: f64,
+    pub candidate: f64,
+    pub relative: f64,
+    pub percent: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Incompatibility {
+    DifferentWorkload,
+    DifferentVersion,
+    DifferentUnit,
+    DifferentThreads,
+    MissingThroughput,
+    ZeroBaseline,
+}
+
+impl Incompatibility {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::DifferentWorkload => "benchmarks.incompatible.workload",
+            Self::DifferentVersion => "benchmarks.incompatible.version",
+            Self::DifferentUnit => "benchmarks.incompatible.unit",
+            Self::DifferentThreads => "benchmarks.incompatible.threads",
+            Self::MissingThroughput => "benchmarks.incompatible.missing",
+            Self::ZeroBaseline => "benchmarks.incompatible.zero",
+        }
+    }
+}
+
+/// Compare only runs with equivalent measurement semantics.
+pub fn compare_runs(
+    baseline: &ComparableRun,
+    candidate: &ComparableRun,
+) -> Result<RunComparison, Incompatibility> {
+    if baseline.workload != candidate.workload {
+        return Err(Incompatibility::DifferentWorkload);
+    }
+    if baseline.workload_version != candidate.workload_version {
+        return Err(Incompatibility::DifferentVersion);
+    }
+    if baseline.operation_unit != candidate.operation_unit {
+        return Err(Incompatibility::DifferentUnit);
+    }
+    if baseline.threads != candidate.threads {
+        return Err(Incompatibility::DifferentThreads);
+    }
+    if !baseline.throughput.is_finite()
+        || !candidate.throughput.is_finite()
+        || candidate.throughput < 0.0
+    {
+        return Err(Incompatibility::MissingThroughput);
+    }
+    if baseline.throughput == 0.0 {
+        return Err(Incompatibility::ZeroBaseline);
+    }
+    let relative = candidate.throughput / baseline.throughput;
+    Ok(RunComparison {
+        baseline: baseline.throughput,
+        candidate: candidate.throughput,
+        relative,
+        percent: (relative - 1.0) * 100.0,
+    })
+}
+
 /// Decide the next step of a suite.
 ///
 /// Returns `None` and clears the queue when the suite is cancelled, so a
@@ -288,6 +365,83 @@ mod tests {
             throughput: 0.0,
         }]);
         assert_eq!(zero.relative(1), None, "division by zero is not reported");
+    }
+
+    #[test]
+    fn comparisons_require_compatible_runs() {
+        let baseline = ComparableRun {
+            workload: "cpu_integer",
+            workload_version: 1,
+            operation_unit: "ops".to_string(),
+            threads: 1,
+            throughput: 100.0,
+        };
+        let faster = ComparableRun {
+            throughput: 150.0,
+            ..baseline.clone()
+        };
+        let comparison = compare_runs(&baseline, &faster).unwrap();
+        assert_eq!(comparison.relative, 1.5);
+        assert_eq!(comparison.percent, 50.0);
+
+        assert_eq!(
+            compare_runs(
+                &baseline,
+                &ComparableRun {
+                    workload: "cpu_float",
+                    ..baseline.clone()
+                }
+            ),
+            Err(Incompatibility::DifferentWorkload)
+        );
+        assert_eq!(
+            compare_runs(
+                &baseline,
+                &ComparableRun {
+                    workload_version: 2,
+                    ..baseline.clone()
+                }
+            ),
+            Err(Incompatibility::DifferentVersion)
+        );
+        assert_eq!(
+            compare_runs(
+                &baseline,
+                &ComparableRun {
+                    operation_unit: "bytes".into(),
+                    ..baseline.clone()
+                }
+            ),
+            Err(Incompatibility::DifferentUnit)
+        );
+        assert_eq!(
+            compare_runs(
+                &baseline,
+                &ComparableRun {
+                    threads: 4,
+                    ..baseline.clone()
+                }
+            ),
+            Err(Incompatibility::DifferentThreads)
+        );
+        assert_eq!(
+            compare_runs(
+                &baseline,
+                &ComparableRun {
+                    throughput: f64::NAN,
+                    ..baseline.clone()
+                }
+            ),
+            Err(Incompatibility::MissingThroughput)
+        );
+        let zero = ComparableRun {
+            throughput: 0.0,
+            ..baseline.clone()
+        };
+        assert_eq!(
+            compare_runs(&zero, &baseline),
+            Err(Incompatibility::ZeroBaseline)
+        );
     }
 
     #[test]

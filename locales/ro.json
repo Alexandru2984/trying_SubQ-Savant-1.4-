@@ -635,5 +635,13 @@
   "benchmarks.memory_write": "Scriere secvențială memorie",
   "benchmarks.memory_latency_sweep": "Sweep de latență memorie",
   "benchmarks.storage_random_read": "Stocare citire aleatorie 4 KiB",
-  "benchmarks.storage_random_write": "Stocare scriere aleatorie 4 KiB"
+  "benchmarks.storage_random_write": "Stocare scriere aleatorie 4 KiB",
+  "benchmarks.comparison": "Comparație rezultate",
+  "benchmarks.select_two_results": "Selectați două rezultate cu COMPARE",
+  "benchmarks.incompatible.workload": "Workload diferit",
+  "benchmarks.incompatible.version": "Versiune de workload diferită",
+  "benchmarks.incompatible.unit": "Unitate de măsură diferită",
+  "benchmarks.incompatible.threads": "Număr de fire diferit",
+  "benchmarks.incompatible.missing": "Lipsește măsurătoarea de throughput",
+  "benchmarks.incompatible.zero": "Throughput-ul de referință este zero"
 }

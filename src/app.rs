@@ -1890,6 +1890,18 @@ impl HardwareScopeApp {
         self.status_message = self.tr("smart.query_started").to_string();
     }
 
+    pub(crate) fn toggle_benchmark_compare(&mut self, index: usize) {
+        let selected = &mut self.view.benchmark_compare;
+        if let Some(position) = selected.iter().position(|value| *value == index) {
+            selected.remove(position);
+        } else {
+            selected.push(index);
+            if selected.len() > 2 {
+                selected.remove(0);
+            }
+        }
+    }
+
     pub(crate) fn select_suite(&mut self, index: usize) {
         if index < self.settings.benchmark_suites.len() {
             self.settings.selected_suite = index;
