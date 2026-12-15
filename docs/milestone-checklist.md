@@ -70,6 +70,7 @@ profile ownership and recording reliability.
   network, PCI (45 = `lspci` 45), USB (11 = `lsusb` 11). SMART is permission-restricted without
   root; the suspended NVIDIA GPU is not queried.
 - Performance: recorded in `docs/implementation-report.md`.
+- CI: run `49536790580` on `eb8a84a` passed.
 
 ## Key decisions
 

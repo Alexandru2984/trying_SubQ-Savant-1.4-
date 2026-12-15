@@ -8,7 +8,8 @@
 | Repository | `Alexandru2984/trying_SubQ-Savant-1.4-` |
 | Branch | `main` |
 | Starting commit | `1b459b8` |
-| Final commit | Recorded by `git log` on `main`; CI status is from the actual run |
+| Verified code commit | `eb8a84a` (`Optimize collector cadence and add compression benchmark`) |
+| CI | Run `49536790580` for `eb8a84a`: **passed** |
 | Working tree | Clean after the final push |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI stack | GPUI 0.3.0, gpui_platform 0.3.0 (Wayland/X11) |
