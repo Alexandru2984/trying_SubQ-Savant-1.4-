@@ -2454,6 +2454,14 @@ impl HardwareScopeApp {
                             app.export_snapshot_comparison(ReportFormat::Html);
                             cx.notify();
                         }),
+                    ))
+                    .child(action_button(
+                        theme,
+                        self.tr("snapshot.import"),
+                        cx.listener(|app, _, _, cx| {
+                            app.prompt_snapshot_import(cx);
+                            cx.notify();
+                        }),
                     )),
             )
             .child(list)

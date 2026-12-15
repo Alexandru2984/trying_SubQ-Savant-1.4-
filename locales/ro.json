@@ -655,5 +655,8 @@
   "backup.create": "Creează backup",
   "backup.restore": "Restaurează backup",
   "backup.running": "Se creează backup-ul profilului...",
-  "backup.restoring": "Se restaurează profilul într-un director izolat..."
+  "backup.restoring": "Se restaurează profilul într-un director izolat...",
+  "snapshot.import": "Importă",
+  "snapshot.imported": "Snapshot hardware importat",
+  "snapshot.import_failed": "Importul a eșuat:"
 }

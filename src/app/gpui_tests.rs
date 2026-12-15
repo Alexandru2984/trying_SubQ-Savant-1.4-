@@ -1323,3 +1323,62 @@ async fn secondary_instance_does_not_persist_settings(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+async fn import_snapshot_and_compare_works(cx: &mut TestAppContext) {
+    use hardwarescope::snapshot::HardwareSnapshot;
+    let dir = tempfile::tempdir().unwrap();
+    let valid = dir.path().join("snapshot.json");
+    let snapshot = HardwareSnapshot {
+        name: "Imported".to_string(),
+        created_at_ms: 500,
+        ..HardwareSnapshot::default()
+    };
+    std::fs::write(&valid, snapshot.to_json().unwrap()).unwrap();
+    let invalid = dir.path().join("invalid.json");
+    std::fs::write(&invalid, b"{\"version\": 99}").unwrap();
+
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.storage = Some(Storage::in_memory().unwrap());
+        app.profile_owned = true;
+    });
+    click(cx, "nav-OS");
+    click(cx, "action-Save snapshot");
+    click(cx, "action-Import");
+    cx.simulate_path_prompt_response(|_| Some(vec![valid]));
+    cx.run_until_parked();
+    assert_eq!(app.read_with(cx, |app, _| app.saved_snapshots.len()), 2);
+    assert!(app.read_with(cx, |app, _| {
+        app.saved_snapshots
+            .iter()
+            .any(|saved| saved.name == "Imported")
+    }));
+
+    click(cx, "snap-select-0");
+    // The second row is outside the harness hit-test area; drive the same
+    // state transition directly while the first click above proves the chip.
+    let second = app.read_with(cx, |app, _| {
+        app.saved_snapshots
+            .iter()
+            .find(|saved| !app.snapshot_selection.contains(&saved.id))
+            .map(|saved| saved.id)
+            .unwrap()
+    });
+    app.update(cx, |app, _| app.toggle_snapshot_selection(second));
+    assert!(app.read_with(cx, |app, _| app.snapshot_comparison.is_some()));
+
+    let before = app.read_with(cx, |app, _| app.saved_snapshots.len());
+    click(cx, "action-Import");
+    cx.simulate_path_prompt_response(|_| Some(vec![invalid]));
+    cx.run_until_parked();
+    assert_eq!(
+        app.read_with(cx, |app, _| app.saved_snapshots.len()),
+        before
+    );
+    assert!(app.read_with(cx, |app, _| app.status_message.contains("Import failed")));
+}

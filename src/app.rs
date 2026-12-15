@@ -2487,6 +2487,77 @@ impl HardwareScopeApp {
         }
     }
 
+    /// Import a snapshot JSON file with bounded size and full validation.
+    pub(crate) fn import_snapshot_file(&mut self, path: PathBuf) -> Result<(), String> {
+        if !self.profile_owned {
+            return Err(self.tr("history.read_only_secondary").to_string());
+        }
+        let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+        if metadata.len() > hardwarescope::snapshot::MAX_SNAPSHOT_BYTES as u64 {
+            return Err(format!(
+                "file exceeds {} bytes",
+                hardwarescope::snapshot::MAX_SNAPSHOT_BYTES
+            ));
+        }
+        let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+        let snapshot = hardwarescope::snapshot::HardwareSnapshot::from_json(&bytes)
+            .map_err(|error| error.to_string())?;
+        let outcome = match &mut self.storage {
+            Some(storage) => storage
+                .save_snapshot(&snapshot)
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
+            None => Err("Local storage is unavailable".to_string()),
+        };
+        outcome?;
+        self.reload_snapshots();
+        Ok(())
+    }
+
+    /// Native file chooser for snapshot import.
+    pub(crate) fn prompt_snapshot_import(&mut self, cx: &mut Context<Self>) {
+        let prompt = SharedString::from(self.tr("snapshot.import").to_string());
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            match app.import_snapshot_file(path) {
+                                Ok(()) => {
+                                    app.status_message = app.tr("snapshot.imported").to_string()
+                                }
+                                Err(error) => {
+                                    app.status_message =
+                                        format!("{} {error}", app.tr("snapshot.import_failed"))
+                                }
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        app.status_message = app.tr("destination.cancelled").to_string()
+                    }
+                    Ok(Err(error)) => {
+                        app.status_message =
+                            format!("{} {error}", app.tr("destination.picker_failed"))
+                    }
+                    Err(error) => {
+                        app.status_message =
+                            format!("{} {error}", app.tr("destination.picker_failed"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn toggle_snapshot_selection(&mut self, id: i64) {
         if let Some(index) = self
             .snapshot_selection

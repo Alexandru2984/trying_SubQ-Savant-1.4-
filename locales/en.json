@@ -655,5 +655,8 @@
   "backup.create": "Create backup",
   "backup.restore": "Restore backup",
   "backup.running": "Creating profile backup...",
-  "backup.restoring": "Restoring profile into an isolated directory..."
+  "backup.restoring": "Restoring profile into an isolated directory...",
+  "snapshot.import": "Import",
+  "snapshot.imported": "Hardware snapshot imported",
+  "snapshot.import_failed": "Import failed:"
 }
