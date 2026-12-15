@@ -11,8 +11,8 @@ marked with its actual status and the evidence that supports it. Version remains
 | Branch | `main` |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
-| Latest verified code commit | `b2a938d` |
-| Latest verified CI run | `49665081942` (passed) |
+| Latest verified code commit | `b04ad93` |
+| Latest verified CI run | `49666356213` (passed) |
 | Local suite at that commit | 347 tests: 289 library + 56 binary + 2 integration, zero failures |
 
 ## Gate matrix
@@ -97,3 +97,12 @@ implementation work recorded in this matrix.
 - Remaining documented blockers are unchanged: screen-reader output, real input-method-engine
   IME behavior, and the `MinimizeToTray` window call in `TestPlatform`. These require new GPUI
   test infrastructure or desktop automation, both outside the permitted scope.
+
+## Final module split
+
+- `ui/pages.rs` is now 166 lines: page dispatch and shared panel/chart helpers.
+  Page groups live in `ui/pages/{monitoring, memory_storage_sensors, processes, benchmarks,
+  diagnostics, analysis, history_reports_settings, storage_system, derived}.rs`.
+- `app.rs` is 3319 lines, with the window shell in `app/shell.rs` and GPUI tests in
+  `app/gpui_tests.rs`.
+- CI passed on `b04ad93` (run `49666356213`).
