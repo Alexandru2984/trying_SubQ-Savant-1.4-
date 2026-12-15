@@ -618,5 +618,10 @@
   "benchmarks.save_suite": "Salvează suita",
   "benchmarks.run_suite": "Rulează suita",
   "benchmarks.cancel_suite": "Anulează suita",
-  "benchmarks.last_suite": "Trebuie să rămână cel puțin o suită"
+  "benchmarks.last_suite": "Trebuie să rămână cel puțin o suită",
+  "processes.no_pinned": "Niciun proces fixat. Fixarea păstrează un istoric local mărginit doar pentru această sesiune.",
+  "processes.pinned_history": "Istoric procese fixate",
+  "processes.ended": "încheiat",
+  "processes.no_identity": "Acest proces nu are un timp de pornire stabil și nu poate fi urmărit",
+  "processes.history_privacy": "Istoricul proceselor este doar pentru sesiune și nu este inclus niciodată în exporturile implicite."
 }

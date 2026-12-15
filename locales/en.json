@@ -618,5 +618,10 @@
   "benchmarks.save_suite": "Save suite",
   "benchmarks.run_suite": "Run suite",
   "benchmarks.cancel_suite": "Cancel suite",
-  "benchmarks.last_suite": "At least one suite must remain"
+  "benchmarks.last_suite": "At least one suite must remain",
+  "processes.no_pinned": "No pinned processes. Pinning keeps a bounded local history for this session only.",
+  "processes.pinned_history": "Pinned process history",
+  "processes.ended": "ended",
+  "processes.no_identity": "This process has no stable start time and cannot be tracked",
+  "processes.history_privacy": "Process history is session-only and is never included in default exports."
 }

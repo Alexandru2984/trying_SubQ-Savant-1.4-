@@ -3889,19 +3889,111 @@ impl HardwareScopeApp {
                             .child(format!("{count} {}", self.tr("processes.sorted_by_cpu"))),
                     ),
             )
+            .child(self.process_history_panel(theme, cx))
             .child(
                 panel(theme).px_4().py_2().child(header).child(
                     uniform_list(
                         "process-rows",
                         count,
-                        cx.processor(move |_this, range: std::ops::Range<usize>, _window, _cx| {
+                        cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                             range
-                                .map(|index| process_row(&theme_for_rows, &rows[index]))
+                                .map(|index| {
+                                    process_row(
+                                        &theme_for_rows,
+                                        &rows[index],
+                                        index,
+                                        this.process_history.is_pinned(&rows[index]),
+                                        cx,
+                                    )
+                                })
                                 .collect::<Vec<gpui::Div>>()
                         }),
                     )
                     .h(px(540.0)),
                 ),
+            )
+    }
+
+    fn process_history_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div().flex().flex_col().gap_2();
+        if self.process_history.is_empty() {
+            list = list.child(empty_state(theme, self.tr("processes.no_pinned")));
+        }
+        for (index, track) in self.process_history.tracks().enumerate() {
+            let key = track.key;
+            let cpu_points: Vec<SeriesPoint> = track.cpu.iter().copied().collect();
+            let latest = track.cpu.latest().and_then(|point| point.value);
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .min_w_0()
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .text_ellipsis()
+                            .child(track.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(format!("{} · {}", track.key.pid, track.key.start_time_ms)),
+                    )
+                    .when(track.ended, |this| {
+                        this.child(badge(theme, self.tr("processes.ended"), theme.warning))
+                    })
+                    .child(div().w(px(160.0)).child(multi_line_chart(
+                        theme,
+                        vec![(cpu_points, theme.chart_cpu)],
+                        32.0,
+                    )))
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .text_right()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_muted)
+                            .child(
+                                latest
+                                    .map(|value| format!("{value:.1} %"))
+                                    .unwrap_or_else(|| "unavailable".into()),
+                            ),
+                    )
+                    .child(div().flex_1())
+                    .child(tagged_chip(
+                        theme,
+                        "UNPIN",
+                        format!("unpin-{index}"),
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.process_history.unpin(&key);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("processes.pinned_history")))
+            .child(list)
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("processes.history_privacy")),
             )
     }
 
@@ -5783,7 +5875,13 @@ pub(crate) fn kv_value(
         )
 }
 
-fn process_row(theme: &Theme, process: &ProcessSample) -> gpui::Div {
+fn process_row(
+    theme: &Theme,
+    process: &ProcessSample,
+    index: usize,
+    pinned: bool,
+    cx: &mut Context<HardwareScopeApp>,
+) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -5854,4 +5952,17 @@ fn process_row(theme: &Theme, process: &ProcessSample) -> gpui::Div {
                 .text_color(theme.text_faint)
                 .child(process.state.clone().unwrap_or_default()),
         )
+        .child({
+            let sample = process.clone();
+            tagged_chip(
+                theme,
+                if pinned { "PINNED" } else { "PIN" },
+                format!("pin-{index}"),
+                pinned,
+                cx.listener(move |app, _, _, cx| {
+                    app.toggle_process_pin(sample.clone());
+                    cx.notify();
+                }),
+            )
+        })
 }

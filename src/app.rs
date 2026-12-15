@@ -232,6 +232,7 @@ pub struct HardwareScopeApp {
     pub(crate) sensor_stats: HashMap<String, Stats>,
     pub(crate) alert_engine: AlertEngine,
     pub(crate) diagnostics: DiagnosticEngine,
+    pub(crate) process_history: hardwarescope::process_history::ProcessHistoryStore,
     pub(crate) alert_events: Vec<AlertEvent>,
     pub(crate) storage: Option<Storage>,
     pub(crate) sessions: Vec<SessionRow>,
@@ -375,6 +376,7 @@ impl HardwareScopeApp {
             sensor_stats: HashMap::new(),
             alert_engine: AlertEngine::new(),
             diagnostics: DiagnosticEngine::new(),
+            process_history: Default::default(),
             alert_events: Vec::new(),
             storage,
             sessions,
@@ -695,6 +697,9 @@ impl HardwareScopeApp {
             std::time::Instant::now(),
         );
 
+        if snapshot.process_fresh {
+            self.process_history.observe(&snapshot.processes, timestamp);
+        }
         self.snapshot = snapshot;
         events
     }
@@ -1126,6 +1131,21 @@ impl HardwareScopeApp {
         self.analysis.compare_session_id = None;
         self.analysis.compare_series.clear();
         self.analysis.compare_summary = None;
+    }
+
+    pub(crate) fn toggle_process_pin(
+        &mut self,
+        sample: hardwarescope::model::snapshot::ProcessSample,
+    ) {
+        let Some(key) = hardwarescope::process_history::ProcessKey::from_sample(&sample) else {
+            self.status_message = self.tr("processes.no_identity").to_string();
+            return;
+        };
+        if self.process_history.track(&key).is_some() {
+            self.process_history.unpin(&key);
+        } else if let Err(error) = self.process_history.pin(&sample, unix_millis()) {
+            self.status_message = error;
+        }
     }
 
     pub(crate) fn handle_chart_event(&mut self, id: &str, event: crate::ui::charts::ChartEvent) {
@@ -3020,6 +3040,7 @@ mod gpui_tests {
             sensor_stats: HashMap::new(),
             alert_engine: AlertEngine::new(),
             diagnostics: DiagnosticEngine::new(),
+            process_history: Default::default(),
             alert_events: Vec::new(),
             storage: None,
             sessions: Vec::new(),
@@ -3710,6 +3731,32 @@ mod gpui_tests {
         assert_eq!(after, before + 1, "compact window must open");
         // The compact view holds the same entity; the app must still be readable.
         assert!(app.read_with(cx, |app, _| app.settings.language == Language::English));
+    }
+
+    #[gpui::test]
+    async fn process_pinning_shows_bounded_history(cx: &mut TestAppContext) {
+        use hardwarescope::model::snapshot::ProcessSample;
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let snapshot = Snapshot {
+            processes: vec![ProcessSample {
+                pid: 100,
+                name: "worker".to_string(),
+                start_time_s: Some(5.0),
+                cpu_percent: Some(10.0),
+                ..ProcessSample::default()
+            }],
+            process_fresh: true,
+            ..Snapshot::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot, cx));
+        click(cx, "nav-PS");
+        click(cx, "pin-0");
+        assert_eq!(app.read_with(cx, |app, _| app.process_history.len()), 1);
+        click(cx, "pin-0");
+        assert_eq!(app.read_with(cx, |app, _| app.process_history.len()), 0);
     }
 
     #[gpui::test]
