@@ -12,6 +12,8 @@ pub enum TrayAction {
     Resume,
     MinimizeToTray,
     Exit,
+    /// The tray service could not register; the application keeps running.
+    Unavailable,
 }
 
 /// One menu entry.
@@ -79,7 +81,7 @@ impl TrayModel {
             TrayAction::Pause => self.paused = true,
             TrayAction::Resume => self.paused = false,
             TrayAction::MinimizeToTray => self.minimize_to_tray = true,
-            TrayAction::Open | TrayAction::Exit => {}
+            TrayAction::Open | TrayAction::Exit | TrayAction::Unavailable => {}
         }
     }
 }

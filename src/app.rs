@@ -39,6 +39,7 @@ use hardwarescope::sampling::SamplingEngine;
 use hardwarescope::storage::{
     RecordingSession, RecordingState, RecordingStatus, SessionRow, Storage,
 };
+use hardwarescope::tray::TrayAction;
 use hardwarescope::ui_state::{Page, ViewState};
 
 use crate::ui::components::*;
@@ -245,6 +246,9 @@ pub struct HardwareScopeApp {
     _profile_lock: Option<ProfileLock>,
     pub(crate) benchmark: BenchmarkUi,
     pub(crate) suite_running: bool,
+    pub(crate) minimize_to_tray: bool,
+    tray_started: bool,
+    tray_receiver: Option<Receiver<TrayAction>>,
     pub(crate) suite_queue: std::collections::VecDeque<hardwarescope::bench_suite::BenchmarkStep>,
     pub(crate) smart: HashMap<String, SmartData>,
     smart_pending: Option<SmartQuery>,
@@ -395,6 +399,9 @@ impl HardwareScopeApp {
             benchmark,
             suite_running: false,
             suite_queue: std::collections::VecDeque::new(),
+            minimize_to_tray: false,
+            tray_started: false,
+            tray_receiver: None,
             smart: HashMap::new(),
             smart_pending: None,
             smart_cancel: Arc::new(AtomicBool::new(false)),
@@ -590,6 +597,18 @@ impl HardwareScopeApp {
                 state => format!("{device}: {}", self.tr(state_key(state))),
             };
             self.smart.insert(device, data);
+            changed = true;
+        }
+
+        // Tray actions are delivered from the D-Bus thread through a channel;
+        // they are applied on the application thread only.
+        let actions: Vec<TrayAction> = self
+            .tray_receiver
+            .as_ref()
+            .map(|receiver| receiver.try_iter().collect())
+            .unwrap_or_default();
+        for action in actions {
+            self.handle_tray_action(action, cx);
             changed = true;
         }
 
@@ -1158,6 +1177,60 @@ impl HardwareScopeApp {
             self.process_history.unpin(&key);
         } else if let Err(error) = self.process_history.pin(&sample, unix_millis()) {
             self.status_message = error;
+        }
+    }
+
+    fn create_tray_channel(&mut self) -> std::sync::mpsc::Sender<TrayAction> {
+        let (sender, receiver) = channel();
+        self.tray_receiver = Some(receiver);
+        sender
+    }
+
+    /// Start the opt-in StatusNotifierItem service.
+    pub(crate) fn enable_tray(&mut self) {
+        if self.tray_started {
+            return;
+        }
+        let sender = self.create_tray_channel();
+        match crate::ui::tray_service::start(sender) {
+            Ok(()) => {
+                self.tray_started = true;
+                self.status_message = self.tr("tray.enabled").to_string();
+            }
+            Err(error) => {
+                self.status_message = format!("{}: {error}", self.tr("tray.unavailable"));
+            }
+        }
+    }
+
+    fn handle_tray_action(&mut self, action: TrayAction, cx: &mut Context<Self>) {
+        match action {
+            TrayAction::Open => {
+                for handle in cx.windows() {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                }
+            }
+            TrayAction::Pause => {
+                if !self.view.paused {
+                    self.toggle_pause();
+                }
+            }
+            TrayAction::Resume => {
+                if self.view.paused {
+                    self.toggle_pause();
+                }
+            }
+            TrayAction::Exit => cx.quit(),
+            TrayAction::Unavailable => {
+                self.status_message = self.tr("tray.unavailable").to_string();
+            }
+            TrayAction::MinimizeToTray => {
+                // Explicit and opt-in only: ordinary close still exits.
+                self.minimize_to_tray = true;
+                for handle in cx.windows() {
+                    let _ = handle.update(cx, |_, window, _| window.minimize_window());
+                }
+            }
         }
     }
 
@@ -3069,6 +3142,9 @@ mod gpui_tests {
             benchmark: BenchmarkUi::new(),
             suite_running: false,
             suite_queue: std::collections::VecDeque::new(),
+            minimize_to_tray: false,
+            tray_started: false,
+            tray_receiver: None,
             smart: HashMap::new(),
             smart_pending: None,
             smart_cancel: Arc::new(AtomicBool::new(false)),
@@ -3807,6 +3883,26 @@ mod gpui_tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[gpui::test]
+    async fn tray_actions_pause_and_resume_monitoring(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        let sender = app.update(cx, |app, _| app.create_tray_channel());
+        sender.send(TrayAction::Pause).unwrap();
+        app.update(cx, |app, cx| {
+            app.poll(cx);
+        });
+        assert!(app.read_with(cx, |app, _| app.view.paused));
+        sender.send(TrayAction::Resume).unwrap();
+        app.update(cx, |app, cx| {
+            app.poll(cx);
+        });
+        assert!(!app.read_with(cx, |app, _| app.view.paused));
     }
 
     #[gpui::test]

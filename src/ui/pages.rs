@@ -5836,6 +5836,14 @@ impl HardwareScopeApp {
                                         app.acknowledge_alerts();
                                         cx.notify();
                                     }),
+                                ))
+                                .child(action_button(
+                                    theme,
+                                    self.tr("tray.enable"),
+                                    cx.listener(|app, _, _, cx| {
+                                        app.enable_tray();
+                                        cx.notify();
+                                    }),
                                 )),
                         )
                         .when(!self.alert_events.is_empty(), |this| {

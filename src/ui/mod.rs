@@ -8,3 +8,4 @@ pub mod cpu_views;
 pub mod device_tree;
 pub mod pages;
 pub mod theme;
+pub mod tray_service;

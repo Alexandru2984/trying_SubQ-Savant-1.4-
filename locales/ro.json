@@ -623,5 +623,8 @@
   "processes.pinned_history": "Istoric procese fixate",
   "processes.ended": "încheiat",
   "processes.no_identity": "Acest proces nu are un timp de pornire stabil și nu poate fi urmărit",
-  "processes.history_privacy": "Istoricul proceselor este doar pentru sesiune și nu este inclus niciodată în exporturile implicite."
+  "processes.history_privacy": "Istoricul proceselor este doar pentru sesiune și nu este inclus niciodată în exporturile implicite.",
+  "tray.enable": "Activează tray",
+  "tray.enabled": "Tray activat",
+  "tray.unavailable": "Tray indisponibil"
 }
