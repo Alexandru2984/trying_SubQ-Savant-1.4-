@@ -345,7 +345,11 @@ pub struct Settings {
     pub dashboard_density: DashboardDensity,
     pub chart_window: ChartWindow,
     /// Named dashboard workspaces; at least one always exists.
+    /// Field-level default (not the container default) so an older profile
+    /// without this key migrates from its live dashboard configuration.
+    #[serde(default)]
     pub workspaces: Vec<WorkspaceProfile>,
+    #[serde(default)]
     pub active_workspace: usize,
     /// Disk recording is opt-in and off by default.
     pub recording_enabled: bool,
@@ -709,7 +713,7 @@ mod tests {
         migrated.workspaces.push(migrated.workspaces[0].clone());
         migrated.active_workspace = 999;
         migrated.validate();
-        assert!(migrated.workspaces[1].name.ends_with("(2)"));
+        assert!(migrated.workspaces.last().unwrap().name.ends_with("(2)"));
         assert!(migrated.active_workspace < migrated.workspaces.len());
     }
 
