@@ -330,6 +330,9 @@ fn chip_inner(
 ) -> impl IntoElement {
     let debug_label = label.clone();
     let accessible_label = label.clone();
+    let on_click: ClickCallback = Rc::new(on_click);
+    let click_callback = Rc::clone(&on_click);
+    let key_callback = Rc::clone(&on_click);
     let (background, text_color) = if active {
         (theme.accent_soft, theme.accent)
     } else {
@@ -337,6 +340,8 @@ fn chip_inner(
     };
     div()
         .id(SharedString::from(format!("chip-{}", label)))
+        .focusable()
+        .tab_stop(true)
         .role(gpui::Role::Button)
         .aria_label(accessible_label)
         .debug_selector(move || format!("chip-{debug_label}"))
@@ -353,7 +358,12 @@ fn chip_inner(
         .text_color(text_color)
         .cursor_pointer()
         .hover(move |this| this.bg(theme.surface_hover))
-        .on_click(on_click)
+        .on_click(move |event, window, cx| click_callback(event, window, cx))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                key_callback(&ClickEvent::default(), window, cx);
+            }
+        })
         .child(label)
 }
 
