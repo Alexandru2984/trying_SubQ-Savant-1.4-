@@ -1292,40 +1292,54 @@ async fn secondary_instance_does_not_persist_settings(cx: &mut TestAppContext) {
         app.read_with(cx, |app, _| !app.status_message.is_empty()),
         "the refused write must be reported"
     );
-    #[gpui::test]
-    async fn benchmark_results_can_be_selected_for_comparison(cx: &mut TestAppContext) {
-        use hardwarescope::benchmark::{BenchmarkConfig, BenchmarkLimits, Workload, run_benchmark};
-        let settings = Settings {
-            language: Language::English,
-            ..Settings::default()
-        };
-        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
-        let result = run_benchmark(
-            &BenchmarkConfig {
-                workload: Workload::CpuInteger,
-                duration: Duration::from_millis(10),
-                ..Default::default()
-            },
-            &BenchmarkLimits::default(),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicU8::new(0)),
-        );
-        app.update(cx, |app, _| {
-            app.benchmark.results = vec![result.clone(), result];
-        });
-        click(cx, "nav-BEN");
-        click(cx, "cmp-0");
-        click(cx, "cmp-1");
-        assert_eq!(
-            app.read_with(cx, |app, _| app.view.benchmark_compare.clone()),
-            vec![0, 1]
-        );
-        click(cx, "cmp-0");
-        assert_eq!(
-            app.read_with(cx, |app, _| app.view.benchmark_compare.clone()),
-            vec![1]
-        );
-    }
+}
+
+#[gpui::test]
+async fn benchmark_results_can_be_selected_for_comparison(cx: &mut TestAppContext) {
+    use hardwarescope::benchmark::{BenchmarkConfig, BenchmarkLimits, Workload, run_benchmark};
+    let export_dir = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        language: Language::English,
+        export_directory: Some(export_dir.path().to_path_buf()),
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let result = run_benchmark(
+        &BenchmarkConfig {
+            workload: Workload::CpuInteger,
+            duration: Duration::from_millis(10),
+            ..Default::default()
+        },
+        &BenchmarkLimits::default(),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU8::new(0)),
+    );
+    app.update(cx, |app, _| {
+        app.benchmark.results = vec![result.clone(), result];
+    });
+    click(cx, "nav-BEN");
+    click(cx, "cmp-0");
+    click(cx, "cmp-1");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.benchmark_compare.clone()),
+        vec![0, 1]
+    );
+    click(cx, "cmp-export-json");
+    let export = std::fs::read_dir(export_dir.path())
+        .unwrap()
+        .flatten()
+        .next()
+        .expect("comparison export")
+        .path();
+    let parsed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(export).unwrap()).unwrap();
+    assert_eq!(parsed["format"], "hardwarescope.benchmark-comparison");
+    assert_eq!(parsed["comparison"]["relative"], 1.0);
+    click(cx, "cmp-0");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.benchmark_compare.clone()),
+        vec![1]
+    );
 }
 
 #[gpui::test]

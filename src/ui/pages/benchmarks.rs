@@ -745,6 +745,32 @@ impl HardwareScopeApp {
             ));
         }
         body = body.child(selection);
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(tagged_chip(
+                    theme,
+                    "CSV",
+                    "cmp-export-csv",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.export_benchmark_comparison(ReportFormat::Csv);
+                        cx.notify();
+                    }),
+                ))
+                .child(tagged_chip(
+                    theme,
+                    "JSON",
+                    "cmp-export-json",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.export_benchmark_comparison(ReportFormat::Json);
+                        cx.notify();
+                    }),
+                )),
+        );
         if self.view.benchmark_compare.len() == 2 {
             let a = &self.benchmark.results[self.view.benchmark_compare[0]];
             let b = &self.benchmark.results[self.view.benchmark_compare[1]];

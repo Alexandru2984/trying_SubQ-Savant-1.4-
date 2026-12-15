@@ -2457,6 +2457,88 @@ impl HardwareScopeApp {
         self.status_message = self.tr("backup.restoring").to_string();
     }
 
+    /// Export the selected two benchmark results with their compatibility verdict.
+    pub(crate) fn export_benchmark_comparison(&mut self, format: ReportFormat) {
+        use hardwarescope::bench_suite::compare_runs;
+
+        if self.view.benchmark_compare.len() != 2 {
+            self.status_message = self.tr("benchmarks.select_two_results").to_string();
+            return;
+        }
+        let Some(directory) = self.settings.export_directory.clone() else {
+            self.status_message = self.tr("destination.required").to_string();
+            return;
+        };
+        let a = &self.benchmark.results[self.view.benchmark_compare[0]];
+        let b = &self.benchmark.results[self.view.benchmark_compare[1]];
+        let comparison = match (
+            crate::ui::page_helpers::comparable_run(a),
+            crate::ui::page_helpers::comparable_run(b),
+        ) {
+            (Some(first), Some(second)) => match compare_runs(&first, &second) {
+                Ok(comparison) => comparison,
+                Err(reason) => {
+                    self.status_message = self.tr(reason.label_key()).to_string();
+                    return;
+                }
+            },
+            _ => {
+                self.status_message = self.tr("benchmarks.incompatible.missing").to_string();
+                return;
+            }
+        };
+        let (payload, extension) = match format {
+            ReportFormat::Json => (
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "format": "hardwarescope.benchmark-comparison",
+                    "version": 1,
+                    "workload": a.workload.as_str(),
+                    "workload_version": a.workload_version,
+                    "threads": a.threads,
+                    "baseline": a,
+                    "candidate": b,
+                    "comparison": {
+                        "relative": comparison.relative,
+                        "percent": comparison.percent,
+                    },
+                }))
+                .unwrap_or_default(),
+                "json",
+            ),
+            _ => {
+                let mut writer = csv::Writer::from_writer(Vec::new());
+                let _ = writer.write_record([
+                    "workload",
+                    "workload_version",
+                    "threads",
+                    "baseline",
+                    "candidate",
+                    "relative",
+                    "percent",
+                ]);
+                let _ = writer.write_record([
+                    a.workload.as_str().to_string(),
+                    a.workload_version.to_string(),
+                    a.threads.to_string(),
+                    comparison.baseline.to_string(),
+                    comparison.candidate.to_string(),
+                    format!("{:.6}", comparison.relative),
+                    format!("{:.3}", comparison.percent),
+                ]);
+                (writer.into_inner().unwrap_or_default(), "csv")
+            }
+        };
+        match hardwarescope::export::publish_bytes(
+            &directory,
+            "benchmark-comparison",
+            extension,
+            &payload,
+        ) {
+            Ok(path) => self.status_message = format!("Exported {}", path.display()),
+            Err(error) => self.status_message = format!("Export failed: {error}"),
+        }
+    }
+
     /// Export the current two-session comparison on a background worker.
     pub(crate) fn export_comparison(&mut self, format: ReportFormat) {
         let (Some(session), Some(other), Some(metric), Some(directory)) = (
