@@ -1135,11 +1135,23 @@ impl HardwareScopeApp {
         } else if !self.profile_owned {
             self.status_message = self.tr("history.profile_busy").to_string();
         } else {
-            match RecordingSession::start(
+            if !self.settings.recording_record_all && self.settings.recording_metrics.is_empty() {
+                self.status_message = self.tr("history.select_at_least_one").to_string();
+                return;
+            }
+            let selection = if self.settings.recording_record_all {
+                hardwarescope::storage::MetricSelection::all()
+            } else {
+                hardwarescope::storage::MetricSelection::from_metrics(
+                    self.settings.recording_metrics.iter().cloned(),
+                )
+            };
+            match RecordingSession::start_with_selection(
                 &database_path(),
                 "Manual recording",
                 self.settings.sampling_interval_ms,
                 Duration::from_millis(500),
+                selection,
             ) {
                 Ok(session) => {
                     self.recording_status = session.status();
@@ -1155,6 +1167,45 @@ impl HardwareScopeApp {
                 }
             }
         }
+    }
+
+    pub(crate) fn toggle_recording_all(&mut self) {
+        self.settings.recording_record_all = !self.settings.recording_record_all;
+        if self.settings.recording_record_all {
+            self.settings.recording_metrics.clear();
+        }
+        self.persist();
+    }
+
+    pub(crate) fn toggle_recording_metric(&mut self, metric: String) {
+        self.settings.recording_record_all = false;
+        let metrics = &mut self.settings.recording_metrics;
+        if let Some(index) = metrics.iter().position(|value| *value == metric) {
+            metrics.remove(index);
+        } else {
+            metrics.push(metric);
+        }
+        self.persist();
+    }
+
+    /// Select or clear every metric of one category.
+    pub(crate) fn toggle_recording_category(&mut self, metrics: Vec<String>) {
+        self.settings.recording_record_all = false;
+        let all_selected = metrics
+            .iter()
+            .all(|metric| self.settings.recording_metrics.contains(metric));
+        if all_selected {
+            self.settings
+                .recording_metrics
+                .retain(|metric| !metrics.contains(metric));
+        } else {
+            for metric in metrics {
+                if !self.settings.recording_metrics.contains(&metric) {
+                    self.settings.recording_metrics.push(metric);
+                }
+            }
+        }
+        self.persist();
     }
 
     pub(crate) fn toggle_recording_pause(&mut self) {
@@ -2696,6 +2747,32 @@ mod gpui_tests {
             app.read_with(cx, |app, _| app.view.chart_state(&key).zoom),
             None
         );
+    }
+
+    #[gpui::test]
+    async fn recording_metric_selection_updates_settings(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "nav-HIS");
+        click(cx, "cat-cpu");
+        assert!(!app.read_with(cx, |app, _| app.settings.recording_record_all));
+        assert!(app.read_with(cx, |app, _| {
+            app.settings
+                .recording_metrics
+                .contains(&"cpu.usage.total".to_string())
+        }));
+        click(cx, "metric-cpu.usage.total");
+        assert!(!app.read_with(cx, |app, _| {
+            app.settings
+                .recording_metrics
+                .contains(&"cpu.usage.total".to_string())
+        }));
+        click(cx, "rec-all");
+        assert!(app.read_with(cx, |app, _| app.settings.recording_record_all));
+        assert!(app.read_with(cx, |app, _| app.settings.recording_metrics.is_empty()));
     }
 
     #[gpui::test]

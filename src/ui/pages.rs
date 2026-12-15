@@ -1910,6 +1910,101 @@ impl HardwareScopeApp {
             })
     }
 
+    fn recording_metric_config(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        use std::collections::BTreeMap;
+
+        let available: Vec<String> = hardwarescope::metrics::flatten_snapshot(
+            &self.snapshot,
+            hardwarescope::model::unix_millis(),
+        )
+        .into_iter()
+        .map(|metric| metric.id)
+        .collect();
+        let mut by_category: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for metric in available {
+            let category = metric.split('.').next().unwrap_or("other").to_string();
+            by_category.entry(category).or_default().push(metric);
+        }
+        let record_all = self.settings.recording_record_all;
+        let selected = self.settings.recording_metrics.len();
+
+        let mut body = div().flex().flex_col().gap_2();
+        for (category, metrics) in by_category {
+            let all_selected = metrics
+                .iter()
+                .all(|metric| record_all || self.settings.recording_metrics.contains(metric));
+            let category_metrics = metrics.clone();
+            let mut row = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_1()
+                .child(tagged_chip(
+                    theme,
+                    category.clone(),
+                    format!("cat-{category}"),
+                    all_selected,
+                    cx.listener(move |app, _, _, cx| {
+                        app.toggle_recording_category(category_metrics.clone());
+                        cx.notify();
+                    }),
+                ));
+            for metric in metrics.iter().take(8) {
+                let value = metric.clone();
+                let short = metric.rsplit('.').next().unwrap_or(metric).to_string();
+                row = row.child(tagged_chip(
+                    theme,
+                    short,
+                    format!("metric-{metric}"),
+                    record_all || self.settings.recording_metrics.contains(metric),
+                    cx.listener(move |app, _, _, cx| {
+                        app.toggle_recording_metric(value.clone());
+                        cx.notify();
+                    }),
+                ));
+            }
+            body = body.child(row);
+        }
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(section_title(theme, self.tr("history.metrics_to_record")))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("common.all"),
+                        "rec-all",
+                        record_all,
+                        cx.listener(|app, _, _, cx| {
+                            app.toggle_recording_all();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(format!(
+                                "{} ({selected})",
+                                self.tr("history.selected_metrics")
+                            )),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("history.selection_note")),
+            )
+    }
+
     pub(crate) fn kv_panel_inner(
         &self,
         theme: &Theme,
@@ -4442,6 +4537,9 @@ impl HardwareScopeApp {
             )
             .when(self.analysis.session_id.is_some(), |this| {
                 this.child(self.history_analysis_panel(theme, cx))
+            })
+            .when(!recording, |this| {
+                this.child(self.recording_metric_config(theme, cx))
             })
             .child(
                 self.panel_with(

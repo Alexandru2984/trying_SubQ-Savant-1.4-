@@ -280,6 +280,9 @@ pub struct Settings {
     pub favorite_sensors: Vec<String>,
     pub hidden_sensors: Vec<String>,
     pub collapsed_sensor_groups: Vec<String>,
+    /// Recording metric selection persisted across restarts.
+    pub recording_record_all: bool,
+    pub recording_metrics: Vec<String>,
     pub alerts: Vec<AlertRule>,
     pub benchmark_max_duration_s: u64,
     pub benchmark_max_file_mb: u64,
@@ -315,6 +318,8 @@ impl Default for Settings {
             favorite_sensors: Vec::new(),
             hidden_sensors: Vec::new(),
             collapsed_sensor_groups: Vec::new(),
+            recording_record_all: true,
+            recording_metrics: Vec::new(),
             alerts: Vec::new(),
             benchmark_max_duration_s: 30,
             benchmark_max_file_mb: 256,
@@ -359,6 +364,7 @@ impl Settings {
         dedupe(&mut self.favorite_sensors);
         dedupe(&mut self.hidden_sensors);
         dedupe(&mut self.collapsed_sensor_groups);
+        dedupe(&mut self.recording_metrics);
         dedupe_dashboard(&mut self.dashboard_cards);
         dedupe_dashboard(&mut self.dashboard_pinned);
         self.dashboard_cards.truncate(24);
