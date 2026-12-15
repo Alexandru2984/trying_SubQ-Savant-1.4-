@@ -643,5 +643,11 @@
   "benchmarks.incompatible.unit": "Different measurement unit",
   "benchmarks.incompatible.threads": "Different thread count",
   "benchmarks.incompatible.missing": "Missing throughput measurement",
-  "benchmarks.incompatible.zero": "Baseline throughput is zero"
+  "benchmarks.incompatible.zero": "Baseline throughput is zero",
+  "history.name": "Name",
+  "history.description": "Description",
+  "history.edit_hint": "Enter saves · Esc cancels",
+  "history.metadata_saved": "Recording metadata saved",
+  "history.metadata_failed": "Could not save recording metadata:",
+  "history.confirm_delete": "CONFIRM"
 }

@@ -214,6 +214,21 @@ impl TextInput {
     }
 }
 
+/// Editable recording metadata fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionField {
+    Name,
+    Description,
+}
+
+/// Inline recording metadata editor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionEdit {
+    pub id: i64,
+    pub field: SessionField,
+    pub input: TextInput,
+}
+
 /// Smallest span a chart can zoom to.
 pub const MIN_CHART_SPAN_MS: u64 = 5_000;
 
@@ -499,6 +514,8 @@ pub struct ViewState {
     pub workspace_rename: Option<(usize, TextInput)>,
     /// Indices of benchmark results selected for comparison (max two).
     pub benchmark_compare: Vec<usize>,
+    /// Inline recording name/description editor.
+    pub session_edit: Option<SessionEdit>,
     /// Ctrl+K command palette.
     pub command_palette_open: bool,
     pub command_query: String,
@@ -535,6 +552,7 @@ impl Default for ViewState {
             benchmark_delete_armed: false,
             workspace_rename: None,
             benchmark_compare: Vec::new(),
+            session_edit: None,
             command_palette_open: false,
             command_query: String::new(),
             command_index: 0,

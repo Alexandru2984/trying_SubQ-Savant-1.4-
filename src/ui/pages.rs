@@ -15,7 +15,9 @@ use hardwarescope::model::snapshot::{DiskKind, ProcessSample, SensorCategory, Se
 use hardwarescope::model::{Availability, Unit};
 use hardwarescope::report::ReportFormat;
 use hardwarescope::storage::RecordingState;
-use hardwarescope::ui_state::{Page, ProcessSort, SensorSort, gpu_has_telemetry, select_gpu};
+use hardwarescope::ui_state::{
+    Page, ProcessSort, SensorSort, SessionField, gpu_has_telemetry, select_gpu,
+};
 
 use crate::app::{DestinationKind, HardwareScopeApp};
 use crate::ui::charts::{ChartSeries, interactive_chart};
@@ -5318,6 +5320,33 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .child(tagged_chip(
+                        theme,
+                        "NAME",
+                        format!("name-{id}"),
+                        self.view
+                            .session_edit
+                            .as_ref()
+                            .is_some_and(|edit| edit.id == id && edit.field == SessionField::Name),
+                        cx.listener(move |app, _, window, cx| {
+                            app.start_session_edit(id, SessionField::Name);
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "DESC",
+                        format!("desc-{id}"),
+                        self.view.session_edit.as_ref().is_some_and(|edit| {
+                            edit.id == id && edit.field == SessionField::Description
+                        }),
+                        cx.listener(move |app, _, window, cx| {
+                            app.start_session_edit(id, SessionField::Description);
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
                     .child(chip(
                         theme,
                         "CSV",
@@ -5336,16 +5365,55 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
-                    .child(chip(
+                    .child(tagged_chip(
                         theme,
-                        "DEL",
-                        false,
+                        if self.session_delete_armed == Some(id) {
+                            self.tr("history.confirm_delete")
+                        } else {
+                            "DEL"
+                        },
+                        format!("del-{id}"),
+                        self.session_delete_armed == Some(id),
                         cx.listener(move |app, _, _, cx| {
-                            app.delete_session(id);
+                            app.request_delete_session(id);
                             cx.notify();
                         }),
                     )),
             );
+            if let Some(edit) = &self.view.session_edit
+                && edit.id == id
+            {
+                sessions = sessions.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .bg(theme.surface_alt)
+                        .rounded_md()
+                        .child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                            self.tr(match edit.field {
+                                SessionField::Name => "history.name",
+                                SessionField::Description => "history.description",
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_family(theme.mono_font.clone())
+                                .text_size(px(10.5))
+                                .text_color(theme.text)
+                                .child(format!("{}▌", edit.input.text)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(theme.text_faint)
+                                .child(self.tr("history.edit_hint")),
+                        ),
+                );
+            }
         }
         div()
             .flex()

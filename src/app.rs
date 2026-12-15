@@ -276,6 +276,8 @@ pub struct HardwareScopeApp {
     pub(crate) snapshot_selection: Vec<i64>,
     pub(crate) snapshot_comparison: Option<(i64, i64, hardwarescope::snapshot::SnapshotComparison)>,
     pub(crate) snapshot_delete_armed: Option<i64>,
+    pub(crate) session_delete_armed: Option<i64>,
+    delete_after_export: Option<i64>,
     pub(crate) retention_armed: bool,
     history_pending: Option<(Receiver<HistoryQuery>, JoinHandle<()>)>,
     pub(crate) database_path: PathBuf,
@@ -408,6 +410,8 @@ impl HardwareScopeApp {
             snapshot_selection: Vec::new(),
             snapshot_comparison: None,
             snapshot_delete_armed: None,
+            session_delete_armed: None,
+            delete_after_export: None,
             recording: None,
             recording_status: RecordingStatus::default(),
             profile_owned,
@@ -627,10 +631,20 @@ impl HardwareScopeApp {
             }
             match message {
                 Some(value) => {
-                    if let Some(result) = value.strip_prefix("GPU transfer: ") {
-                        self.gpu_transfer_result = Some(result.to_string());
+                    if let Some(id) = self.delete_after_export.take() {
+                        if value.starts_with("Exported") {
+                            self.delete_session(id);
+                            self.status_message = value;
+                        } else {
+                            self.status_message =
+                                format!("Recording kept: export failed ({value})");
+                        }
+                    } else {
+                        if let Some(result) = value.strip_prefix("GPU transfer: ") {
+                            self.gpu_transfer_result = Some(result.to_string());
+                        }
+                        self.status_message = value;
                     }
-                    self.status_message = value;
                     self.reload_sessions();
                 }
                 None => self.status_message = "Background export ended unexpectedly".to_string(),
@@ -1651,6 +1665,55 @@ impl HardwareScopeApp {
             .unwrap_or_default();
     }
 
+    pub(crate) fn start_session_edit(
+        &mut self,
+        id: i64,
+        field: hardwarescope::ui_state::SessionField,
+    ) {
+        use hardwarescope::ui_state::{SessionEdit, SessionField, TextInput};
+        let Some(row) = self.sessions.iter().find(|row| row.id == id) else {
+            return;
+        };
+        let text = match field {
+            SessionField::Name => row.label.clone(),
+            SessionField::Description => row.description.clone(),
+        };
+        self.view.session_edit = Some(SessionEdit {
+            id,
+            field,
+            input: TextInput::new(text),
+        });
+        self.view.search_focused = false;
+    }
+
+    pub(crate) fn commit_session_edit(&mut self) {
+        use hardwarescope::ui_state::SessionField;
+        let Some(edit) = self.view.session_edit.take() else {
+            return;
+        };
+        let Some(row) = self.sessions.iter().find(|row| row.id == edit.id).cloned() else {
+            return;
+        };
+        let (label, description) = match edit.field {
+            SessionField::Name => (edit.input.text, row.description),
+            SessionField::Description => (row.label, edit.input.text),
+        };
+        let outcome = self
+            .storage
+            .as_mut()
+            .map(|storage| storage.rename_session(edit.id, &label, &description));
+        match outcome {
+            Some(Ok(_)) => {
+                self.reload_sessions();
+                self.status_message = self.tr("history.metadata_saved").to_string();
+            }
+            Some(Err(error)) => {
+                self.status_message = format!("{} {error}", self.tr("history.metadata_failed"))
+            }
+            None => self.status_message = "Local storage is unavailable".to_string(),
+        }
+    }
+
     pub(crate) fn preview_retention(&mut self) {
         let Some(storage) = &self.storage else {
             return;
@@ -1694,6 +1757,26 @@ impl HardwareScopeApp {
             Err(error) => {
                 self.status_message = format!("{} {error}", self.tr("history.delete_failed"))
             }
+        }
+    }
+
+    /// Two-step delete. When an export destination exists the recording is
+    /// exported first and deleted only after a successful export.
+    pub(crate) fn request_delete_session(&mut self, session_id: i64) {
+        if !self.profile_owned {
+            self.status_message = self.tr("history.read_only_secondary").to_string();
+            return;
+        }
+        if self.session_delete_armed != Some(session_id) {
+            self.session_delete_armed = Some(session_id);
+            return;
+        }
+        self.session_delete_armed = None;
+        if self.settings.export_directory.is_some() {
+            self.delete_after_export = Some(session_id);
+            self.export_session(session_id, ReportFormat::Csv);
+        } else {
+            self.delete_session(session_id);
         }
     }
 
@@ -2657,6 +2740,41 @@ impl HardwareScopeApp {
             cx.notify();
             return;
         }
+        if let Some(mut edit) = self.view.session_edit.clone() {
+            let keystroke = &event.keystroke;
+            let extend = keystroke.modifiers.shift;
+            match keystroke.key.as_str() {
+                "enter" => {
+                    self.view.session_edit = Some(edit);
+                    self.commit_session_edit();
+                    cx.notify();
+                    return;
+                }
+                "escape" => {
+                    self.view.session_edit = None;
+                    cx.notify();
+                    return;
+                }
+                "backspace" => edit.input.backspace(),
+                "delete" => edit.input.delete(),
+                "left" => edit.input.move_left(extend),
+                "right" => edit.input.move_right(extend),
+                "home" => edit.input.home(extend),
+                "end" => edit.input.end(extend),
+                "space" => edit.input.insert(" "),
+                _ => {
+                    if let Some(character) = &keystroke.key_char
+                        && !keystroke.modifiers.control
+                        && !keystroke.modifiers.alt
+                    {
+                        edit.input.insert(character);
+                    }
+                }
+            }
+            self.view.session_edit = Some(edit);
+            cx.notify();
+            return;
+        }
         if self.view.search_focused {
             let keystroke = &event.keystroke;
             let extend = keystroke.modifiers.shift;
@@ -3345,6 +3463,8 @@ mod gpui_tests {
             snapshot_selection: Vec::new(),
             snapshot_comparison: None,
             snapshot_delete_armed: None,
+            session_delete_armed: None,
+            delete_after_export: None,
             recording: None,
             recording_status: RecordingStatus::default(),
             profile_owned: false,
@@ -4285,6 +4405,101 @@ mod gpui_tests {
                 );
             });
         });
+    }
+
+    #[gpui::test]
+    async fn recording_metadata_can_be_renamed_from_history(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        app.update(cx, |app, _| {
+            app.storage = Some(Storage::in_memory().unwrap());
+        });
+        app.update(cx, |app, _| {
+            let id = app
+                .storage
+                .as_mut()
+                .unwrap()
+                .start_session("Original", 1, 1000)
+                .unwrap();
+            assert_eq!(id, 1);
+            app.sessions = app.storage.as_ref().unwrap().sessions().unwrap();
+        });
+        click(cx, "nav-HIS");
+        click(cx, "name-1");
+        for _ in 0.."Original".len() {
+            cx.simulate_keystrokes("backspace");
+        }
+        cx.simulate_input("Renamed");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.sessions[0].label.clone()),
+            "Renamed"
+        );
+        assert_eq!(
+            app.read_with(cx, |app, _| {
+                app.storage.as_ref().unwrap().sessions().unwrap()[0]
+                    .label
+                    .clone()
+            }),
+            "Renamed"
+        );
+    }
+
+    #[gpui::test]
+    async fn deleting_a_recording_exports_first_when_a_destination_is_set(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("db.sqlite3");
+        let exports = dir.path().join("exports");
+        let mut storage = Storage::open(&database).unwrap();
+        let id = storage.start_session("To delete", 1, 1000).unwrap();
+        storage
+            .insert_samples(
+                id,
+                &[hardwarescope::storage::SampleRow {
+                    metric_id: "cpu".to_string(),
+                    timestamp_ms: 1,
+                    value: Some(1.0),
+                }],
+            )
+            .unwrap();
+        storage
+            .finish_session(id, hardwarescope::storage::SessionStatus::Completed, 2)
+            .unwrap();
+        let sessions = storage.sessions().unwrap();
+        let settings = Settings {
+            language: Language::English,
+            export_directory: Some(exports.clone()),
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        app.update(cx, |app, _| {
+            app.database_path = database;
+            app.storage = Some(storage);
+            app.sessions = sessions;
+            app.profile_owned = true;
+        });
+        click(cx, "nav-HIS");
+        click(cx, "del-1");
+        click(cx, "del-1");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.read_with(cx, |app, _| app.pending_message.is_some()) {
+            app.update(cx, |app, cx| {
+                app.poll(cx);
+            });
+            assert!(
+                std::time::Instant::now() < deadline,
+                "export-before-delete did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            app.read_with(cx, |app, _| app.sessions.is_empty()),
+            "recording must be deleted after a successful export"
+        );
+        assert_eq!(std::fs::read_dir(&exports).unwrap().count(), 1);
     }
 
     #[gpui::test]

@@ -18,7 +18,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Largest timestamp representable by SQLite's signed INTEGER.
 pub const MAX_TIMESTAMP_MS: u64 = i64::MAX as u64;
@@ -50,6 +50,8 @@ pub enum StorageError {
     InvalidRange { start: u64, end: u64 },
     #[error("invalid hardware snapshot: {0}")]
     InvalidSnapshot(String),
+    #[error("invalid recording metadata: {0}")]
+    InvalidMetadata(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +84,7 @@ impl SessionStatus {
 pub struct SessionRow {
     pub id: i64,
     pub label: String,
+    pub description: String,
     pub started_at_ms: u64,
     pub ended_at_ms: Option<u64>,
     pub status: SessionStatus,
@@ -322,6 +325,14 @@ impl Storage {
             )?;
             transaction.commit()?;
         }
+        if version < 5 {
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "ALTER TABLE sessions ADD COLUMN description TEXT NOT NULL DEFAULT '';
+                 PRAGMA user_version = 5;",
+            )?;
+            transaction.commit()?;
+        }
         Ok(())
     }
 
@@ -343,11 +354,51 @@ impl Storage {
         started_at_ms: u64,
         interval_ms: u64,
     ) -> Result<i64, StorageError> {
+        self.start_session_with_metadata(label, "", started_at_ms, interval_ms)
+    }
+
+    /// Start a recording with a user-visible name and description.
+    pub fn start_session_with_metadata(
+        &mut self,
+        label: &str,
+        description: &str,
+        started_at_ms: u64,
+        interval_ms: u64,
+    ) -> Result<i64, StorageError> {
+        if label.trim().is_empty() {
+            return Err(StorageError::InvalidMetadata(
+                "recording name must not be empty".to_string(),
+            ));
+        }
         self.connection.execute(
-            "INSERT INTO sessions (label, started_at_ms, status, interval_ms) VALUES (?1, ?2, 'active', ?3)",
-            params![label, to_sql_timestamp(started_at_ms)?, interval_ms as i64],
+            "INSERT INTO sessions (label, description, started_at_ms, status, interval_ms)
+             VALUES (?1, ?2, ?3, 'active', ?4)",
+            params![
+                label.trim(),
+                description,
+                to_sql_timestamp(started_at_ms)?,
+                interval_ms as i64
+            ],
         )?;
         Ok(self.connection.last_insert_rowid())
+    }
+
+    /// Rename a recording and replace its description.
+    pub fn rename_session(
+        &mut self,
+        session_id: i64,
+        label: &str,
+        description: &str,
+    ) -> Result<usize, StorageError> {
+        if label.trim().is_empty() {
+            return Err(StorageError::InvalidMetadata(
+                "recording name must not be empty".to_string(),
+            ));
+        }
+        Ok(self.connection.execute(
+            "UPDATE sessions SET label = ?1, description = ?2 WHERE id = ?3",
+            params![label.trim(), description, session_id],
+        )?)
     }
 
     /// Insert a batch of observations atomically.
@@ -401,7 +452,7 @@ impl Storage {
 
     pub fn sessions(&self) -> Result<Vec<SessionRow>, StorageError> {
         let mut statement = self.connection.prepare(
-            "SELECT s.id, s.label, s.started_at_ms, s.ended_at_ms, s.status, s.interval_ms,
+            "SELECT s.id, s.label, s.description, s.started_at_ms, s.ended_at_ms, s.status, s.interval_ms,
                     (SELECT COUNT(*) FROM samples WHERE session_id = s.id)
              FROM sessions s ORDER BY s.started_at_ms DESC",
         )?;
@@ -409,11 +460,12 @@ impl Storage {
             Ok(SessionRow {
                 id: row.get(0)?,
                 label: row.get(1)?,
-                started_at_ms: row.get::<_, i64>(2)? as u64,
-                ended_at_ms: row.get::<_, Option<i64>>(3)?.map(|value| value as u64),
-                status: SessionStatus::from_str(&row.get::<_, String>(4)?),
-                interval_ms: row.get::<_, i64>(5)? as u64,
-                sample_count: row.get::<_, i64>(6)? as u64,
+                description: row.get(2)?,
+                started_at_ms: row.get::<_, i64>(3)? as u64,
+                ended_at_ms: row.get::<_, Option<i64>>(4)?.map(|value| value as u64),
+                status: SessionStatus::from_str(&row.get::<_, String>(5)?),
+                interval_ms: row.get::<_, i64>(6)? as u64,
+                sample_count: row.get::<_, i64>(7)? as u64,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -445,7 +497,7 @@ impl Storage {
             |row| row.get(0),
         )?;
         let mut statement = self.connection.prepare(
-            "SELECT s.id, s.label, s.started_at_ms, s.ended_at_ms, s.status, s.interval_ms,
+            "SELECT s.id, s.label, s.description, s.started_at_ms, s.ended_at_ms, s.status, s.interval_ms,
                     (SELECT COUNT(*) FROM samples WHERE session_id = s.id)
              FROM sessions s
              WHERE (?1 IS NULL OR s.label LIKE '%' || ?1 || '%' ESCAPE '\\')
@@ -457,11 +509,12 @@ impl Storage {
             Ok(SessionRow {
                 id: row.get(0)?,
                 label: row.get(1)?,
-                started_at_ms: row.get::<_, i64>(2)? as u64,
-                ended_at_ms: row.get::<_, Option<i64>>(3)?.map(|value| value as u64),
-                status: SessionStatus::from_str(&row.get::<_, String>(4)?),
-                interval_ms: row.get::<_, i64>(5)? as u64,
-                sample_count: row.get::<_, i64>(6)? as u64,
+                description: row.get(2)?,
+                started_at_ms: row.get::<_, i64>(3)? as u64,
+                ended_at_ms: row.get::<_, Option<i64>>(4)?.map(|value| value as u64),
+                status: SessionStatus::from_str(&row.get::<_, String>(5)?),
+                interval_ms: row.get::<_, i64>(6)? as u64,
+                sample_count: row.get::<_, i64>(7)? as u64,
             })
         })?;
         Ok(SessionPage {
@@ -508,7 +561,7 @@ impl Storage {
     ) -> Result<RetentionPreview, StorageError> {
         let cutoff = now_ms.saturating_sub(days.max(1) as u64 * 86_400_000);
         let mut statement = self.connection.prepare(
-            "SELECT s.id, s.label, s.started_at_ms, s.ended_at_ms, s.status, s.interval_ms,
+            "SELECT s.id, s.label, s.description, s.started_at_ms, s.ended_at_ms, s.status, s.interval_ms,
                     (SELECT COUNT(*) FROM samples WHERE session_id = s.id)
              FROM sessions s
              WHERE s.started_at_ms < ?1 AND s.status != 'active'
@@ -518,11 +571,12 @@ impl Storage {
             Ok(SessionRow {
                 id: row.get(0)?,
                 label: row.get(1)?,
-                started_at_ms: row.get::<_, i64>(2)? as u64,
-                ended_at_ms: row.get::<_, Option<i64>>(3)?.map(|value| value as u64),
-                status: SessionStatus::from_str(&row.get::<_, String>(4)?),
-                interval_ms: row.get::<_, i64>(5)? as u64,
-                sample_count: row.get::<_, i64>(6)? as u64,
+                description: row.get(2)?,
+                started_at_ms: row.get::<_, i64>(3)? as u64,
+                ended_at_ms: row.get::<_, Option<i64>>(4)?.map(|value| value as u64),
+                status: SessionStatus::from_str(&row.get::<_, String>(5)?),
+                interval_ms: row.get::<_, i64>(6)? as u64,
+                sample_count: row.get::<_, i64>(7)? as u64,
             })
         })?;
         let sessions: Vec<SessionRow> = rows.collect::<Result<Vec<_>, _>>()?;
@@ -2108,7 +2162,7 @@ mod tests {
                 .unwrap();
         }
         let storage = Storage::open(&path).unwrap();
-        assert_eq!(storage.schema_version().unwrap(), 4);
+        assert_eq!(storage.schema_version().unwrap(), 5);
         assert_eq!(storage.sessions().unwrap()[0].label, "old");
         assert_eq!(storage.session_samples(1).unwrap()[0].value, Some(2.5));
         // The redundant named index is gone; the primary-key index remains.
@@ -2202,6 +2256,31 @@ mod tests {
         assert!(matches!(
             storage.save_snapshot(&invalid),
             Err(StorageError::InvalidSnapshot(_))
+        ));
+    }
+
+    #[test]
+    fn recording_metadata_is_stored_renamed_and_validated() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage
+            .start_session_with_metadata("Named recording", "first description", 1, 1000)
+            .unwrap();
+        let row = &storage.sessions().unwrap()[0];
+        assert_eq!(row.label, "Named recording");
+        assert_eq!(row.description, "first description");
+        assert_eq!(storage.rename_session(id, "Renamed", "updated").unwrap(), 1);
+        let page = storage
+            .sessions_page(10, 0, &SessionFilter::default())
+            .unwrap();
+        assert_eq!(page.sessions[0].label, "Renamed");
+        assert_eq!(page.sessions[0].description, "updated");
+        assert!(matches!(
+            storage.rename_session(id, "  ", ""),
+            Err(StorageError::InvalidMetadata(_))
+        ));
+        assert!(matches!(
+            storage.start_session_with_metadata("", "", 1, 1000),
+            Err(StorageError::InvalidMetadata(_))
         ));
     }
 

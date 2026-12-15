@@ -643,5 +643,11 @@
   "benchmarks.incompatible.unit": "Unitate de măsură diferită",
   "benchmarks.incompatible.threads": "Număr de fire diferit",
   "benchmarks.incompatible.missing": "Lipsește măsurătoarea de throughput",
-  "benchmarks.incompatible.zero": "Throughput-ul de referință este zero"
+  "benchmarks.incompatible.zero": "Throughput-ul de referință este zero",
+  "history.name": "Nume",
+  "history.description": "Descriere",
+  "history.edit_hint": "Enter salvează · Esc anulează",
+  "history.metadata_saved": "Metadatele înregistrării au fost salvate",
+  "history.metadata_failed": "Nu s-au putut salva metadatele înregistrării:",
+  "history.confirm_delete": "CONFIRMĂ"
 }
