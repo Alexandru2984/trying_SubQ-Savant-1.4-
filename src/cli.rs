@@ -49,6 +49,21 @@ pub enum Command {
         /// Device name or absolute /dev path.
         device: String,
     },
+    /// Narrow, marked acceptance mode used by the restart integration test.
+    /// It performs fixed persistence operations only and requires
+    /// HARDWARESCOPE_ACCEPTANCE=1 plus a marked profile directory.
+    Acceptance {
+        #[arg(long)]
+        profile: std::path::PathBuf,
+        #[arg(long, value_enum)]
+        step: AcceptanceStep,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AcceptanceStep {
+    Write,
+    Read,
 }
 
 impl Arguments {
@@ -342,6 +357,163 @@ pub fn run(command: Command) -> i32 {
         Command::Metrics => print_metrics(),
         Command::Collectors => print_collectors(),
         Command::Smart { device } => return print_smart(&device),
+        Command::Acceptance { profile, step } => return run_acceptance(&profile, step),
     }
     0
+}
+
+/// Marker required inside a profile used by the acceptance mode.
+pub const ACCEPTANCE_MARKER: &str = ".hardwarescope-acceptance";
+
+/// The acceptance mode is deliberately narrow: it requires an explicit
+/// environment gate and a marked profile, and only performs the fixed
+/// operations below.
+pub fn run_acceptance(profile: &std::path::Path, step: AcceptanceStep) -> i32 {
+    if std::env::var("HARDWARESCOPE_ACCEPTANCE").as_deref() != Ok("1") {
+        eprintln!("acceptance mode requires HARDWARESCOPE_ACCEPTANCE=1");
+        return 2;
+    }
+    let profile = match std::fs::canonicalize(profile) {
+        Ok(profile) => profile,
+        Err(error) => {
+            eprintln!("invalid profile directory: {error}");
+            return 2;
+        }
+    };
+    if !profile.join(ACCEPTANCE_MARKER).is_file() {
+        eprintln!("profile is not marked for acceptance testing");
+        return 2;
+    }
+    let result = match step {
+        AcceptanceStep::Write => write_acceptance(&profile),
+        AcceptanceStep::Read => read_acceptance(&profile),
+    };
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("acceptance failed: {error}");
+            1
+        }
+    }
+}
+
+fn write_acceptance(profile: &std::path::Path) -> Result<(), String> {
+    use hardwarescope::config::{Language, Settings, ThemePreference};
+
+    let settings = Settings {
+        theme: ThemePreference::Light,
+        language: Language::Romanian,
+        favorite_sensors: vec!["acceptance.sensor".to_string()],
+        hidden_sensors: vec!["acceptance.hidden".to_string()],
+        recording_record_all: false,
+        recording_metrics: vec!["cpu.usage.total".to_string()],
+        ..Settings::default()
+    };
+    settings
+        .save_to(&profile.join("settings.json"))
+        .map_err(|error| error.to_string())?;
+
+    let mut storage = hardwarescope::storage::Storage::open(&profile.join("hardwarescope.sqlite3"))
+        .map_err(|error| error.to_string())?;
+    let session = storage
+        .start_session("acceptance", 1_000, 1_000)
+        .map_err(|error| error.to_string())?;
+    storage
+        .insert_samples(
+            session,
+            &[
+                hardwarescope::storage::SampleRow {
+                    metric_id: "cpu.usage.total".to_string(),
+                    timestamp_ms: 1_000,
+                    value: Some(12.5),
+                },
+                hardwarescope::storage::SampleRow {
+                    metric_id: "memory.used".to_string(),
+                    timestamp_ms: 1_000,
+                    value: Some(2_048.0),
+                },
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    storage
+        .finish_session(
+            session,
+            hardwarescope::storage::SessionStatus::Completed,
+            2_000,
+        )
+        .map_err(|error| error.to_string())?;
+    storage
+        .save_benchmark(
+            1_000,
+            "cpu_integer",
+            "{\"threads\":1}",
+            "{\"throughput\":1.0}",
+        )
+        .map_err(|error| error.to_string())?;
+    println!("acceptance write complete");
+    Ok(())
+}
+
+fn read_acceptance(profile: &std::path::Path) -> Result<(), String> {
+    use hardwarescope::config::{Language, Settings, ThemePreference};
+
+    let settings = Settings::load_from(&profile.join("settings.json"));
+    let storage =
+        hardwarescope::storage::Storage::open_read_only(&profile.join("hardwarescope.sqlite3"))
+            .map_err(|error| error.to_string())?;
+    let sessions = storage.sessions().map_err(|error| error.to_string())?;
+    let samples = storage
+        .session_samples(sessions.first().map(|session| session.id).unwrap_or(0))
+        .map_err(|error| error.to_string())?;
+    let benchmarks = storage.benchmarks().map_err(|error| error.to_string())?;
+
+    let checks = [
+        ("theme", settings.theme == ThemePreference::Light),
+        ("language", settings.language == Language::Romanian),
+        (
+            "favorite",
+            settings.favorite_sensors == vec!["acceptance.sensor".to_string()],
+        ),
+        (
+            "hidden",
+            settings.hidden_sensors == vec!["acceptance.hidden".to_string()],
+        ),
+        (
+            "selection",
+            settings.recording_metrics == vec!["cpu.usage.total".to_string()],
+        ),
+        ("record_all", !settings.recording_record_all),
+        (
+            "session",
+            sessions.len() == 1 && sessions[0].label == "acceptance",
+        ),
+        (
+            "status",
+            sessions.first().map(|session| session.status)
+                == Some(hardwarescope::storage::SessionStatus::Completed),
+        ),
+        (
+            "samples",
+            samples.len() == 2 && samples[0].value == Some(12.5),
+        ),
+        (
+            "benchmarks",
+            benchmarks.len() == 1 && benchmarks[0].workload == "cpu_integer",
+        ),
+    ];
+    let summary = serde_json::json!({
+        "checks": checks.iter().map(|(name, passed)| serde_json::json!({"name": name, "passed": passed})).collect::<Vec<_>>(),
+        "sessions": sessions.len(),
+        "samples": samples.len(),
+        "benchmarks": benchmarks.len(),
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&summary).unwrap_or_default()
+    );
+    if checks.iter().all(|(_, passed)| *passed) {
+        Ok(())
+    } else {
+        Err("one or more persisted values did not survive the restart".to_string())
+    }
 }
