@@ -42,6 +42,7 @@ is removed (after verifying its inode).
 | Memory copy | Two explicitly allocated buffers, repeated `copy_from_slice` | bytes copied, B/s |
 | Memory latency | Deterministic shuffled pointer chase over a bounded working set | accesses, average ns/access |
 | Storage sequential | Unique file, synchronized writes, then buffered reads | bytes, write B/s (primary), read note |
+| Storage random 4 KiB | Unique initialized file, aligned positioned reads with every fourth operation a synchronized write | IOPS, B/s, latency min/mean/p50/p95/p99/max |
 
 Multi-threaded CPU runs sum operations across worker threads and report the thread count.
 
@@ -56,6 +57,9 @@ Multi-threaded CPU runs sum operations across worker threads and report the thre
   globally. Writes are synchronized before measuring. Results do not establish the drive's
   internal NAND throughput.
 - A cancelled result is stored as cancelled; it is not silently presented as a completed score.
+- Latency percentiles use nearest-rank over at most 100,000 stored per-operation samples; they
+  include system-call and filesystem overhead and do not prove every operation reached the
+  physical device.
 
 ## Result record
 

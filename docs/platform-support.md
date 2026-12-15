@@ -25,8 +25,10 @@ Ethernet interfaces, one battery. Other machines may expose different interfaces
 `/proc/<pid>/stat`, `/proc/<pid>/io`, `/proc/sys/kernel/osrelease`, `/etc/os-release`,
 `/sys/devices/system/cpu/*`, `/sys/class/hwmon/*`, `/sys/class/thermal/*`, `/sys/class/drm/*`,
 `/sys/class/power_supply/*`, `/sys/class/powercap/*`, `/sys/class/block/*`, `/sys/class/net/*`,
-`/sys/class/dmi/id/*`, `/sys/bus/pci/devices/*`, `/sys/bus/usb/devices/*`, plus NVML through
-`libnvidia-ml.so` and, for manual health queries, `smartctl`/`nvme` when installed.
+`/sys/class/dmi/id/*`, `/sys/bus/pci/devices/*`, `/sys/bus/usb/devices/*`,
+`/sys/devices/system/cpu/{topology,cpuidle,thermal_throttle,vulnerabilities}/*`,
+`/sys/class/thermal/thermal_zone*/trip_point_*`, plus NVML through `libnvidia-ml.so` and, for
+manual health queries, `smartctl`/`nvme` when installed.
 
 Missing files are handled as `unsupported`; permission errors as `permission_restricted`;
 devices that disappear are reported as disconnected rather than crashing the sampler.
@@ -43,6 +45,10 @@ devices that disappear are reported as disconnected rather than crashing the sam
 | NVMe | Yes | diskstats, SMART (manual) | Real hardware |
 | SATA/USB storage | Yes | diskstats, SMART (manual) | Fixture/generic |
 | Battery/AC | Yes | Yes | Real hardware |
+| CPU idle states | Kernel cpuidle | Residency deltas | Real hardware (AMD) |
+| Thermal throttle counters | Intel `thermal_throttle` | Counter deltas | Unsupported on the verified AMD laptop |
+| CPU vulnerability status | Kernel `vulnerabilities/*` | Informational | Real hardware |
+| Desktop notifications | GPUI system notification API | Opt-in | Depends on the desktop notification service |
 | Virtual machines | Detected via DMI/CPU flag | Generic | Fixture only |
 
 VM and container environments are detected conservatively; hardware information in a VM is

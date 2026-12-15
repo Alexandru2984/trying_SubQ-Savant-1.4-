@@ -1,5 +1,7 @@
 //! Native GPUI interface for HardwareScope.
 
 pub mod components;
+pub mod cpu_views;
+pub mod device_tree;
 pub mod pages;
 pub mod theme;

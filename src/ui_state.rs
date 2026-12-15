@@ -5,8 +5,9 @@
 
 use std::collections::HashSet;
 
+use crate::alerts::AlertMetric;
 use crate::config::Settings;
-use crate::model::snapshot::{GpuSample, ProcessSample, SensorReading};
+use crate::model::snapshot::{GpuSample, ProcessSample, SensorCategory, SensorReading};
 
 /// Top-level workspace sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,6 +100,36 @@ impl Page {
     }
 }
 
+/// Map a sensor to an existing aggregate alert metric, only when the mapping
+/// is semantically sound. Arbitrary sensors return `None`.
+pub fn alert_metric_for_sensor(sensor: &SensorReading) -> Option<AlertMetric> {
+    if sensor.category != SensorCategory::Temperature {
+        return None;
+    }
+    let chip = sensor.chip.to_ascii_lowercase();
+    let label = sensor.label.to_ascii_lowercase();
+    if chip.contains("coretemp")
+        || chip.contains("k10temp")
+        || chip.contains("zenpower")
+        || chip.contains("cpu_thermal")
+        || label.contains("package")
+        || label.contains("tctl")
+    {
+        Some(AlertMetric::CpuTemperature)
+    } else if chip.contains("amdgpu")
+        || chip.contains("nvidia")
+        || chip.contains("radeon")
+        || chip.contains("i915")
+        || chip.contains("xe")
+    {
+        Some(AlertMetric::GpuTemperature)
+    } else if chip.contains("nvme") || chip.contains("drivetemp") {
+        Some(AlertMetric::StorageTemperature)
+    } else {
+        None
+    }
+}
+
 /// True when a GPU sample carries at least one real telemetry value.
 /// A valid 0 % utilization is telemetry; an all-`None` sample is not.
 pub fn gpu_has_telemetry(sample: &GpuSample) -> bool {
@@ -166,6 +197,10 @@ pub struct ViewState {
     pub dashboard_editing: bool,
     /// Two-step confirmation for deleting stored benchmark results.
     pub benchmark_delete_armed: bool,
+    /// Logical processor selected in the topology view.
+    pub selected_cpu: Option<u32>,
+    /// Sensor whose detailed inspector is open.
+    pub selected_sensor: Option<String>,
 }
 
 impl Default for ViewState {
@@ -188,6 +223,8 @@ impl Default for ViewState {
             history_page: 0,
             dashboard_editing: false,
             benchmark_delete_armed: false,
+            selected_cpu: None,
+            selected_sensor: None,
         }
     }
 }
@@ -434,6 +471,32 @@ mod tests {
         assert!(!state.sensor_is_favorite(&sensor));
         assert!(state.toggle_sensor_favorite(&sensor));
         assert!(state.favorite_sensors.contains(&sensor.id));
+    }
+
+    #[test]
+    fn alert_mapping_is_conservative() {
+        let cpu = sensor("a", "k10temp", "Tctl", Some(70.0));
+        assert_eq!(
+            alert_metric_for_sensor(&cpu),
+            Some(AlertMetric::CpuTemperature)
+        );
+        let gpu = sensor("b", "amdgpu", "edge", Some(60.0));
+        assert_eq!(
+            alert_metric_for_sensor(&gpu),
+            Some(AlertMetric::GpuTemperature)
+        );
+        let nvme = sensor("c", "nvme", "Composite", Some(45.0));
+        assert_eq!(
+            alert_metric_for_sensor(&nvme),
+            Some(AlertMetric::StorageTemperature)
+        );
+        let voltage = SensorReading {
+            category: SensorCategory::Voltage,
+            ..sensor("d", "chip", "vdd", Some(1.0))
+        };
+        assert_eq!(alert_metric_for_sensor(&voltage), None);
+        let unknown_temp = sensor("e", "weird_chip", "mystery", Some(30.0));
+        assert_eq!(alert_metric_for_sensor(&unknown_temp), None);
     }
 
     #[test]

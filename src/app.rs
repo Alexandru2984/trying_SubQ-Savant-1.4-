@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use gpui::{
     App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement,
-    PathPromptOptions, Render, SharedString, Styled, Window, div, prelude::*, px,
+    PathPromptOptions, Render, SharedString, Styled, SystemNotification, Window, div, prelude::*,
+    px,
 };
 
 use hardwarescope::alerts::{
@@ -205,6 +206,7 @@ fn pick_font(available: &[String], preferred: &[&str], fallback: &str) -> Shared
 
 impl HardwareScopeApp {
     pub fn new(settings: Settings, inventory: Inventory, cx: &mut Context<Self>) -> Self {
+        cx.set_app_identity("dev.hardwarescope.HardwareScope", "HardwareScope");
         let available = cx.text_system().all_font_names();
         let ui_font = pick_font(
             &available,
@@ -302,7 +304,7 @@ impl HardwareScopeApp {
                     .await;
                 let alive = this
                     .update(cx, |app, cx| {
-                        if app.poll() {
+                        if app.poll(cx) {
                             cx.notify();
                         }
                     })
@@ -318,12 +320,13 @@ impl HardwareScopeApp {
     /// Drain engine output, benchmark results and background messages.
     /// Process pending work. Returns true when something displayed changed,
     /// so the ticker only requests a redraw when needed.
-    pub(crate) fn poll(&mut self) -> bool {
+    pub(crate) fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
 
         let latest = self.engine.as_mut().and_then(|engine| engine.try_latest());
         if let Some(snapshot) = latest {
-            self.ingest(snapshot);
+            let events = self.ingest(snapshot);
+            self.notify_alerts(&events, cx);
             changed = true;
         }
 
@@ -460,7 +463,32 @@ impl HardwareScopeApp {
         changed
     }
 
-    fn ingest(&mut self, snapshot: Snapshot) {
+    /// Deliver at most a few local notifications per tick. Never blocks work.
+    fn notify_alerts(&self, events: &[AlertEvent], cx: &mut Context<Self>) {
+        if !self.settings.notifications_enabled {
+            return;
+        }
+        for event in events.iter().take(3) {
+            cx.show_system_notification(SystemNotification {
+                tag: SharedString::from(format!("hs-alert-{}", event.rule_id)),
+                title: SharedString::from("HardwareScope"),
+                body: SharedString::from(format!(
+                    "{}: {:.1} {}",
+                    self.tr(event.metric.label_key()),
+                    event.value,
+                    event.metric.unit().symbol()
+                )),
+                actions: Vec::new(),
+            });
+        }
+    }
+
+    pub(crate) fn acknowledge_alerts(&mut self) {
+        self.alert_events.clear();
+        self.status_message = self.tr("alert.acknowledged").to_string();
+    }
+
+    fn ingest(&mut self, snapshot: Snapshot) -> Vec<AlertEvent> {
         if !self.reported_first_sample {
             self.reported_first_sample = true;
             tracing::info!(
@@ -501,9 +529,10 @@ impl HardwareScopeApp {
         let events =
             self.alert_engine
                 .evaluate(&rules, &values, std::time::Instant::now(), timestamp);
-        self.alert_events.extend(events);
+        self.alert_events.extend(events.iter().cloned());
 
         self.snapshot = snapshot;
+        events
     }
 
     fn push_history(&mut self, id: &str, at_ms: u64, value: Option<f64>) {
@@ -747,6 +776,65 @@ impl HardwareScopeApp {
         chips.dedup();
         self.settings.collapsed_sensor_groups = chips;
         self.persist();
+    }
+
+    pub(crate) fn inspect_sensor(&mut self, id: String) {
+        self.view.selected_sensor = Some(id);
+    }
+
+    pub(crate) fn close_sensor_inspector(&mut self) {
+        self.view.selected_sensor = None;
+    }
+
+    pub(crate) fn reset_sensor_history(&mut self, id: &str) {
+        self.sensor_stats.remove(id);
+        if let Some(history) = self.histories.get_mut(id) {
+            history.reset_stats();
+        }
+    }
+
+    pub(crate) fn copy_sensor_info(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(sensor) = self.snapshot.sensors.iter().find(|sensor| sensor.id == id) else {
+            return;
+        };
+        let value = sensor
+            .value
+            .map(|value| sensor.unit.format(value))
+            .unwrap_or_else(|| sensor.availability.as_str().to_string());
+        let text = format!(
+            "{} | chip: {} | category: {} | value: {} | source: {} | timestamp_ms: {}",
+            sensor.label,
+            sensor.chip,
+            sensor.category.label_key(),
+            value,
+            sensor.source,
+            sensor.timestamp_ms
+        );
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        self.status_message = self.tr("sensors.copied").to_string();
+    }
+
+    pub(crate) fn create_alert_for_sensor(&mut self, id: &str) {
+        let Some(sensor) = self.snapshot.sensors.iter().find(|sensor| sensor.id == id) else {
+            return;
+        };
+        let Some(metric) = hardwarescope::ui_state::alert_metric_for_sensor(sensor) else {
+            self.status_message = self.tr("alert.no_mapping").to_string();
+            return;
+        };
+        // Starting point only; the user edits the threshold. It is not a
+        // hardware safety limit.
+        let threshold = sensor
+            .value
+            .map(|value| ((value / 5.0).ceil() * 5.0).max(value + 1.0))
+            .unwrap_or(90.0);
+        self.settings.alerts.push(AlertRule::new(
+            format!("alert-{}", unix_millis()),
+            metric,
+            threshold,
+        ));
+        self.persist();
+        self.status_message = self.tr("alert.created").to_string();
     }
 
     pub(crate) fn reset_sensor_stats(&mut self) {
@@ -1742,6 +1830,7 @@ mod gpui_tests {
         snapshot: Snapshot,
         cx: &mut gpui::Context<HardwareScopeApp>,
     ) -> HardwareScopeApp {
+        cx.set_app_identity("dev.hardwarescope.HardwareScope", "HardwareScope");
         let available = cx.text_system().all_font_names();
         let ui_font = pick_font(&available, &["DejaVu Sans"], "DejaVu Sans");
         let mono_font = pick_font(&available, &["DejaVu Sans Mono"], "DejaVu Sans Mono");
@@ -1967,6 +2056,11 @@ mod gpui_tests {
             app.read_with(cx, |app, _| app.settings.dashboard_cards.len()),
             hardwarescope::config::DashboardCard::ALL.len()
         );
+        click(cx, "chip-60 s");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.chart_window),
+            hardwarescope::config::ChartWindow::M5
+        );
     }
 
     #[gpui::test]
@@ -2044,6 +2138,92 @@ mod gpui_tests {
                 .collapsed_sensor_groups
                 .contains(&"nvme".to_string())
         }));
+    }
+
+    #[gpui::test]
+    async fn cpu_topology_selection_updates_inspector(cx: &mut TestAppContext) {
+        use hardwarescope::model::snapshot::{CpuCoreTopology, CpuInfo, CpuPackageTopology};
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let mut cpu = CpuInfo::default();
+        cpu.topology.packages.push(CpuPackageTopology {
+            id: 0,
+            cores: vec![CpuCoreTopology {
+                id: 0,
+                siblings: vec![0, 1],
+                numa_node: Some(0),
+                core_class: None,
+            }],
+        });
+        let inventory = Inventory {
+            cpu,
+            ..Default::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| {
+            test_app_with_inventory(settings, inventory, Snapshot::default(), cx)
+        });
+        click(cx, "nav-CPU");
+        click(cx, "cpu-1");
+        assert_eq!(app.read_with(cx, |app, _| app.view.selected_cpu), Some(1));
+    }
+
+    #[gpui::test]
+    async fn metric_inspector_actions_update_state_and_clipboard(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot_with_sensors(), cx));
+        click(cx, "nav-SNS");
+        click(cx, "inspect-a");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.view.selected_sensor.clone()),
+            Some("a".to_string())
+        );
+        click(cx, "inspect-fav");
+        assert!(app.read_with(cx, |app, _| app.view.favorite_sensors.contains("a")));
+        click(cx, "inspect-alert");
+        assert_eq!(app.read_with(cx, |app, _| app.settings.alerts.len()), 1);
+        click(cx, "inspect-copy");
+        let clipboard = cx.read_from_clipboard().expect("clipboard content");
+        let text = clipboard.text().unwrap_or_default();
+        assert!(text.contains("coretemp"), "clipboard: {text}");
+        click(cx, "inspect-close");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.view.selected_sensor.clone()),
+            None
+        );
+    }
+
+    #[gpui::test]
+    async fn alert_notification_is_delivered_only_when_enabled(cx: &mut TestAppContext) {
+        use hardwarescope::alerts::{AlertMetric, AlertRule};
+        let mut settings = Settings {
+            language: Language::English,
+            notifications_enabled: true,
+            ..Settings::default()
+        };
+        settings.alerts.push(AlertRule {
+            min_duration_s: 0,
+            cooldown_s: 0,
+            hysteresis: 0.0,
+            ..AlertRule::new("cpu-hot", AlertMetric::CpuTemperature, 90.0)
+        });
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        app.update(cx, |app, cx| {
+            let snapshot = Snapshot {
+                sensors: vec![sensor("t", "k10temp", "Tctl", Some(95.0))],
+                ..Snapshot::default()
+            };
+            let events = app.ingest(snapshot);
+            assert_eq!(events.len(), 1);
+            app.notify_alerts(&events, cx);
+        });
+        let notifications = cx.shown_system_notifications();
+        assert_eq!(notifications.len(), 1);
+        assert!(notifications[0].body.contains("CPU"));
     }
 
     #[gpui::test]

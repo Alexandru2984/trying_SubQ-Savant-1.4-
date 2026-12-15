@@ -19,6 +19,8 @@ pub struct PciDevice {
     pub class_id: u32,
     pub class_name: String,
     pub driver: Option<String>,
+    /// Upstream PCI bridge address, when the sysfs hierarchy exposes one.
+    pub parent: Option<String>,
     pub numa_node: Option<i32>,
     pub iommu_group: Option<u32>,
     pub current_link_speed: Option<String>,

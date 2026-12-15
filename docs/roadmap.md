@@ -20,10 +20,19 @@ availability reporting. The following items are deliberately deferred.
 - Real GPUI interaction tests through the official test harness.
 - Benchmark results reloaded after restart, exported and explicitly deletable.
 
+## Completed in 0.4.0
+
+- CPU topology, idle-state, throttle-counter, vulnerability and thermal-limit diagnostics.
+- Expanded memory diagnostics (anonymous, slab, huge pages, faults, zram/zswap, NUMA).
+- Hierarchical PCI and USB explorers.
+- Sensor metric inspector with history, statistics, clipboard and alert creation.
+- Random 4 KiB storage benchmark with latency percentiles.
+- Optional local desktop notifications and alert acknowledgment.
+- Source split of CPU views and device-tree helpers.
+- Expanded real GPUI interaction tests.
+
 ## Near term
 
-- **Per-partition activity view** with an explicit warning about overlapping layers.
-- **Sensor groups** that collapse/expand per chip, plus pinning of individual sensors.
 
 ## Medium term
 

@@ -5,6 +5,7 @@
 //! and percentages are computed from deltas, never from a single reading.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::model::snapshot::{CacheInfo, CpuCoreSample, CpuInfo, CpuSample, CpuTimes, LoadAverage};
@@ -409,6 +410,12 @@ pub fn collect_cpu_info() -> CpuInfo {
         min_frequency_hz,
         max_frequency_hz,
         core_classes,
+        topology: crate::platform::linux::cpu_diag::collect_topology_from(Path::new(
+            "/sys/devices/system/cpu",
+        )),
+        vulnerabilities: crate::platform::linux::cpu_diag::collect_vulnerabilities_from(Path::new(
+            "/sys/devices/system/cpu/vulnerabilities",
+        )),
     }
 }
 

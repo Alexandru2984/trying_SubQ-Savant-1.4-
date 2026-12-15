@@ -17,11 +17,20 @@ pub fn parse_meminfo(contents: &str) -> BTreeMap<String, u64> {
         let Some((key, rest)) = line.split_once(':') else {
             continue;
         };
-        let Some(number) = rest.split_whitespace().next() else {
+        let mut fields = rest.split_whitespace();
+        let Some(number) = fields.next() else {
             continue;
         };
-        if let Ok(kib) = number.parse::<u64>() {
-            values.insert(key.trim().to_string(), kib.saturating_mul(1024));
+        let unit = fields.next().unwrap_or("");
+        if let Ok(value) = number.parse::<u64>() {
+            // meminfo reports KiB for byte quantities, but some entries
+            // (HugePages_Total, HugePages_Free, ...) are plain counts.
+            let stored = if unit.eq_ignore_ascii_case("kB") {
+                value.saturating_mul(1024)
+            } else {
+                value
+            };
+            values.insert(key.trim().to_string(), stored);
         }
     }
     values
@@ -96,7 +105,109 @@ pub fn derive_memory_sample(
         swap_out_bytes_per_sec: swap_out,
         pressure_some_avg10: pressure.0,
         pressure_full_avg10: pressure.1,
+        anonymous_bytes: info.get("AnonPages").copied(),
+        slab_bytes: info.get("Slab").copied(),
+        hugepages_total: info.get("HugePages_Total").copied(),
+        hugepages_free: info.get("HugePages_Free").copied(),
+        hugepage_size_bytes: info.get("Hugepagesize").copied(),
+        ..MemorySample::default()
     }
+}
+
+/// Cumulative page-fault counters from `/proc/vmstat`.
+pub fn parse_vmstat_faults(contents: &str) -> (Option<u64>, Option<u64>) {
+    let mut minor = None;
+    let mut major = None;
+    for line in contents.lines() {
+        let mut fields = line.split_whitespace();
+        match fields.next() {
+            Some("pgfault") => minor = fields.next().and_then(|value| value.parse().ok()),
+            Some("pgmajfault") => major = fields.next().and_then(|value| value.parse().ok()),
+            _ => {}
+        }
+    }
+    (minor, major)
+}
+
+/// Fault rates; counter resets and zero intervals yield `None`.
+pub fn fault_rates(
+    previous: Option<(u64, u64)>,
+    current: Option<(u64, u64)>,
+    elapsed: Duration,
+) -> (Option<f64>, Option<f64>) {
+    let seconds = elapsed.as_secs_f64();
+    let Some(((prev_minor, prev_major), (minor, major))) = previous.zip(current) else {
+        return (None, None);
+    };
+    if seconds <= 0.0 || minor < prev_minor || major < prev_major {
+        return (None, None);
+    }
+    (
+        Some((minor - prev_minor) as f64 / seconds),
+        Some((major - prev_major) as f64 / seconds),
+    )
+}
+
+/// Parse one zram `mm_stat` line (documented kernel format, all fields in
+/// bytes except the miscellaneous counters).
+pub fn parse_zram_mm_stat(
+    name: &str,
+    disksize: Option<u64>,
+    contents: &str,
+) -> crate::model::snapshot::ZramDevice {
+    let values: Vec<u64> = contents
+        .split_whitespace()
+        .filter_map(|field| field.parse().ok())
+        .collect();
+    crate::model::snapshot::ZramDevice {
+        name: name.to_string(),
+        disksize_bytes: disksize,
+        original_bytes: values.first().copied(),
+        compressed_bytes: values.get(1).copied(),
+        memory_used_bytes: values.get(2).copied(),
+    }
+}
+
+fn collect_numa_memory() -> Vec<crate::model::snapshot::NumaMemory> {
+    let mut nodes = Vec::new();
+    for entry in crate::platform::linux::sysfs::list_dir("/sys/devices/system/node") {
+        let Some(node) = entry
+            .strip_prefix("node")
+            .and_then(|id| id.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(contents) =
+            std::fs::read_to_string(format!("/sys/devices/system/node/{entry}/meminfo"))
+        else {
+            continue;
+        };
+        let info = parse_meminfo(&contents);
+        if let Some(total) = info.get("MemTotal").copied() {
+            nodes.push(crate::model::snapshot::NumaMemory {
+                node,
+                total_bytes: total,
+                free_bytes: info.get("MemFree").copied().unwrap_or(0),
+            });
+        }
+    }
+    nodes.sort_by_key(|node| node.node);
+    nodes
+}
+
+fn collect_zram() -> Vec<crate::model::snapshot::ZramDevice> {
+    let mut devices = Vec::new();
+    for entry in crate::platform::linux::sysfs::list_dir("/sys/class/block") {
+        if !entry.starts_with("zram") {
+            continue;
+        }
+        let base = format!("/sys/class/block/{entry}");
+        let disksize = crate::platform::linux::sysfs::read_parse::<u64>(format!("{base}/disksize"));
+        if let Ok(contents) = std::fs::read_to_string(format!("{base}/mm_stat")) {
+            devices.push(parse_zram_mm_stat(&entry, disksize, &contents));
+        }
+    }
+    devices
 }
 
 /// Parse `/proc/pressure/memory` into `(some avg10, full avg10)` percentages.
@@ -133,10 +244,11 @@ fn read_swap_pages() -> Option<(u64, u64)> {
     swap_in.zip(swap_out)
 }
 
-/// Stateful memory sampler for swap rates.
+/// Stateful memory sampler for swap rates and page faults.
 #[derive(Debug, Default)]
 pub struct MemoryCollector {
     previous_swap: Option<(u64, u64)>,
+    previous_faults: Option<(u64, u64)>,
 }
 
 impl MemoryCollector {
@@ -150,8 +262,26 @@ impl MemoryCollector {
             .map(|contents| parse_meminfo(&contents))
             .unwrap_or_default();
         let current_swap = read_swap_pages();
-        let sample = derive_memory_sample(&info, page, self.previous_swap, current_swap, elapsed);
+        let mut sample =
+            derive_memory_sample(&info, page, self.previous_swap, current_swap, elapsed);
         self.previous_swap = current_swap;
+        let current_faults = std::fs::read_to_string("/proc/vmstat")
+            .ok()
+            .and_then(|contents| {
+                let (minor, major) = parse_vmstat_faults(&contents);
+                minor.zip(major)
+            });
+        let (minor, major) = fault_rates(self.previous_faults, current_faults, elapsed);
+        sample.minor_faults_per_sec = minor;
+        sample.major_faults_per_sec = major;
+        self.previous_faults = current_faults;
+        sample.numa_nodes = collect_numa_memory();
+        sample.zram_devices = collect_zram();
+        sample.zswap_enabled =
+            crate::platform::linux::sysfs::read_attr("/sys/module/zswap/parameters/enabled")
+                .ok()
+                .flatten()
+                .map(|value| value.starts_with('Y') || value.starts_with('y') || value == "1");
         sample
     }
 }
@@ -222,6 +352,48 @@ SwapFree:        1500000 kB
             Duration::from_secs(2),
         );
         assert_eq!(reset.swap_in_bytes_per_sec, None);
+    }
+
+    #[test]
+    fn extended_memory_fields_are_reported() {
+        let info = parse_meminfo(
+            "MemTotal: 1000 kB\nMemAvailable: 500 kB\nAnonPages: 200 kB\nSlab: 50 kB\nHugePages_Total: 4\nHugePages_Free: 2\nHugepagesize: 2048 kB\n",
+        );
+        let sample = derive_memory_sample(&info, 4096, None, None, Duration::from_secs(1));
+        assert_eq!(sample.anonymous_bytes, Some(200 * 1024));
+        assert_eq!(sample.slab_bytes, Some(50 * 1024));
+        assert_eq!(sample.hugepages_total, Some(4));
+        assert_eq!(sample.hugepages_free, Some(2));
+        assert_eq!(sample.hugepage_size_bytes, Some(2048 * 1024));
+        assert_eq!(sample.numa_nodes.len(), 0);
+    }
+
+    #[test]
+    fn page_fault_rates_use_deltas_and_reject_resets() {
+        let (minor, major) = parse_vmstat_faults("pgfault 1000\npgmajfault 20\n");
+        assert_eq!((minor, major), (Some(1000), Some(20)));
+        let rates = fault_rates(Some((500, 10)), Some((1500, 30)), Duration::from_secs(2));
+        assert_eq!(rates, (Some(500.0), Some(10.0)));
+        assert_eq!(
+            fault_rates(Some((500, 10)), Some((100, 5)), Duration::from_secs(2)),
+            (None, None)
+        );
+        assert_eq!(
+            fault_rates(None, Some((1, 1)), Duration::from_secs(1)),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn zram_mm_stat_is_parsed_as_documented() {
+        let device = parse_zram_mm_stat("zram0", Some(1_000_000), "4096 2048 1024 0 0 0 0 0 0 0 0");
+        assert_eq!(device.name, "zram0");
+        assert_eq!(device.disksize_bytes, Some(1_000_000));
+        assert_eq!(device.original_bytes, Some(4096));
+        assert_eq!(device.compressed_bytes, Some(2048));
+        assert_eq!(device.memory_used_bytes, Some(1024));
+        let empty = parse_zram_mm_stat("zram1", None, "malformed");
+        assert_eq!(empty.original_bytes, None);
     }
 
     #[test]

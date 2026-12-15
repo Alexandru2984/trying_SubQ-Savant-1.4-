@@ -1,84 +1,95 @@
 # Milestone checklist
 
-Recovery point for the 0.3.0 development effort. Resume from this file and the working tree.
+Recovery point for the 0.4.0 development effort. Resume from this file and the working tree.
 
 ## Project state
 
-- Application: HardwareScope **0.3.0**
+- Application: HardwareScope **0.4.0**
 - Branch: `main`
 - Repository: `Alexandru2984/trying_SubQ-Savant-1.4-`
 - Toolchain: Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0)
 - GUI: GPUI 0.3.0 + gpui_platform 0.3.0
-- Starting commit for 0.3.0: `2c5ba04`
-- Previous verified code commit: `41d72cc` (CI run `49439587524`, passed)
+- Actual starting HEAD for 0.4.0: `f918359`
+- Previously verified code commit: `9e84f76` (CI run `49445729366`, passed)
 
-## Phase A - residual correctness: complete
+## Phase A - residual correctness: verified, no new defects
 
-- [x] **Recording continuity**: changing the sampling interval reconfigures the running engine (`SetConfig`) instead of recreating it. Recording stays attached. Covered by `recording_continues_when_the_ui_never_reads` (now reconfigures mid-recording).
-- [x] **Background inventory refresh**: collection runs on a worker thread; repeated requests are refused; result applied in `poll`; worker joined on shutdown.
-- [x] **SMART subprocess lifecycle**: own process group, timeout and cancellation kill only that group, bounded output, bounded reader joins (detached if a descendant holds a pipe), failed spawn reported. Tests cover timeout, cancellation, successful output and truncation.
-- [x] **Profile ownership**: secondary instances open the database read-only and refuse settings persistence, recording changes and benchmark-history writes. GPUI test `secondary_instance_does_not_persist_settings`.
-- [x] **Multi-GPU selection**: remembered PCI-based selection, fallback to the first adapter with telemetry, valid-zero distinction, per-GPU charts, runtime-suspended badge. Tests in `ui_state` and GPUI.
+- [x] Recording continuity across sampling changes (`SetConfig` reconfigures in place).
+- [x] Background inventory refresh with single-flight handling.
+- [x] SMART subprocess lifecycle (timeout, cancellation, process group, bounded output).
+- [x] Profile ownership: one `flock` owner; secondary instances read-only for persistent state.
+- [x] Multi-GPU selection with remembered PCI-based choice.
+- Existing regression tests for all of the above were preserved and pass.
 
-## Phase B - professional interface: partially complete
+## Phase B - diagnostics and hardware depth
 
-- [x] Configurable overview (add/remove/reorder/pin, density, chart window, restore defaults, persistence).
-- [x] Time-based charts (real elapsed timestamps, peak-preserving downsampling, gaps preserved, bounded history, coherent resizing).
-- [x] Collapsible sensor groups with persisted state and expand/collapse all.
-- [x] Native directory selection through the XDG file-chooser portal (GPUI `prompt_for_paths`), with destination classification (filesystem, mount, device, capacity, memory/network-backed).
-- [x] GPUI interaction test harness (official `test-support` feature, `TestAppContext`).
-- [ ] Chart crosshair/hover inspection and dedicated metric-inspection panel.
-- [ ] SVG navigation icons (typographic markers remain).
-- [ ] Full text input (selection, clipboard, IME).
-- [ ] Responsive visual audit across window sizes.
+- [x] CPU topology from sysfs (packages, cores, siblings, NUMA, offline CPUs, explicit core classes).
+- [x] Interactive CPU topology view with selection and live per-CPU usage/frequency.
+- [x] CPU idle-state collection with delta-based residency, hotplug/reset handling.
+- [x] Thermal-throttle counters (kernel-exposed only; never inferred from frequency).
+- [x] CPU vulnerability-mitigation status, preserved verbatim and classified for display.
+- [x] Reported thermal trip points.
+- [x] Memory diagnostics: anonymous, slab, huge pages, page-fault rates, zram, zswap, per-NUMA memory.
+- [x] PCI parent-bridge hierarchy and tree rendering.
+- [x] USB topology tree rendering.
+- [x] Sensor metric inspector (details, chart, stats, favorite/hide, reset, clipboard, alert creation).
 
-## Phase C - historical analysis and productivity: partial
+## Phase C - performance laboratory
 
-- [x] Recording pause/resume, pagination, CSV/JSON streaming exports, explicit deletion.
-- [x] Benchmark results reloaded from SQLite after restart, CSV/JSON export, explicit two-step deletion.
-- [x] Alert rule add/enable/threshold adjustment/delete with bounded history.
-- [ ] Opening a recorded session in interactive charts, session comparison, metric selection before recording.
-- [ ] Alert acknowledgment and optional desktop notifications.
-- [ ] Tray integration and compact monitoring window.
+- [x] Random 4 KiB storage workload on an owned file with synchronized writes.
+- [x] Latency min/mean/p50/p95/p99/max with nearest-rank methodology.
+- [x] Existing CPU (integer, float, FNV-1a, SHA-256), memory (copy, latency) and sequential storage workloads preserved.
+- [ ] Compression/decompression workloads.
+- [ ] Direct I/O storage evaluation.
+- [ ] Multi-thread scaling suite.
+- [ ] GPU compute backend.
 
-## Phase D - diagnostics and benchmarks: partial
+## Phase D - productivity and interface
 
-- [x] Storage activity/inventory hierarchy summary, SMART health table, PCI/USB inventory and report inclusion.
-- [x] SHA-256 and accurately named FNV-1a workloads (from 0.2.0).
-- [ ] CPU idle-state/throttling/vulnerability diagnostics.
-- [ ] Automatic hotplug events (explicit refresh only).
-- [ ] Additional compression and random storage workloads.
-- [ ] Benchmark compatibility-aware comparison UI.
+- [x] Desktop notifications for alerts (opt-in, local, tested).
+- [x] Alert acknowledgment.
+- [x] Native directory selection for benchmarks, reports and exports.
+- [x] Destination classification (memory/network-backed warnings).
+- [x] Source split: `ui/cpu_views.rs`, `ui/device_tree.rs`.
+- [ ] Chart crosshair/hover inspection.
+- [ ] Workspace profiles.
+- [ ] Hardware snapshots and comparison.
+- [ ] Diagnostic center with rule engine.
+- [ ] Recorded-session charts and comparison.
+- [ ] Command palette, tray, compact window, SVG icons, full IME text input.
+- [ ] Accessibility audit.
 
 ## Phase E - verification
 
-- [x] 209 automated tests: 194 library + 15 binary (11 GPUI interaction tests).
-- [x] Formatting, Clippy with warnings denied, Release build.
+- [x] 229 automated tests: 209 library + 20 binary (14 GPUI interaction tests).
+- [x] Formatting, Clippy with warnings denied.
+- [x] Release build.
 - [x] Native GPUI startup smoke verification.
-- [x] Real-hardware cross-checks (CPU, memory, sensors, battery, PCI, USB; SMART permission limitation).
-- [x] Long-running performance measurement (3 minutes).
-- [x] Final CI run for the pushed commit (run `49445729366`, passed).
+- [x] Real-hardware verification (CPU, memory, sensors, PCI, USB, battery, storage).
+- [x] Long-running performance measurement.
+- [ ] Final CI run for the pushed commit.
 
 ## Deferred / blocked, with reasons
 
 | Item | Reason |
 | --- | --- |
-| Real SMART values | Requires root; the application never requests elevation. Permission-restricted path verified. |
+| Real SMART values | Requires root; never requested. Permission-restricted path verified. |
 | NVIDIA live telemetry | Discrete GPU runtime-suspended; conservative policy intentionally skips it. |
-| Chart hover | Requires per-chart pointer state; not completed in this milestone. |
-| Tray / compact window / desktop notifications | Optional platform features not completed; no desktop settings were changed. |
-| GPU benchmark | No defensible workload without extra compute infrastructure. |
+| GPU compute benchmark | No compatible compute backend was added; GPUI's renderer is not a benchmark API. Documented as deferred. |
+| Chart hover / workspace profiles / snapshots / diagnostic center | Not completed in this milestone; listed for the next one. |
+| Automatic hotplug | Explicit inventory refresh is used instead of a udev watcher. |
 
 ## Key decisions
 
-- Reconfigure the existing sampling engine instead of restarting it, to protect recording.
-- One profile owner via `flock`; secondary instances are read-only for persistent state.
-- Directory selection via the platform portal, never a silent temporary-directory substitution.
-- GPUI interaction tests are real entity-level tests with simulated input, not selector-existence checks.
-- Project license remains undecided.
+- Keep the existing architecture and extend it rather than introducing a diagnostic service.
+- Diagnostics are evidence-based: counters and kernel status are shown verbatim; frequency drops are not labeled throttling.
+- Idle-state residency is averaged over processors with valid deltas to avoid double counting SMT siblings.
+- PCI hierarchy is derived from canonical sysfs paths, not guessed from address arithmetic.
+- Notifications are opt-in and local; no notification daemon is installed.
+- Project licensing remains undecided.
 
 ## Recovery instructions
 
 1. Read this file and `AGENTS.md`.
-2. Check `git status`; keep uncommitted work.
-3. Continue with the unchecked Phase C/D items or verify the final CI run.
+2. Check `git status`; never discard uncommitted work.
+3. Continue with the unchecked Phase D items or verify the final CI run.

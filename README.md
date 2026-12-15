@@ -18,13 +18,16 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.3.0
+## Implemented in 0.4.0
 
 | Area | What is implemented |
 | --- | --- |
 | Workspace | One native GPUI window, collapsible sidebar, 15 sections, dark/light/system theme, English/Romanian localization, configurable overview cards with pinning/reordering/density/chart window, multi-GPU selection with remembered choice |
+| CPU diagnostics | Topology view (packages, cores, siblings, NUMA, offline CPUs), idle-state residency, thermal-throttle counters, kernel vulnerability-mitigation status, reported thermal trip points |
+| Device explorers | Hierarchical PCI and USB trees with drivers, classes, link speeds, topology and declared power |
+| Metric inspector | Per-sensor detail with source, unit, availability, age, session statistics, history chart, favorite/hide, reset, clipboard copy and sound alert creation |
 | CPU | Inventory, topology, caches, flags, per-logical-processor utilization, frequencies, load average, context switches/interrupts |
-| Memory | `MemAvailable`-based usage, cache/reclaimable accounting, swap, swap activity, PSI pressure |
+| Memory | `MemAvailable`-based usage, cache/reclaimable accounting, anonymous/slab, huge pages, page-fault rates, swap activity, PSI pressure, zram/zswap, per-NUMA-node memory |
 | Storage | Block-device inventory, partitions and mounts, diskstats activity with fixed 512-byte sector semantics, latency and utilization, manual read-only SMART/NVMe health |
 | Network | Interface inventory, link state/speed/MTU, delta-based throughput, errors and drops; no packet contents or addresses |
 | Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, topology-based stable identities with legacy-favorite compatibility, collapsible device groups, min/max/avg, favorites and hiding |
@@ -35,10 +38,10 @@ and privacy-conscious diagnostic reports.
 | Sampling | Central worker, monotonic timing, newest-snapshot slot with replacement counters, per-collector freshness, pause/resume, configurable interval |
 | Charts | Live multi-series line/area charts drawn with GPUI canvas; gaps are not interpolated |
 | History | Bounded in-memory ring buffers with time-windowed charts; optional SQLite recording through a dedicated writer thread, profile ownership lock, versioned schema, batching, interrupted-session recovery, streaming exports and collision-safe file publication |
-| Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, safe file-based storage; explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
+| Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, sequential and random 4 KiB storage with latency percentiles (p50/p95/p99); explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 209 automated tests (194 library + 15 binary), including 11 real GPUI interaction tests through the official TestAppContext harness, covering parsers, calculations, storage lifecycle, recording ownership, export safety, SMART, PCI/USB, reports, alerts, benchmarks, UI state and localization |
+| Tests | 229 automated tests (209 library + 20 binary), including 14 real GPUI interaction tests through the official TestAppContext harness, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, UI state and localization |
 
 ## Not implemented / explicitly deferred
 
@@ -46,10 +49,13 @@ These are documented limitations, not hidden placeholders:
 
 - GPU compute benchmarks and any additional rendering framework.
 - Windows, macOS and FreeBSD collectors.
-- Chart hover inspection, dedicated metric-inspection panels, SVG navigation icons, tray
+- Chart hover/crosshair inspection, SVG navigation icons, workspace profiles, tray
   integration and a compact always-on-top monitoring window.
-- CPU idle-state/throttling/vulnerability diagnostics and automatic hotplug events.
+- Hardware configuration snapshots with import/export/comparison and a dedicated diagnostic
+  center with a rule engine.
+- Compression benchmarks, GPU compute benchmarks and direct-I/O storage mode.
 - Full IME-aware text input and a complete runtime localization audit.
+- Automatic hotplug events (device inventory refresh is explicit).
 - Full accessibility-standard conformance (basic focus and keyboard search exist; no audit has
   been performed).
 - IME/complex-script text input in the search field (ASCII/Latin keyboard input only).

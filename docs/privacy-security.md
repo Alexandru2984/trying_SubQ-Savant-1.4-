@@ -47,7 +47,11 @@ The user may explicitly disable redaction, in which case the report is their res
   files.
 - Directory selection uses the desktop's XDG file-chooser portal through GPUI. Chosen paths are
   stored locally in settings and are omitted from reports.
+- CPU vulnerability strings are kernel-provided informational text, not a security certification.
 - No report is uploaded automatically.
+- Desktop notifications are opt-in and local. They contain only the alert metric
+  name, value and unit; no device serials or paths.
+- Clipboard access happens only when the user presses a copy action.
 
 ## Hardware access safety
 

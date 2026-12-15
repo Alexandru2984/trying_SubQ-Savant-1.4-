@@ -312,6 +312,48 @@ pub fn dedupe_ids(readings: &mut [SensorReading]) {
     }
 }
 
+/// Thermal trip points reported by the kernel. These are device-reported
+/// limits, not HardwareScope safety recommendations.
+pub fn collect_thermal_limits_from(root: &Path) -> Vec<crate::model::snapshot::ThermalLimit> {
+    let mut limits = Vec::new();
+    for zone in list_dir(root) {
+        if !zone.starts_with("thermal_zone") {
+            continue;
+        }
+        let base = root.join(&zone);
+        let zone_name = read_attr(base.join("type"))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| zone.clone());
+        let mut entries = list_dir(&base);
+        entries.sort();
+        for entry in entries {
+            let Some(index) = entry
+                .strip_prefix("trip_point_")
+                .and_then(|rest| rest.strip_suffix("_temp"))
+            else {
+                continue;
+            };
+            let celsius = read_attr(base.join(&entry))
+                .ok()
+                .flatten()
+                .and_then(|text| text.parse::<f64>().ok())
+                .map(|milli| milli / 1000.0)
+                .filter(|value| value.is_finite() && (-100.0..=300.0).contains(value));
+            let kind = read_attr(base.join(format!("trip_point_{index}_type")))
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| format!("trip {index}"));
+            limits.push(crate::model::snapshot::ThermalLimit {
+                zone: zone_name.clone(),
+                kind,
+                celsius,
+            });
+        }
+    }
+    limits
+}
+
 /// Stateless sensor collector (statistics are kept by the history layer).
 #[derive(Debug, Default)]
 pub struct SensorCollector;
@@ -508,6 +550,24 @@ mod tests {
         let unique: std::collections::HashSet<&str> =
             readings.iter().map(|reading| reading.id.as_str()).collect();
         assert_eq!(unique.len(), 3);
+    }
+
+    #[test]
+    fn thermal_trip_points_are_reported_not_invented() {
+        let dir = tempfile::tempdir().unwrap();
+        let zone = dir.path().join("thermal_zone0");
+        std::fs::create_dir_all(&zone).unwrap();
+        std::fs::write(zone.join("type"), "x86_pkg_temp\n").unwrap();
+        std::fs::write(zone.join("trip_point_0_temp"), "100000\n").unwrap();
+        std::fs::write(zone.join("trip_point_0_type"), "critical\n").unwrap();
+        std::fs::write(zone.join("trip_point_1_temp"), "85000\n").unwrap();
+        std::fs::write(zone.join("trip_point_1_type"), "passive\n").unwrap();
+        let limits = collect_thermal_limits_from(dir.path());
+        assert_eq!(limits.len(), 2);
+        assert_eq!(limits[0].zone, "x86_pkg_temp");
+        assert_eq!(limits[0].kind, "critical");
+        assert_eq!(limits[0].celsius, Some(100.0));
+        assert_eq!(limits[1].celsius, Some(85.0));
     }
 
     #[test]

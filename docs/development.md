@@ -4,7 +4,10 @@
 
 `rust-toolchain.toml` pins **Rust 1.100.0**, the same toolchain upstream GPUI 0.3.0 uses in its
 own `rust-toolchain.toml`. rustup installs it automatically for this project without changing
-the global default toolchain.
+the global default toolchain. `Cargo.toml` declares the same effective MSRV (`rust-version =
+"1.100"`): although HardwareScope's own code could compile on older compilers, the GPUI 0.3.0
+dependency requires the toolchain upstream builds with, so advertising an older MSRV would be
+inaccurate.
 
 Do not use `RUSTC_BOOTSTRAP` or inject unstable feature attributes. GPUI 0.3.0 compiles normally
 on the pinned stable toolchain.

@@ -54,6 +54,93 @@ pub struct CpuCoreSample {
     pub frequency_hz: Option<f64>,
 }
 
+/// One kernel-exposed CPU idle state definition.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IdleStateDefinition {
+    pub index: u32,
+    pub name: String,
+    pub description: Option<String>,
+    pub exit_latency_us: Option<u64>,
+    pub target_residency_us: Option<u64>,
+    pub disabled: Option<bool>,
+}
+
+/// Aggregated idle-state usage over one interval.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IdleStateUsage {
+    pub index: u32,
+    pub name: String,
+    pub exit_latency_us: Option<u64>,
+    pub target_residency_us: Option<u64>,
+    pub usage_delta: Option<u64>,
+    pub residency_delta_us: Option<u64>,
+    /// Average residency across online logical processors, 0-100.
+    pub residency_percent: Option<f64>,
+}
+
+/// Kernel CPU idle-state telemetry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuIdleSample {
+    pub driver: Option<String>,
+    pub states: Vec<IdleStateUsage>,
+}
+
+/// Kernel-reported CPU vulnerability status, preserved verbatim.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuVulnerability {
+    pub name: String,
+    pub status: String,
+}
+
+/// One kernel-reported thermal trip point.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThermalLimit {
+    pub zone: String,
+    pub kind: String,
+    pub celsius: Option<f64>,
+}
+
+/// One physical core in the topology view.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuCoreTopology {
+    pub id: u32,
+    pub numa_node: Option<u32>,
+    pub siblings: Vec<u32>,
+    pub core_class: Option<String>,
+}
+
+/// One physical package ("socket").
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuPackageTopology {
+    pub id: u32,
+    pub cores: Vec<CpuCoreTopology>,
+}
+
+/// Package/core/thread topology derived from sysfs.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuTopology {
+    pub packages: Vec<CpuPackageTopology>,
+    pub offline_cpus: Vec<u32>,
+}
+
+/// Throttle counter for one logical processor as exposed by the kernel.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CoreThrottle {
+    pub id: u32,
+    pub count: u64,
+    pub delta: Option<u64>,
+}
+
+/// Thermal-throttle counters. A counter is evidence; frequency reduction alone
+/// is not.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ThrottleSample {
+    pub per_core: Vec<CoreThrottle>,
+    pub package_count: Option<u64>,
+    pub package_delta: Option<u64>,
+    pub availability: Availability,
+}
+
 /// Live CPU telemetry.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CpuSample {
@@ -104,6 +191,34 @@ pub struct MemorySample {
     pub pressure_some_avg10: Option<f64>,
     /// `/proc/pressure/memory` `full avg10`, in percent.
     pub pressure_full_avg10: Option<f64>,
+    pub anonymous_bytes: Option<u64>,
+    pub slab_bytes: Option<u64>,
+    pub hugepages_total: Option<u64>,
+    pub hugepages_free: Option<u64>,
+    pub hugepage_size_bytes: Option<u64>,
+    pub major_faults_per_sec: Option<f64>,
+    pub minor_faults_per_sec: Option<f64>,
+    pub numa_nodes: Vec<NumaMemory>,
+    pub zram_devices: Vec<ZramDevice>,
+    pub zswap_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NumaMemory {
+    pub node: u32,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
+/// zram statistics from documented sysfs attributes. These are compressed
+/// RAM-backed swap/block data, not disk-backed swap.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ZramDevice {
+    pub name: String,
+    pub disksize_bytes: Option<u64>,
+    pub original_bytes: Option<u64>,
+    pub compressed_bytes: Option<u64>,
+    pub memory_used_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +496,8 @@ pub struct Snapshot {
     pub process_fresh: bool,
     pub process_sampled_at_ms: Option<u64>,
     pub power_domains: Vec<PowerDomainSample>,
+    pub cpu_idle: CpuIdleSample,
+    pub throttling: ThrottleSample,
     pub errors: Vec<CollectorError>,
 }
 
@@ -416,6 +533,8 @@ pub struct CpuInfo {
     pub max_frequency_hz: Option<f64>,
     /// Core classes the OS explicitly reports (none on most x86 systems).
     pub core_classes: Vec<String>,
+    pub topology: CpuTopology,
+    pub vulnerabilities: Vec<CpuVulnerability>,
 }
 
 /// Read-only DMI/firmware inventory. Serial numbers are intentionally absent.
@@ -461,5 +580,6 @@ pub struct Inventory {
     pub sensor_chips: Vec<String>,
     pub pci_devices: Vec<PciDevice>,
     pub usb_devices: Vec<UsbDevice>,
+    pub thermal_limits: Vec<ThermalLimit>,
     pub errors: Vec<CollectorError>,
 }

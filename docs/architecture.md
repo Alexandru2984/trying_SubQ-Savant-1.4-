@@ -15,7 +15,7 @@ binary contains the GPUI workspace and the CLI dispatch.
 | Retention & analysis | `history.rs`, `metrics.rs`, `alerts.rs` | Ring buffers, statistics, downsampling, flattening, thresholds |
 | Persistence | `storage.rs` | Versioned SQLite schema, batched recordings, benchmark results |
 | Output | `report.rs`, `benchmark.rs`, `cli.rs` | Sanitized reports, bounded workloads, headless commands |
-| Presentation | `app.rs`, `ui/*`, `ui_state.rs` | GPUI state and rendering; pure interface state |
+| Presentation | `app.rs`, `ui/*`, `ui_state.rs` | GPUI state and rendering; `ui/cpu_views.rs` and `ui/device_tree.rs` keep independent views out of the main page module; pure interface state |
 
 Dependencies point downward: collectors never import UI code, and the UI never reads `/proc`
 or `/sys` directly.

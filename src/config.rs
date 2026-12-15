@@ -289,6 +289,8 @@ pub struct Settings {
     pub export_directory: Option<std::path::PathBuf>,
     pub report_redact: bool,
     pub sidebar_collapsed: bool,
+    /// Desktop notifications are opt-in.
+    pub notifications_enabled: bool,
 }
 
 impl Default for Settings {
@@ -321,6 +323,7 @@ impl Default for Settings {
             export_directory: None,
             report_redact: true,
             sidebar_collapsed: false,
+            notifications_enabled: false,
         }
     }
 }

@@ -55,6 +55,9 @@ pub fn collect_inventory() -> Inventory {
                 .collect(),
             pci_devices: crate::platform::linux::pci::collect_pci_devices(),
             usb_devices: crate::platform::linux::usb::collect_usb_devices(),
+            thermal_limits: crate::platform::linux::sensors::collect_thermal_limits_from(
+                std::path::Path::new("/sys/class/thermal"),
+            ),
             errors: Vec::new(),
         }
     }
@@ -113,6 +116,10 @@ pub struct Sampler {
     processes: crate::platform::linux::process::ProcessCollector,
     #[cfg(target_os = "linux")]
     powercap: crate::platform::linux::powercap::PowercapCollector,
+    #[cfg(target_os = "linux")]
+    idle: crate::platform::linux::cpu_diag::IdleStateCollector,
+    #[cfg(target_os = "linux")]
+    throttle: crate::platform::linux::cpu_diag::ThrottleCollector,
     last_sample: Option<Instant>,
     last_process: Option<Instant>,
     last_gpu: Option<Instant>,
@@ -136,6 +143,8 @@ impl Sampler {
                 gpu: crate::platform::linux::gpu::GpuCollector::new(GpuPollingPolicy::Conservative),
                 processes: Default::default(),
                 powercap: Default::default(),
+                idle: Default::default(),
+                throttle: Default::default(),
                 last_sample: None,
                 last_process: None,
                 last_gpu: None,
@@ -222,6 +231,8 @@ impl Sampler {
                 self.last_processes.clone()
             };
             let power_domains = self.powercap.sample(now);
+            let cpu_idle = self.idle.sample(monotonic_elapsed);
+            let throttling = self.throttle.sample();
             Snapshot {
                 sampled_at_ms: timestamp,
                 interval_ms,
@@ -239,6 +250,8 @@ impl Sampler {
                 process_fresh,
                 process_sampled_at_ms: self.last_process_ms,
                 power_domains,
+                cpu_idle,
+                throttling,
                 errors: Vec::new(),
             }
         }

@@ -37,6 +37,21 @@ operating system's reported/requested frequency, not an effective measured clock
 
 Context-switch and interrupt rates are derived from the cumulative `ctxt` and `intr` counters.
 
+### CPU topology, idle, throttling and security
+
+| Source | Data | Semantics |
+| --- | --- | --- |
+| `/sys/devices/system/cpu/cpuN/topology/*` | package, core, sibling threads | Static topology; offline CPUs are listed separately |
+| `cpuN/nodeN` | NUMA node | Per core, never inferred from numbering |
+| `cpu_core/cpus`, `cpu_atom/cpus` | core class | Only when the kernel exposes separate PMUs |
+| `cpuN/cpuidle/stateM/*` | name, description, exit latency, target residency, time, usage | `time` is cumulative microseconds; residency percentage is a delta over monotonic elapsed time, averaged over processors with valid deltas |
+| `cpuN/thermal_throttle/*` | core/package throttle counts | Cumulative counters; deltas per interval. Absence is unsupported |
+| `vulnerabilities/*` | Kernel status strings | Preserved verbatim and classified for presentation only |
+| `/sys/class/thermal/thermal_zone*/trip_point_*` | trip type and temperature | Device-reported limits, not recommendations |
+
+A lower clock frequency alone is never interpreted as thermal throttling. Idle states and
+mitigations are never enabled, disabled or modified.
+
 ## Memory
 
 | Property | Detail |
@@ -57,6 +72,10 @@ using the real kernel page size obtained from `sysconf(_SC_PAGESIZE)`.
 | `memory.cached` | instantaneous | B |
 | `memory.swap.used` | instantaneous | B |
 | `memory.pressure.some` | instantaneous | % (PSI avg10) |
+| `memory.anonymous`, `memory.slab` | instantaneous | B |
+| `memory.hugepages` | instantaneous | count / B |
+| `memory.faults` | derived rate | faults/s |
+| `memory.zram`, `memory.numa` | instantaneous | bytes per device/node |
 
 ## Storage
 

@@ -33,10 +33,12 @@ pub enum Workload {
     MemoryCopy,
     MemoryLatency,
     StorageSequential,
+    /// 4 KiB random access inside the owned benchmark file.
+    StorageRandom,
 }
 
 impl Workload {
-    pub fn all() -> [Self; 7] {
+    pub fn all() -> [Self; 8] {
         [
             Self::CpuInteger,
             Self::CpuFloat,
@@ -45,6 +47,7 @@ impl Workload {
             Self::MemoryCopy,
             Self::MemoryLatency,
             Self::StorageSequential,
+            Self::StorageRandom,
         ]
     }
 
@@ -57,11 +60,12 @@ impl Workload {
             Self::MemoryCopy => "benchmarks.memory_copy",
             Self::MemoryLatency => "benchmarks.memory_latency",
             Self::StorageSequential => "benchmarks.storage_sequential",
+            Self::StorageRandom => "benchmarks.storage_random",
         }
     }
 
     pub fn is_storage(self) -> bool {
-        self == Self::StorageSequential
+        matches!(self, Self::StorageSequential | Self::StorageRandom)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -73,6 +77,7 @@ impl Workload {
             Self::MemoryCopy => "memory_copy",
             Self::MemoryLatency => "memory_latency",
             Self::StorageSequential => "storage_sequential",
+            Self::StorageRandom => "storage_random",
         }
     }
 }
@@ -131,6 +136,18 @@ pub struct BenchmarkResult {
     pub throughput_ops_per_sec: Option<f64>,
     pub throughput_bytes_per_sec: Option<f64>,
     pub latency_ns: Option<f64>,
+    #[serde(default)]
+    pub latency_min_ns: Option<f64>,
+    #[serde(default)]
+    pub latency_p50_ns: Option<f64>,
+    #[serde(default)]
+    pub latency_p95_ns: Option<f64>,
+    #[serde(default)]
+    pub latency_p99_ns: Option<f64>,
+    #[serde(default)]
+    pub latency_max_ns: Option<f64>,
+    #[serde(default)]
+    pub latency_samples: Option<u64>,
     pub cancelled: bool,
     pub error: Option<String>,
     pub notes: Vec<String>,
@@ -151,6 +168,12 @@ impl BenchmarkResult {
             throughput_ops_per_sec: None,
             throughput_bytes_per_sec: None,
             latency_ns: None,
+            latency_min_ns: None,
+            latency_p50_ns: None,
+            latency_p95_ns: None,
+            latency_p99_ns: None,
+            latency_max_ns: None,
+            latency_samples: None,
             cancelled: false,
             error: None,
             notes: Vec::new(),
@@ -208,6 +231,7 @@ pub fn run_benchmark(
         Workload::MemoryCopy => run_memory_copy(&config, limits, &cancel, &progress),
         Workload::MemoryLatency => run_memory_latency(&config, limits, &cancel, &progress),
         Workload::StorageSequential => run_storage(&config, limits, &cancel, &progress),
+        Workload::StorageRandom => run_storage_random(&config, limits, &cancel, &progress),
     };
     result.duration_ms = started.elapsed().as_millis() as u64;
     result.cancelled = cancel.load(Ordering::Relaxed);
@@ -538,6 +562,149 @@ fn allocate_usize(size: usize) -> Result<Vec<usize>, String> {
     Ok(buffer)
 }
 
+/// Latency summary in nanoseconds from raw per-operation samples.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LatencySummary {
+    pub min: f64,
+    pub mean: f64,
+    pub p50: f64,
+    pub p95: f64,
+    pub p99: f64,
+    pub max: f64,
+    pub samples: u64,
+}
+
+/// Nearest-rank percentiles. Samples are sorted in place.
+pub fn summarize_latencies(samples: &mut [u64]) -> Option<LatencySummary> {
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_unstable();
+    let at = |fraction: f64| -> f64 {
+        let rank = ((samples.len() as f64 * fraction).ceil() as usize).clamp(1, samples.len()) - 1;
+        samples[rank] as f64
+    };
+    let sum: u128 = samples.iter().map(|value| *value as u128).sum();
+    Some(LatencySummary {
+        min: samples[0] as f64,
+        mean: sum as f64 / samples.len() as f64,
+        p50: at(0.50),
+        p95: at(0.95),
+        p99: at(0.99),
+        max: samples[samples.len() - 1] as f64,
+        samples: samples.len() as u64,
+    })
+}
+
+const RANDOM_BLOCK_BYTES: usize = 4096;
+const MAX_LATENCY_SAMPLES: usize = 100_000;
+
+fn run_storage_random(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    use std::os::unix::fs::FileExt as _;
+
+    let mut result = BenchmarkResult::empty(Workload::StorageRandom, 1);
+    let Some(directory) = config.storage_dir.as_deref() else {
+        result.error = Some("no destination directory selected".to_string());
+        return result;
+    };
+    let size = config
+        .storage_file_bytes
+        .min(limits.max_storage_file_bytes)
+        .max(RANDOM_BLOCK_BYTES as u64 * 16);
+    let mut guard = match BenchmarkFile::create(directory, size, limits) {
+        Ok(value) => value,
+        Err(error) => {
+            result.error = Some(error);
+            return result;
+        }
+    };
+    let file = guard.file();
+    // Initialize the file with bounded sequential writes so reads see real data.
+    let fill = vec![0x3cu8; 1024 * 1024];
+    let mut written = 0u64;
+    while written < size {
+        if cancel.load(Ordering::Relaxed) {
+            return result;
+        }
+        let chunk = (size - written).min(fill.len() as u64) as usize;
+        if let Err(error) = file.write_all(&fill[..chunk]) {
+            result.error = Some(format!("initialization failed: {error}"));
+            return result;
+        }
+        written += chunk as u64;
+    }
+    if let Err(error) = file.sync_all() {
+        result.error = Some(format!("synchronization failed: {error}"));
+        return result;
+    }
+
+    let blocks = (size / RANDOM_BLOCK_BYTES as u64).max(1);
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut buffer = vec![0u8; RANDOM_BLOCK_BYTES];
+    let mut latencies = Vec::with_capacity(4096);
+    let mut operations = 0u64;
+    let mut bytes = 0u64;
+    let deadline = Instant::now() + config.duration;
+    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let offset = (state % blocks) * RANDOM_BLOCK_BYTES as u64;
+        let started = Instant::now();
+        // Alternate reads and writes, synchronizing every write batch.
+        let outcome = if operations % 4 == 3 {
+            file.write_all_at(&buffer, offset)
+                .and_then(|()| file.sync_data())
+        } else {
+            file.read_exact_at(&mut buffer, offset)
+        };
+        let elapsed = started.elapsed().as_nanos() as u64;
+        if let Err(error) = outcome {
+            result.error = Some(format!("random I/O failed: {error}"));
+            return result;
+        }
+        operations += 1;
+        bytes += RANDOM_BLOCK_BYTES as u64;
+        if latencies.len() < MAX_LATENCY_SAMPLES {
+            latencies.push(elapsed);
+        }
+        set_progress(
+            progress,
+            (started.elapsed().as_secs_f64() / config.duration.as_secs_f64() * 100.0) as u8,
+        );
+    }
+    let elapsed = config.duration.as_secs_f64().max(0.001);
+    result.operations = operations;
+    result.operation_unit = "ops".to_string();
+    result.bytes = Some(bytes);
+    result.throughput_ops_per_sec = Some(operations as f64 / elapsed);
+    result.throughput_bytes_per_sec = Some(bytes as f64 / elapsed);
+    if let Some(summary) = summarize_latencies(&mut latencies) {
+        result.latency_ns = Some(summary.mean);
+        result.latency_min_ns = Some(summary.min);
+        result.latency_p50_ns = Some(summary.p50);
+        result.latency_p95_ns = Some(summary.p95);
+        result.latency_p99_ns = Some(summary.p99);
+        result.latency_max_ns = Some(summary.max);
+        result.latency_samples = Some(summary.samples);
+    }
+    result.notes.push(format!(
+        "4 KiB random read/write with synchronized writes every fourth operation; {} file; queue depth 1.",
+        crate::model::Unit::Bytes.format(size as f64)
+    ));
+    result.notes.push(
+        "Latency includes system-call and filesystem overhead; not every operation reaches the physical device."
+            .to_string(),
+    );
+    drop(guard);
+    result
+}
+
 fn run_memory_copy(
     config: &BenchmarkConfig,
     limits: &BenchmarkLimits,
@@ -848,6 +1015,39 @@ mod tests {
         assert!(result.cancelled);
         let leftovers = std::fs::read_dir(dir.path()).unwrap().flatten().count();
         assert_eq!(leftovers, 0, "cancelled benchmark left files behind");
+    }
+
+    #[test]
+    fn latency_summary_uses_nearest_rank() {
+        let mut samples: Vec<u64> = (1..=100).collect();
+        let summary = summarize_latencies(&mut samples).unwrap();
+        assert_eq!(summary.min, 1.0);
+        assert_eq!(summary.max, 100.0);
+        assert_eq!(summary.p50, 50.0);
+        assert_eq!(summary.p95, 95.0);
+        assert_eq!(summary.p99, 99.0);
+        assert_eq!(summary.samples, 100);
+        assert!(summarize_latencies(&mut []).is_none());
+    }
+
+    #[test]
+    fn random_storage_workload_is_bounded_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = run(
+            BenchmarkConfig {
+                workload: Workload::StorageRandom,
+                duration: Duration::from_millis(40),
+                storage_dir: Some(dir.path().to_path_buf()),
+                storage_file_bytes: 256 * 1024,
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert!(result.operations > 0);
+        assert!(result.latency_p95_ns.unwrap() > 0.0);
+        assert!(result.latency_p99_ns.unwrap() >= result.latency_p95_ns.unwrap());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

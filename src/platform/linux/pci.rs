@@ -69,6 +69,31 @@ pub fn class_name(class_id: u32) -> String {
     }
 }
 
+fn is_pci_address(name: &str) -> bool {
+    let parts: Vec<&str> = name.split(':').collect();
+    if parts.len() != 3 {
+        return false;
+    }
+    parts[0].len() == 4
+        && parts[1].len() == 2
+        && parts[2].split('.').count() == 2
+        && parts
+            .iter()
+            .flat_map(|part| part.chars())
+            .all(|character| character.is_ascii_hexdigit() || character == ':' || character == '.')
+}
+
+/// Nearest ancestor directory that names a PCI address.
+fn parent_from_path(path: &Path) -> Option<String> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    canonical
+        .ancestors()
+        .skip(1)
+        .filter_map(|ancestor| ancestor.file_name())
+        .map(|name| name.to_string_lossy().to_string())
+        .find(|name| is_pci_address(name))
+}
+
 /// Collect PCI functions below `root` (normally `/sys/bus/pci/devices`).
 pub fn collect_pci_devices_from(root: &Path) -> Vec<PciDevice> {
     let mut devices = Vec::new();
@@ -122,6 +147,7 @@ pub fn collect_pci_devices_from(root: &Path) -> Vec<PciDevice> {
             class_id,
             class_name: class_name(class_id),
             driver,
+            parent: parent_from_path(&dir),
             numa_node: read_parse(dir.join("numa_node")),
             iommu_group,
             current_link_speed: read_attr(dir.join("current_link_speed")).ok().flatten(),
@@ -186,6 +212,37 @@ mod tests {
         assert_eq!(gpu.current_link_width, Some(8));
         assert_eq!(gpu.max_link_width, Some(16));
         assert_eq!(gpu.numa_node, Some(0));
+        assert_eq!(gpu.parent, None);
+    }
+
+    #[test]
+    fn pci_bridge_hierarchy_is_derived_from_sysfs_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let bridge = root.join("0000:00:01.0");
+        let child = bridge.join("0000:01:00.0");
+        fs::create_dir_all(&child).unwrap();
+        for (path, vendor, device, class) in [
+            (&bridge, "0x1022", "0x14d4", "0x060400"),
+            (&child, "0x10de", "0x2d59", "0x030200"),
+        ] {
+            fs::write(path.join("vendor"), vendor).unwrap();
+            fs::write(path.join("device"), device).unwrap();
+            fs::write(path.join("class"), class).unwrap();
+        }
+        std::os::unix::fs::symlink(&child, root.join("0000:01:00.0")).unwrap();
+        let devices = collect_pci_devices_from(root);
+        assert_eq!(devices.len(), 2);
+        let child = devices
+            .iter()
+            .find(|d| d.address == "0000:01:00.0")
+            .unwrap();
+        assert_eq!(child.parent.as_deref(), Some("0000:00:01.0"));
+        let bridge = devices
+            .iter()
+            .find(|d| d.address == "0000:00:01.0")
+            .unwrap();
+        assert_eq!(bridge.parent, None);
     }
 
     #[test]

@@ -157,6 +157,46 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
         ),
     );
 
+    for state in &snapshot.cpu_idle.states {
+        let mut metric = Metric::new(
+            format!("cpu.idle.{}.residency", state.index),
+            format!("CPU idle {} residency", state.name),
+            Unit::Percent,
+            MetricKind::DerivedRate,
+            "/sys/devices/system/cpu/cpu*/cpuidle",
+            state.residency_percent,
+            timestamp_ms,
+        );
+        if state.residency_percent.is_none() {
+            metric.availability = Availability::NotSampled;
+        }
+        push(&mut metrics, metric);
+    }
+    push(
+        &mut metrics,
+        Metric::new(
+            "cpu.throttle.package.total",
+            "Package thermal throttle count",
+            Unit::Count,
+            MetricKind::Cumulative,
+            "/sys/devices/system/cpu/cpu0/thermal_throttle",
+            snapshot.throttling.package_count.map(|value| value as f64),
+            timestamp_ms,
+        ),
+    );
+    push(
+        &mut metrics,
+        Metric::new(
+            "cpu.throttle.package.delta",
+            "Package thermal throttle events in the last interval",
+            Unit::Count,
+            MetricKind::DerivedRate,
+            "/sys/devices/system/cpu/cpu0/thermal_throttle",
+            snapshot.throttling.package_delta.map(|value| value as f64),
+            timestamp_ms,
+        ),
+    );
+
     for disk in &snapshot.disks {
         for (suffix, label, unit, value) in [
             (
