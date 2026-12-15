@@ -84,7 +84,7 @@ impl HardwareScopeApp {
             .unwrap_or_default()
     }
 
-    fn memory_percent(&self) -> Option<f64> {
+    pub(crate) fn memory_percent(&self) -> Option<f64> {
         let memory = &self.snapshot.memory;
         if memory.total_bytes == 0 {
             return None;
@@ -104,7 +104,7 @@ impl HardwareScopeApp {
             .map(|used| used as f64 / memory.swap_total_bytes as f64 * 100.0)
     }
 
-    fn cpu_temperature(&self) -> (Option<f64>, Availability) {
+    pub(crate) fn cpu_temperature(&self) -> (Option<f64>, Availability) {
         let preferred = ["coretemp", "k10temp", "zenpower", "cpu_thermal", "acpitz"];
         let mut best: Option<&SensorReading> = None;
         for sensor in &self.snapshot.sensors {
@@ -132,7 +132,7 @@ impl HardwareScopeApp {
         }
     }
 
-    fn aggregate_network(&self) -> (Option<f64>, Option<f64>) {
+    pub(crate) fn aggregate_network(&self) -> (Option<f64>, Option<f64>) {
         self.aggregate_network_for(&self.snapshot)
     }
 
@@ -165,7 +165,7 @@ impl HardwareScopeApp {
         (has_rx.then_some(rx), has_tx.then_some(tx))
     }
 
-    fn storage_utilization(&self) -> Option<f64> {
+    pub(crate) fn storage_utilization(&self) -> Option<f64> {
         self.snapshot
             .disks
             .iter()
@@ -561,6 +561,16 @@ impl HardwareScopeApp {
                         false,
                         cx.listener(|app, _, _, cx| {
                             app.reset_dashboard();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "COMPACT WINDOW",
+                        "compact-open",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.open_compact_window(cx);
                             cx.notify();
                         }),
                     )),

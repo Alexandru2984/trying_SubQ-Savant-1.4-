@@ -1143,6 +1143,27 @@ impl HardwareScopeApp {
         }
     }
 
+    /// Open the compact window, which shares this entity and sampler.
+    pub(crate) fn open_compact_window(&mut self, cx: &mut Context<Self>) {
+        let entity = cx.entity();
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::centered(
+                None,
+                gpui::size(gpui::px(380.0), gpui::px(260.0)),
+                cx,
+            ))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("HardwareScope Compact".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        cx.open_window(options, move |_window, cx| {
+            cx.new(|cx| crate::ui::compact::CompactWindow::new(entity.clone(), cx))
+        })
+        .detach_and_log_err(cx);
+    }
+
     pub(crate) fn toggle_dashboard_editing(&mut self) {
         self.view.dashboard_editing = !self.view.dashboard_editing;
     }
@@ -3673,6 +3694,22 @@ mod gpui_tests {
                 .collect()
         });
         assert_eq!(threads, vec![1, 2, 4], "conservative scaling thread counts");
+    }
+
+    #[gpui::test]
+    async fn compact_window_opens_and_shares_the_application_entity(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        let before = cx.update(|_, cx| cx.windows().len());
+        click(cx, "compact-open");
+        cx.run_until_parked();
+        let after = cx.update(|_, cx| cx.windows().len());
+        assert_eq!(after, before + 1, "compact window must open");
+        // The compact view holds the same entity; the app must still be readable.
+        assert!(app.read_with(cx, |app, _| app.settings.language == Language::English));
     }
 
     #[gpui::test]
