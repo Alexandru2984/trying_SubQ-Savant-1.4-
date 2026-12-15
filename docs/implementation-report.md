@@ -257,3 +257,15 @@ peak; this run is the lowest observed, but run-to-run variance means no optimiza
 claimed. Memory is bounded and does not grow over three minutes, and ordinary monitoring
 produces no continuous disk writes. Threads and descriptors include GPUI, the Vulkan driver
 and font caches. A finite run cannot prove the absence of memory leaks.
+
+## Latest verified checkpoint
+
+- Code commit `e6c7c3a`: CI run `49655124113` passed.
+- Local suite: 344 tests (289 library + 53 binary + 2 integration), zero failures.
+- Added since the previous checkpoint: benchmark comparison export (JSON/CSV with
+  compatibility validation and a GPUI export-content test), and a fresh three-minute
+  performance measurement (0.91 % average CPU, 3 % peak, 201.0 MiB peak RSS, no continuous
+  disk writes).
+
+Remaining documented limits are unchanged: screen-reader output, real input-method-engine
+IME behavior, and the `MinimizeToTray` window call in `TestPlatform`.
