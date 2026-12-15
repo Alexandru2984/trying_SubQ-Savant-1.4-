@@ -18,7 +18,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Largest timestamp representable by SQLite's signed INTEGER.
 pub const MAX_TIMESTAMP_MS: u64 = i64::MAX as u64;
@@ -48,6 +48,8 @@ pub enum StorageError {
     CorruptTimestamp(i64),
     #[error("invalid time range: start {start} is after end {end}")]
     InvalidRange { start: u64, end: u64 },
+    #[error("invalid hardware snapshot: {0}")]
+    InvalidSnapshot(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +117,16 @@ pub enum DeleteOutcome {
 pub struct SessionFilter {
     pub search: Option<String>,
     pub status: Option<SessionStatus>,
+}
+
+/// Metadata of a saved hardware snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSnapshot {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub created_at_ms: u64,
+    pub format_version: u32,
 }
 
 /// Sessions that a retention policy would remove.
@@ -289,6 +301,24 @@ impl Storage {
             transaction.execute_batch(
                 "DROP INDEX IF EXISTS samples_session_metric_time;
                  PRAGMA user_version = 3;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 4 {
+            // Saved hardware configuration snapshots.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS hardware_snapshots (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     name TEXT NOT NULL,
+                     description TEXT NOT NULL DEFAULT '',
+                     created_at_ms INTEGER NOT NULL,
+                     format_version INTEGER NOT NULL,
+                     payload TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS hardware_snapshots_created
+                     ON hardware_snapshots (created_at_ms DESC, id DESC);
+                 PRAGMA user_version = 4;",
             )?;
             transaction.commit()?;
         }
@@ -825,6 +855,82 @@ impl Storage {
         Ok(self
             .connection
             .execute("DELETE FROM benchmark_results", [])?)
+    }
+
+    /// Persist a validated hardware snapshot and return its id.
+    pub fn save_snapshot(
+        &mut self,
+        snapshot: &crate::snapshot::HardwareSnapshot,
+    ) -> Result<i64, StorageError> {
+        let payload = snapshot
+            .to_json()
+            .map_err(|error| StorageError::InvalidSnapshot(error.to_string()))?;
+        self.connection.execute(
+            "INSERT INTO hardware_snapshots (name, description, created_at_ms, format_version, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                snapshot.name,
+                snapshot.description,
+                to_sql_timestamp(snapshot.created_at_ms)?,
+                snapshot.version as i64,
+                payload
+            ],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+
+    pub fn snapshots(&self) -> Result<Vec<SavedSnapshot>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, description, created_at_ms, format_version
+             FROM hardware_snapshots ORDER BY created_at_ms DESC, id DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(SavedSnapshot {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                created_at_ms: row.get::<_, i64>(3)? as u64,
+                format_version: row.get::<_, i64>(4)? as u32,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Load and re-validate a stored snapshot; corrupt payloads are errors,
+    /// never silently empty data.
+    pub fn load_snapshot(
+        &self,
+        id: i64,
+    ) -> Result<crate::snapshot::HardwareSnapshot, StorageError> {
+        let (payload, name, description): (String, String, String) = self.connection.query_row(
+            "SELECT payload, name, description FROM hardware_snapshots WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let mut snapshot = crate::snapshot::HardwareSnapshot::from_json(payload.as_bytes())
+            .map_err(|error| StorageError::InvalidSnapshot(error.to_string()))?;
+        // Metadata columns are authoritative after a rename.
+        snapshot.name = name;
+        snapshot.description = description;
+        Ok(snapshot)
+    }
+
+    pub fn rename_snapshot(
+        &mut self,
+        id: i64,
+        name: &str,
+        description: &str,
+    ) -> Result<usize, StorageError> {
+        Ok(self.connection.execute(
+            "UPDATE hardware_snapshots SET name = ?1, description = ?2 WHERE id = ?3",
+            params![name, description, id],
+        )?)
+    }
+
+    pub fn delete_snapshot(&mut self, id: i64) -> Result<usize, StorageError> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM hardware_snapshots WHERE id = ?1", [id])?)
     }
 
     /// Space used by the database and its WAL/SHM companions, in bytes.
@@ -1955,7 +2061,7 @@ mod tests {
                 .unwrap();
         }
         let storage = Storage::open(&path).unwrap();
-        assert_eq!(storage.schema_version().unwrap(), 3);
+        assert_eq!(storage.schema_version().unwrap(), 4);
         assert_eq!(storage.sessions().unwrap()[0].label, "old");
         assert_eq!(storage.session_samples(1).unwrap()[0].value, Some(2.5));
         // The redundant named index is gone; the primary-key index remains.
@@ -1989,6 +2095,67 @@ mod tests {
             !plan.iter().any(|line| line.contains("TEMP B-TREE")),
             "no temporary sort expected: {plan:?}"
         );
+    }
+
+    #[test]
+    fn hardware_snapshots_persist_validate_and_delete() {
+        use crate::snapshot::HardwareSnapshot;
+
+        let mut storage = Storage::in_memory().unwrap();
+        let first = HardwareSnapshot {
+            name: "first".to_string(),
+            kernel: Some("7.0.0".to_string()),
+            created_at_ms: 100,
+            ..HardwareSnapshot::default()
+        };
+        let second = HardwareSnapshot {
+            name: "second".to_string(),
+            created_at_ms: 200,
+            ..HardwareSnapshot::default()
+        };
+        let first_id = storage.save_snapshot(&first).unwrap();
+        let second_id = storage.save_snapshot(&second).unwrap();
+        let list = storage.snapshots().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, second_id, "newest first");
+        assert_eq!(storage.load_snapshot(first_id).unwrap(), first);
+
+        assert_eq!(
+            storage
+                .rename_snapshot(first_id, "renamed", "note")
+                .unwrap(),
+            1
+        );
+        let renamed = storage.load_snapshot(first_id).unwrap();
+        assert_eq!(renamed.name, "renamed");
+        assert_eq!(renamed.description, "note");
+
+        assert_eq!(storage.delete_snapshot(second_id).unwrap(), 1);
+        assert_eq!(storage.delete_snapshot(second_id).unwrap(), 0);
+        assert_eq!(storage.snapshots().unwrap().len(), 1);
+
+        // Corrupt stored payloads are reported, not returned as empty data.
+        storage
+            .connection
+            .execute(
+                "UPDATE hardware_snapshots SET payload = 'not json' WHERE id = ?1",
+                [first_id],
+            )
+            .unwrap();
+        assert!(matches!(
+            storage.load_snapshot(first_id),
+            Err(StorageError::InvalidSnapshot(_))
+        ));
+
+        // Invalid snapshots are rejected before storage.
+        let invalid = HardwareSnapshot {
+            format: "wrong".to_string(),
+            ..HardwareSnapshot::default()
+        };
+        assert!(matches!(
+            storage.save_snapshot(&invalid),
+            Err(StorageError::InvalidSnapshot(_))
+        ));
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub mod platform;
 pub mod profile_lock;
 pub mod report;
 pub mod sampling;
+pub mod snapshot;
 pub mod storage;
 pub mod ui_state;
 
