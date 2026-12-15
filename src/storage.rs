@@ -799,6 +799,19 @@ impl Storage {
             })? as u64)
     }
 
+    /// Start timestamp of one session, if it exists.
+    pub fn session_started_at(&self, session_id: i64) -> Result<Option<u64>, StorageError> {
+        let value: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT started_at_ms FROM sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.and_then(|value| u64::try_from(value).ok()))
+    }
+
     pub fn sample_count(&self, session_id: i64) -> Result<u64, StorageError> {
         Ok(self.connection.query_row(
             "SELECT COUNT(*) FROM samples WHERE session_id = ?1",

@@ -192,6 +192,141 @@ pub fn export_session(
     Ok(format!("Exported {total} samples to {}", path.display()))
 }
 
+/// Export a raw two-session comparison for one metric.
+///
+/// Every stored observation is streamed from SQLite; no chart-reduced value is
+/// substituted for raw data. CSV and JSON include the absolute timestamp and
+/// the offset from each session's start.
+#[allow(clippy::too_many_arguments)]
+pub fn export_comparison(
+    database: &Path,
+    directory: &Path,
+    session_a: i64,
+    session_b: i64,
+    metric: &str,
+    format: ReportFormat,
+    cancel: &AtomicBool,
+    progress: &AtomicU64,
+) -> Result<String, String> {
+    let storage = Storage::open_read_only(database).map_err(|error| error.to_string())?;
+    let start_a = storage
+        .session_started_at(session_a)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "session A does not exist".to_string())?;
+    let start_b = storage
+        .session_started_at(session_b)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "session B does not exist".to_string())?;
+    let extension = if format == ReportFormat::Json {
+        "json"
+    } else {
+        "csv"
+    };
+    let interrupted = || std::io::Error::new(std::io::ErrorKind::Interrupted, "export cancelled");
+    let sessions = [(session_a, start_a, "A"), (session_b, start_b, "B")];
+    let (path, written) = publish_with(
+        directory,
+        &format!("comparison-{session_a}-{session_b}"),
+        extension,
+        |file| {
+            let mut written = 0u64;
+            match format {
+                ReportFormat::Json => {
+                    file.write_all(b"[\n")?;
+                    let mut first = true;
+                    for (session, start, side) in sessions {
+                        storage
+                            .for_each_sample(session, 512, |rows| {
+                                if cancel.load(Ordering::Relaxed) {
+                                    return Err(StorageError::Io(interrupted()));
+                                }
+                                for row in rows {
+                                    if row.metric_id != metric {
+                                        continue;
+                                    }
+                                    if !first {
+                                        file.write_all(b",\n")?;
+                                    }
+                                    first = false;
+                                    serde_json::to_writer(
+                                        &mut *file,
+                                        &serde_json::json!({
+                                            "side": side,
+                                            "session_id": session,
+                                            "metric": row.metric_id,
+                                            "timestamp_ms": row.timestamp_ms,
+                                            "relative_ms": row.timestamp_ms.saturating_sub(start),
+                                            "value": row.value,
+                                        }),
+                                    )
+                                    .map_err(std::io::Error::other)?;
+                                    written += 1;
+                                }
+                                progress.store(written, Ordering::Relaxed);
+                                Ok(true)
+                            })
+                            .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    }
+                    file.write_all(b"\n]\n")?;
+                }
+                _ => {
+                    let mut writer = csv::Writer::from_writer(&mut *file);
+                    writer
+                        .write_record([
+                            "side",
+                            "session_id",
+                            "metric",
+                            "timestamp_ms",
+                            "relative_ms",
+                            "value",
+                        ])
+                        .map_err(std::io::Error::other)?;
+                    for (session, start, side) in sessions {
+                        storage
+                            .for_each_sample(session, 512, |rows| {
+                                if cancel.load(Ordering::Relaxed) {
+                                    return Err(StorageError::Io(interrupted()));
+                                }
+                                for row in rows {
+                                    if row.metric_id != metric {
+                                        continue;
+                                    }
+                                    writer
+                                        .write_record([
+                                            side.to_string(),
+                                            session.to_string(),
+                                            csv_safe(&row.metric_id),
+                                            row.timestamp_ms.to_string(),
+                                            row.timestamp_ms.saturating_sub(start).to_string(),
+                                            row.value
+                                                .map(|value| value.to_string())
+                                                .unwrap_or_default(),
+                                        ])
+                                        .map_err(|error| {
+                                            StorageError::Io(std::io::Error::other(
+                                                error.to_string(),
+                                            ))
+                                        })?;
+                                    written += 1;
+                                }
+                                progress.store(written, Ordering::Relaxed);
+                                Ok(true)
+                            })
+                            .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    }
+                    writer.flush()?;
+                }
+            }
+            Ok(written)
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(format!(
+        "Exported {written} comparison rows to {}",
+        path.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,6 +443,157 @@ mod tests {
                 assert_eq!(parsed.as_array().unwrap().len(), 1200);
             }
         }
+    }
+
+    #[test]
+    fn comparison_export_contains_exact_raw_rows_for_both_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("compare.sqlite3");
+        let mut storage = Storage::open(&database).unwrap();
+        let a = storage.start_session("A", 1_000, 1000).unwrap();
+        let b = storage.start_session("B", 5_000, 2000).unwrap();
+        storage
+            .insert_samples(
+                a,
+                &[
+                    crate::storage::SampleRow {
+                        metric_id: "cpu".into(),
+                        timestamp_ms: 1_500,
+                        value: Some(1.5),
+                    },
+                    crate::storage::SampleRow {
+                        metric_id: "other".into(),
+                        timestamp_ms: 1_600,
+                        value: Some(9.9),
+                    },
+                ],
+            )
+            .unwrap();
+        storage
+            .insert_samples(
+                b,
+                &[
+                    crate::storage::SampleRow {
+                        metric_id: "cpu".into(),
+                        timestamp_ms: 5_100,
+                        value: Some(2.5),
+                    },
+                    crate::storage::SampleRow {
+                        metric_id: "cpu".into(),
+                        timestamp_ms: 7_000,
+                        value: None,
+                    },
+                ],
+            )
+            .unwrap();
+        storage
+            .finish_session(a, crate::storage::SessionStatus::Completed, 9_000)
+            .unwrap();
+        storage
+            .finish_session(b, crate::storage::SessionStatus::Completed, 9_000)
+            .unwrap();
+        drop(storage);
+
+        let exports = dir.path().join("exports");
+        let progress = AtomicU64::new(0);
+        export_comparison(
+            &database,
+            &exports,
+            a,
+            b,
+            "cpu",
+            ReportFormat::Csv,
+            &AtomicBool::new(false),
+            &progress,
+        )
+        .unwrap();
+        assert_eq!(progress.load(Ordering::Relaxed), 3);
+        let file = std::fs::read_dir(&exports)
+            .unwrap()
+            .flatten()
+            .next()
+            .unwrap();
+        let mut reader = csv::Reader::from_path(file.path()).unwrap();
+        let rows: Vec<csv::StringRecord> = reader.records().map(|row| row.unwrap()).collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].get(0), Some("A"));
+        assert_eq!(rows[0].get(1), Some(a.to_string().as_str()));
+        assert_eq!(rows[0].get(3), Some("1500"));
+        assert_eq!(rows[0].get(4), Some("500"));
+        assert_eq!(rows[0].get(5), Some("1.5"));
+        assert_eq!(rows[1].get(0), Some("B"));
+        assert_eq!(rows[1].get(1), Some(b.to_string().as_str()));
+        assert_eq!(rows[1].get(4), Some("100"));
+        assert_eq!(rows[2].get(5), Some(""), "missing value stays missing");
+        assert!(!file.path().to_string_lossy().contains("other"));
+
+        let json_progress = AtomicU64::new(0);
+        export_comparison(
+            &database,
+            &exports,
+            a,
+            b,
+            "cpu",
+            ReportFormat::Json,
+            &AtomicBool::new(false),
+            &json_progress,
+        )
+        .unwrap();
+        let json_file = std::fs::read_dir(&exports)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().ends_with(".json"))
+            .unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(json_file.path()).unwrap()).unwrap();
+        let array = parsed.as_array().unwrap();
+        assert_eq!(array.len(), 3);
+        assert_eq!(array[0]["side"], "A");
+        assert_eq!(array[0]["relative_ms"], 500);
+        assert_eq!(array[2]["value"], serde_json::Value::Null);
+        assert_eq!(
+            std::fs::read_dir(&exports).unwrap().count(),
+            2,
+            "no overwrite"
+        );
+    }
+
+    #[test]
+    fn cancelled_comparison_export_publishes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("compare.sqlite3");
+        let mut storage = Storage::open(&database).unwrap();
+        let a = storage.start_session("A", 0, 1000).unwrap();
+        let b = storage.start_session("B", 0, 1000).unwrap();
+        storage
+            .insert_samples(
+                a,
+                &[crate::storage::SampleRow {
+                    metric_id: "cpu".into(),
+                    timestamp_ms: 1,
+                    value: Some(1.0),
+                }],
+            )
+            .unwrap();
+        drop(storage);
+        let exports = dir.path().join("exports");
+        let result = export_comparison(
+            &database,
+            &exports,
+            a,
+            b,
+            "cpu",
+            ReportFormat::Csv,
+            &AtomicBool::new(true),
+            &AtomicU64::new(0),
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_dir(&exports)
+                .map(|entries| entries.count())
+                .unwrap_or(0),
+            0
+        );
     }
 
     #[test]
