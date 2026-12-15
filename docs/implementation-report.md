@@ -235,3 +235,25 @@ Remaining limitations are tracked in `docs/milestone-checklist.md`: screen-reade
 unverified, IME was exercised at the trait level only, GPU results distinguish software from
 physical adapters but are not a gaming or universal performance score, and the project license
 remains undecided.
+
+## Final bounded performance measurement
+
+Method: release build of the final code, one GUI instance, 180 one-second samples after a
+three-second warm-up (181.7-second window), reading `/proc/<pid>/stat`,
+`/proc/<pid>/status` and `/proc/<pid>/io`.
+
+| Measurement | Value |
+| --- | --- |
+| First telemetry sample | 424 ms |
+| Initial sampling work | 49.5 ms |
+| CPU average / peak | 0.91 % / 3.00 % of one core |
+| RSS peak / steady (last 30 s) | 201.0 / 194.8 MiB |
+| RSS growth after warm-up | −6.0 MiB over 177 s (allocator returned memory; no upward growth) |
+| Threads / descriptors | 53 / 78 |
+| Continuous disk writes | 0 B (36,864 B once at startup) |
+
+Across the 0.5.0 runs the average CPU stayed in the 0.9–1.6 % range of one core with a 3 %
+peak; this run is the lowest observed, but run-to-run variance means no optimization is
+claimed. Memory is bounded and does not grow over three minutes, and ordinary monitoring
+produces no continuous disk writes. Threads and descriptors include GPUI, the Vulkan driver
+and font caches. A finite run cannot prove the absence of memory leaks.
