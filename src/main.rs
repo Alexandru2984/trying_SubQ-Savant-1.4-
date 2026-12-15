@@ -37,6 +37,7 @@ fn main() {
     );
 
     application()
+        .with_assets(ui::assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);

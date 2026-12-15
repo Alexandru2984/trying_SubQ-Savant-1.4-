@@ -2502,6 +2502,7 @@ dependencies = [
 name = "hardwarescope"
 version = "0.5.0"
 dependencies = [
+ "anyhow",
  "clap",
  "csv",
  "directories",

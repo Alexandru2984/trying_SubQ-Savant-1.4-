@@ -2066,6 +2066,7 @@ impl HardwareScopeApp {
             navigation = navigation.child(nav_item(
                 theme,
                 page.marker(),
+                page.icon(),
                 t(lang, page.label_key()),
                 selected,
                 collapsed,

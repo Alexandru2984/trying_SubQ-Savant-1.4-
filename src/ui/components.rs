@@ -339,6 +339,7 @@ fn chip_inner(
 pub fn nav_item(
     theme: &Theme,
     marker: &'static str,
+    icon: &'static str,
     label: impl Into<SharedString>,
     selected: bool,
     collapsed: bool,
@@ -368,12 +369,12 @@ pub fn nav_item(
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(30.0))
-                .text_size(px(9.5))
-                .font_family(theme.mono_font.clone())
-                .font_weight(FontWeight::SEMIBOLD)
+                .w(px(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_color(if selected { accent } else { theme.text_faint })
-                .child(marker),
+                .child(gpui::svg().path(icon).size(px(15.0))),
         )
         .when(!collapsed, |this| {
             this.child(

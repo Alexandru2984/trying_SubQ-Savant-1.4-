@@ -136,6 +136,27 @@ impl Page {
     }
 
     /// Compact monospace marker used instead of emoji or mixed icon styles.
+    /// Embedded SVG asset path for this section.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Overview => "icons/overview.svg",
+            Self::Processor => "icons/processor.svg",
+            Self::Graphics => "icons/graphics.svg",
+            Self::Memory => "icons/memory.svg",
+            Self::Motherboard => "icons/motherboard.svg",
+            Self::Storage => "icons/storage.svg",
+            Self::Sensors => "icons/sensors.svg",
+            Self::Power => "icons/power.svg",
+            Self::Network => "icons/network.svg",
+            Self::Processes => "icons/processes.svg",
+            Self::System => "icons/system.svg",
+            Self::Benchmarks => "icons/benchmarks.svg",
+            Self::History => "icons/history.svg",
+            Self::Reports => "icons/reports.svg",
+            Self::Settings => "icons/settings.svg",
+        }
+    }
+
     pub fn marker(self) -> &'static str {
         match self {
             Self::Overview => "OV",
