@@ -9,6 +9,170 @@ use crate::alerts::AlertMetric;
 use crate::config::Settings;
 use crate::model::snapshot::{GpuSample, ProcessSample, SensorCategory, SensorReading};
 
+/// Editable single-line text state with char-boundary safe cursor and
+/// selection. Clipboard transfer is performed by the caller, never globally.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TextInput {
+    pub text: String,
+    /// Byte offset at a UTF-8 character boundary.
+    pub cursor: usize,
+    /// Selection anchor; `None` means no selection.
+    pub anchor: Option<usize>,
+}
+
+impl TextInput {
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let cursor = text.len();
+        Self {
+            text,
+            cursor,
+            anchor: None,
+        }
+    }
+
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.cursor = self.text.len();
+        self.anchor = None;
+    }
+
+    fn previous_boundary(&self, at: usize) -> usize {
+        self.text[..at]
+            .char_indices()
+            .next_back()
+            .map(|(index, _)| index)
+            .unwrap_or(0)
+    }
+
+    fn next_boundary(&self, at: usize) -> usize {
+        self.text[at..]
+            .char_indices()
+            .nth(1)
+            .map(|(index, _)| at + index)
+            .unwrap_or(self.text.len())
+    }
+
+    fn clamp(&self, at: usize) -> usize {
+        let mut at = at.min(self.text.len());
+        while at > 0 && !self.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let anchor = self.anchor?;
+        if anchor == self.cursor {
+            return None;
+        }
+        Some((anchor.min(self.cursor), anchor.max(self.cursor)))
+    }
+
+    pub fn selected_text(&self) -> Option<&str> {
+        self.selection().map(|(start, end)| &self.text[start..end])
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection().is_some()
+    }
+
+    fn move_to(&mut self, target: usize, extend: bool) {
+        let target = self.clamp(target);
+        if extend {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = target;
+    }
+
+    pub fn move_left(&mut self, extend: bool) {
+        let target = match self.selection() {
+            Some((start, _)) if !extend => start,
+            _ => self.previous_boundary(self.cursor),
+        };
+        self.move_to(target, extend);
+    }
+
+    pub fn move_right(&mut self, extend: bool) {
+        let target = match self.selection() {
+            Some((_, end)) if !extend => end,
+            _ => self.next_boundary(self.cursor),
+        };
+        self.move_to(target, extend);
+    }
+
+    pub fn home(&mut self, extend: bool) {
+        self.move_to(0, extend);
+    }
+
+    pub fn end(&mut self, extend: bool) {
+        let end = self.text.len();
+        self.move_to(end, extend);
+    }
+
+    pub fn select_all(&mut self) {
+        self.anchor = Some(0);
+        self.cursor = self.text.len();
+    }
+
+    fn remove_selection(&mut self) -> Option<String> {
+        let (start, end) = self.selection()?;
+        let removed = self.text[start..end].to_string();
+        self.text.replace_range(start..end, "");
+        self.cursor = start;
+        self.anchor = None;
+        Some(removed)
+    }
+
+    /// Insert text at the cursor, replacing any selection.
+    pub fn insert(&mut self, value: &str) {
+        self.remove_selection();
+        let cursor = self.clamp(self.cursor);
+        self.text.insert_str(cursor, value);
+        self.cursor = cursor + value.len();
+        self.anchor = None;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.remove_selection().is_some() {
+            return;
+        }
+        if self.cursor == 0 {
+            return;
+        }
+        let previous = self.previous_boundary(self.cursor);
+        self.text.replace_range(previous..self.cursor, "");
+        self.cursor = previous;
+    }
+
+    pub fn delete(&mut self) {
+        if self.remove_selection().is_some() {
+            return;
+        }
+        if self.cursor >= self.text.len() {
+            return;
+        }
+        let next = self.next_boundary(self.cursor);
+        self.text.replace_range(self.cursor..next, "");
+    }
+
+    /// Cut the selection and return it for clipboard publication.
+    pub fn cut(&mut self) -> Option<String> {
+        self.remove_selection()
+    }
+
+    /// Copy the selection (the caller publishes it).
+    pub fn copy(&self) -> Option<String> {
+        self.selected_text().map(str::to_string)
+    }
+
+    pub fn paste(&mut self, value: &str) {
+        self.insert(value);
+    }
+}
+
 /// Smallest span a chart can zoom to.
 pub const MIN_CHART_SPAN_MS: u64 = 5_000;
 
@@ -266,7 +430,7 @@ pub enum ProcessSort {
 #[derive(Debug, Clone)]
 pub struct ViewState {
     pub page: Page,
-    pub search: String,
+    pub search: TextInput,
     pub favorites_only: bool,
     pub show_hidden: bool,
     pub favorite_sensors: HashSet<String>,
@@ -286,7 +450,7 @@ pub struct ViewState {
     /// Two-step confirmation for deleting stored benchmark results.
     pub benchmark_delete_armed: bool,
     /// Inline workspace rename: (index, edited name).
-    pub workspace_rename: Option<(usize, String)>,
+    pub workspace_rename: Option<(usize, TextInput)>,
     /// Ctrl+K command palette.
     pub command_palette_open: bool,
     pub command_query: String,
@@ -303,7 +467,7 @@ impl Default for ViewState {
     fn default() -> Self {
         Self {
             page: Page::Overview,
-            search: String::new(),
+            search: TextInput::default(),
             favorites_only: false,
             show_hidden: false,
             favorite_sensors: HashSet::new(),
@@ -412,7 +576,7 @@ impl ViewState {
     }
 
     pub fn matches(&self, text: &str) -> bool {
-        let needle = self.search.trim().to_lowercase();
+        let needle = self.search.text.trim().to_lowercase();
         needle.is_empty() || text.to_lowercase().contains(&needle)
     }
 
@@ -448,7 +612,7 @@ impl ViewState {
     /// Processes after search and sorting. A search term that is all digits
     /// also matches the PID.
     pub fn visible_processes<'a>(&self, processes: &'a [ProcessSample]) -> Vec<&'a ProcessSample> {
-        let needle = self.search.trim().to_lowercase();
+        let needle = self.search.text.trim().to_lowercase();
         let mut visible: Vec<&ProcessSample> = processes
             .iter()
             .filter(|process| {
@@ -565,7 +729,7 @@ mod tests {
     #[test]
     fn search_matches_label_or_chip_case_insensitively() {
         let state = ViewState {
-            search: "core".to_string(),
+            search: TextInput::new("core"),
             ..ViewState::default()
         };
         let sensors = vec![
@@ -677,11 +841,11 @@ mod tests {
             .map(|p| p.pid)
             .collect();
         assert_eq!(ids, vec![200, 100, 300], "highest CPU first, unknown last");
-        state.search = "bet".to_string();
+        state.search.set_text("bet");
         assert_eq!(state.visible_processes(&processes)[0].pid, 200);
-        state.search = "30".to_string();
+        state.search.set_text("30");
         assert_eq!(state.visible_processes(&processes)[0].pid, 300);
-        state.search.clear();
+        state.search.set_text("");
         state.activate_process_sort(ProcessSort::Memory);
         assert_eq!(state.visible_processes(&processes)[0].pid, 200);
         state.activate_process_sort(ProcessSort::Name);
@@ -719,6 +883,60 @@ mod tests {
     fn zero_utilization_is_telemetry_but_all_none_is_not() {
         assert!(gpu_has_telemetry(&gpu("a", Some(0.0))));
         assert!(!gpu_has_telemetry(&gpu("a", None)));
+    }
+
+    #[test]
+    fn text_input_handles_unicode_boundaries() {
+        let mut input = TextInput::new("șți");
+        assert_eq!(input.cursor, "șți".len());
+        input.move_left(false);
+        assert_eq!(&input.text[input.cursor..], "i");
+        input.move_left(false);
+        assert_eq!(&input.text[input.cursor..], "ți");
+        input.backspace();
+        assert_eq!(input.text, "ți");
+        input.home(false);
+        assert_eq!(input.cursor, 0);
+        input.delete();
+        assert_eq!(input.text, "i");
+        input.end(false);
+        input.insert("ăâî");
+        assert_eq!(input.text, "iăâî");
+    }
+
+    #[test]
+    fn text_input_selection_cut_copy_paste() {
+        let mut input = TextInput::new("HardwareScope");
+        input.home(false);
+        for _ in 0..8 {
+            input.move_right(true);
+        }
+        assert_eq!(input.selected_text(), Some("Hardware"));
+        assert_eq!(input.copy(), Some("Hardware".to_string()));
+        let cut = input.cut().unwrap();
+        assert_eq!(cut, "Hardware");
+        assert_eq!(input.text, "Scope");
+        input.paste("Monitor");
+        assert_eq!(input.text, "MonitorScope");
+        input.select_all();
+        assert!(input.has_selection());
+        input.insert("x");
+        assert_eq!(input.text, "x");
+    }
+
+    #[test]
+    fn text_input_replaces_selection_and_handles_empty() {
+        let mut input = TextInput::default();
+        input.backspace();
+        input.delete();
+        assert_eq!(input.text, "");
+        input.insert("abc");
+        input.move_left(true);
+        input.move_left(true);
+        assert_eq!(input.selected_text(), Some("bc"));
+        input.insert("X");
+        assert_eq!(input.text, "aX");
+        assert_eq!(input.selection(), None);
     }
 
     #[test]

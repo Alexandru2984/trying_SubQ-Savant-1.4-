@@ -759,13 +759,17 @@ impl HardwareScopeApp {
             .get(self.settings.active_workspace)
             .map(|workspace| workspace.name.clone())
             .unwrap_or_default();
-        self.view.workspace_rename = Some((self.settings.active_workspace, name));
+        self.view.workspace_rename = Some((
+            self.settings.active_workspace,
+            hardwarescope::ui_state::TextInput::new(name),
+        ));
     }
 
     pub(crate) fn commit_workspace_rename(&mut self) {
-        let Some((index, name)) = self.view.workspace_rename.take() else {
+        let Some((index, input)) = self.view.workspace_rename.take() else {
             return;
         };
+        let name = input.text;
         if let Some(workspace) = self.settings.workspaces.get_mut(index) {
             let trimmed = name.trim();
             workspace.name = if trimmed.is_empty() {
@@ -1996,11 +2000,39 @@ impl HardwareScopeApp {
             cx.notify();
             return;
         }
-        if let Some((index, text)) = self.view.workspace_rename.clone() {
-            let mut text = text;
-            match event.keystroke.key.as_str() {
+        if let Some((index, mut input)) = self.view.workspace_rename.clone() {
+            let keystroke = &event.keystroke;
+            let extend = keystroke.modifiers.shift;
+            if keystroke.modifiers.control {
+                match keystroke.key.as_str() {
+                    "c" => {
+                        if let Some(text) = input.copy() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                        return;
+                    }
+                    "x" => {
+                        if let Some(text) = input.cut() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                    }
+                    "v" => {
+                        if let Some(item) = cx.read_from_clipboard()
+                            && let Some(text) = item.text()
+                        {
+                            input.paste(&text);
+                        }
+                    }
+                    "a" => input.select_all(),
+                    _ => {}
+                }
+                self.view.workspace_rename = Some((index, input));
+                cx.notify();
+                return;
+            }
+            match keystroke.key.as_str() {
                 "enter" => {
-                    self.view.workspace_rename = Some((index, text));
+                    self.view.workspace_rename = Some((index, input));
                     self.commit_workspace_rename();
                     cx.notify();
                     return;
@@ -2010,43 +2042,80 @@ impl HardwareScopeApp {
                     cx.notify();
                     return;
                 }
-                "backspace" => {
-                    text.pop();
-                }
-                "space" => text.push(' '),
+                "backspace" => input.backspace(),
+                "delete" => input.delete(),
+                "left" => input.move_left(extend),
+                "right" => input.move_right(extend),
+                "home" => input.home(extend),
+                "end" => input.end(extend),
+                "space" => input.insert(" "),
                 _ => {
-                    if let Some(character) = &event.keystroke.key_char
-                        && !event.keystroke.modifiers.control
-                        && !event.keystroke.modifiers.alt
+                    if let Some(character) = &keystroke.key_char
+                        && !keystroke.modifiers.alt
                     {
-                        text.push_str(character);
+                        input.insert(character);
                     }
                 }
             }
-            self.view.workspace_rename = Some((index, text));
+            self.view.workspace_rename = Some((index, input));
             cx.notify();
             return;
         }
-        if !self.view.search_focused {
-            return;
-        }
-        let keystroke = &event.keystroke;
-        match keystroke.key.as_str() {
-            "escape" => self.view.search_focused = false,
-            "backspace" => {
-                self.view.search.pop();
-            }
-            "space" => self.view.search.push(' '),
-            _ => {
-                if let Some(character) = &keystroke.key_char
-                    && !keystroke.modifiers.control
-                    && !keystroke.modifiers.alt
-                {
-                    self.view.search.push_str(character);
+        if self.view.search_focused {
+            let keystroke = &event.keystroke;
+            let extend = keystroke.modifiers.shift;
+            if keystroke.modifiers.control {
+                match keystroke.key.as_str() {
+                    "c" => {
+                        if let Some(text) = self.view.search.copy() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                        return;
+                    }
+                    "x" => {
+                        if let Some(text) = self.view.search.cut() {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "v" => {
+                        if let Some(item) = cx.read_from_clipboard()
+                            && let Some(text) = item.text()
+                        {
+                            self.view.search.paste(&text);
+                        }
+                        cx.notify();
+                        return;
+                    }
+                    "a" => {
+                        self.view.search.select_all();
+                        cx.notify();
+                        return;
+                    }
+                    _ => {}
                 }
             }
+            match keystroke.key.as_str() {
+                "escape" => self.view.search_focused = false,
+                "backspace" => self.view.search.backspace(),
+                "delete" => self.view.search.delete(),
+                "left" => self.view.search.move_left(extend),
+                "right" => self.view.search.move_right(extend),
+                "home" => self.view.search.home(extend),
+                "end" => self.view.search.end(extend),
+                "space" => self.view.search.insert(" "),
+                _ => {
+                    if let Some(character) = &keystroke.key_char
+                        && !keystroke.modifiers.control
+                        && !keystroke.modifiers.alt
+                    {
+                        self.view.search.insert(character);
+                    }
+                }
+            }
+            cx.notify();
         }
-        cx.notify();
     }
 
     fn sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2172,7 +2241,15 @@ impl HardwareScopeApp {
     fn search_field(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.view.search_focused;
         let placeholder = self.tr("common.search");
-        let text = self.view.search.clone();
+        let text = self.view.search.text.clone();
+        let cursor = self.view.search.cursor;
+        let mut rendered = text.clone();
+        if focused {
+            rendered.insert(cursor.min(rendered.len()), '▌');
+        }
+        if rendered.is_empty() {
+            rendered = placeholder.to_string();
+        }
         div()
             .id("global-search")
             .debug_selector(|| "global-search".to_string())
@@ -2211,15 +2288,8 @@ impl HardwareScopeApp {
                     })
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(if text.is_empty() {
-                        placeholder.to_string()
-                    } else {
-                        text
-                    }),
+                    .child(rendered),
             )
-            .when(focused, |this| {
-                this.child(div().w(px(1.0)).h(px(13.0)).bg(theme.accent))
-            })
     }
 
     fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2686,7 +2756,10 @@ mod gpui_tests {
         let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot_with_sensors(), cx));
         click(cx, "global-search");
         cx.simulate_input("core");
-        assert_eq!(app.read_with(cx, |app, _| app.view.search.clone()), "core");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.view.search.text.clone()),
+            "core"
+        );
         assert_eq!(
             app.read_with(cx, |app, _| app
                 .view
@@ -2695,7 +2768,7 @@ mod gpui_tests {
             1
         );
         cx.simulate_keystrokes("backspace backspace backspace backspace");
-        assert_eq!(app.read_with(cx, |app, _| app.view.search.clone()), "");
+        assert_eq!(app.read_with(cx, |app, _| app.view.search.text.clone()), "");
     }
 
     #[gpui::test]

@@ -500,7 +500,7 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ));
-                if let Some((_, text)) = &self.view.workspace_rename {
+                if let Some((_, input)) = &self.view.workspace_rename {
                     row = row.child(
                         div()
                             .px_2()
@@ -512,7 +512,7 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_size(px(10.5))
                             .text_color(theme.text)
-                            .child(format!("{text}▌")),
+                            .child(format!("{}▌", input.text)),
                     );
                 }
                 row
