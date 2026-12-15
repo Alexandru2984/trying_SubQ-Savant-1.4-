@@ -12,7 +12,7 @@ use hardwarescope::model::{Availability, Unit};
 
 use crate::app::HardwareScopeApp;
 use crate::ui::components::{availability_badge, badge, empty_state, kv, section_title};
-use crate::ui::pages::{availability_of, kv_value, percent_text};
+use crate::ui::page_helpers::{availability_of, kv_value, percent_text};
 use crate::ui::theme::Theme;
 
 impl HardwareScopeApp {

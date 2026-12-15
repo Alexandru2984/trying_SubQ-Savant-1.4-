@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use hardwarescope::alerts::AlertRule;
-use hardwarescope::bench_suite::{ComparableRun, compare_runs};
+use hardwarescope::bench_suite::compare_runs;
 use hardwarescope::benchmark::{BenchmarkResult, Workload};
 use hardwarescope::history::SeriesPoint;
 use hardwarescope::model::snapshot::{DiskKind, ProcessSample, SensorCategory, SensorReading};
@@ -23,37 +23,8 @@ use crate::app::{DestinationKind, HardwareScopeApp};
 use crate::ui::charts::{ChartSeries, interactive_chart};
 use crate::ui::components::*;
 use crate::ui::device_tree::{flatten_pci, flatten_usb};
+use crate::ui::page_helpers::*;
 use crate::ui::theme::Theme;
-
-pub(crate) fn percent_text(value: Option<f64>) -> String {
-    value
-        .map(|value| format!("{value:.1} %"))
-        .unwrap_or_else(|| "unavailable".to_string())
-}
-
-pub(crate) fn availability_of(value: Option<f64>) -> Availability {
-    if value.is_some() {
-        Availability::Available
-    } else {
-        Availability::Unsupported
-    }
-}
-
-fn bytes_text(value: Option<u64>) -> String {
-    value
-        .map(|value| Unit::Bytes.format(value as f64))
-        .unwrap_or_else(|| "unavailable".to_string())
-}
-
-fn rate_text(value: Option<f64>) -> String {
-    value
-        .map(|value| Unit::BytesPerSecond.format(value))
-        .unwrap_or_else(|| "unavailable".to_string())
-}
-
-fn duration_text(seconds: f64) -> String {
-    Unit::Seconds.format(seconds)
-}
 
 impl HardwareScopeApp {
     pub(crate) fn render_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -6141,136 +6112,4 @@ impl HardwareScopeApp {
                 ),
             )
     }
-}
-
-fn app_delete_armed(app: &HardwareScopeApp) -> bool {
-    app.view.benchmark_delete_armed
-}
-
-pub(crate) fn kv_value(
-    theme: &Theme,
-    key: impl Into<SharedString>,
-    value: String,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(10.0))
-                .text_color(theme.text_faint)
-                .child(key.into()),
-        )
-        .child(
-            div()
-                .font_family(theme.mono_font.clone())
-                .text_size(px(10.5))
-                .text_color(theme.text)
-                .child(value),
-        )
-}
-
-fn process_row(
-    theme: &Theme,
-    process: &ProcessSample,
-    index: usize,
-    pinned: bool,
-    cx: &mut Context<HardwareScopeApp>,
-) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .h(px(26.0))
-        .border_b_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .w(px(66.0))
-                .font_family(theme.mono_font.clone())
-                .text_size(px(10.0))
-                .text_color(theme.text_faint)
-                .child(process.pid.to_string()),
-        )
-        .child(
-            div()
-                .w(px(230.0))
-                .min_w_0()
-                .text_size(px(11.0))
-                .text_color(theme.text)
-                .text_ellipsis()
-                .child(process.name.clone()),
-        )
-        .child(
-            div()
-                .w(px(80.0))
-                .font_family(theme.mono_font.clone())
-                .text_size(px(10.5))
-                .text_color(theme.chart_cpu)
-                .child(
-                    process
-                        .cpu_percent
-                        .map(|value| format!("{value:.1} %"))
-                        .unwrap_or_else(|| "unavailable".into()),
-                ),
-        )
-        .child(
-            div()
-                .w(px(110.0))
-                .font_family(theme.mono_font.clone())
-                .text_size(px(10.5))
-                .text_color(theme.text_muted)
-                .child(
-                    process
-                        .rss_bytes
-                        .map(|value| Unit::Bytes.format(value as f64))
-                        .unwrap_or_else(|| "unavailable".into()),
-                ),
-        )
-        .child(
-            div()
-                .w(px(90.0))
-                .font_family(theme.mono_font.clone())
-                .text_size(px(10.0))
-                .text_color(theme.text_faint)
-                .child(
-                    process
-                        .threads
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "?".into()),
-                ),
-        )
-        .child(
-            div()
-                .flex_1()
-                .text_size(px(10.0))
-                .text_color(theme.text_faint)
-                .child(process.state.clone().unwrap_or_default()),
-        )
-        .child({
-            let sample = process.clone();
-            tagged_chip(
-                theme,
-                if pinned { "PINNED" } else { "PIN" },
-                format!("pin-{index}"),
-                pinned,
-                cx.listener(move |app, _, _, cx| {
-                    app.toggle_process_pin(sample.clone());
-                    cx.notify();
-                }),
-            )
-        })
-}
-
-fn comparable_run(result: &BenchmarkResult) -> Option<ComparableRun> {
-    Some(ComparableRun {
-        workload: result.workload.as_str(),
-        workload_version: result.workload_version,
-        operation_unit: result.operation_unit.clone(),
-        threads: result.threads,
-        throughput: result
-            .throughput_ops_per_sec
-            .or(result.throughput_bytes_per_sec)?,
-    })
 }
