@@ -557,5 +557,18 @@
   "history.session_missing": "The recording no longer exists",
   "history.delete_failed": "Delete failed:",
   "workspace.title": "Workspaces",
-  "workspace.last_cannot_delete": "At least one workspace must remain"
+  "workspace.last_cannot_delete": "At least one workspace must remain",
+  "snapshot.title": "Hardware configuration snapshots",
+  "snapshot.save": "Save snapshot",
+  "snapshot.none": "No saved snapshots",
+  "snapshot.select_two": "Select two snapshots to compare",
+  "snapshot.confirm_delete": "Confirm delete",
+  "snapshot.saved": "Hardware snapshot saved",
+  "snapshot.deleted": "Hardware snapshot deleted",
+  "snapshot.firmware": "Firmware",
+  "snapshot.driver": "Driver",
+  "snapshot.capacity": "Capacity",
+  "snapshot.kernel": "Kernel",
+  "snapshot.configuration": "Configuration",
+  "snapshot.availability": "Availability (requires confirmation)"
 }

@@ -241,6 +241,10 @@ pub struct HardwareScopeApp {
     settings_path: std::path::PathBuf,
     pub(crate) analysis: RecordingAnalysis,
     pub(crate) retention_preview: Option<hardwarescope::storage::RetentionPreview>,
+    pub(crate) saved_snapshots: Vec<hardwarescope::storage::SavedSnapshot>,
+    pub(crate) snapshot_selection: Vec<i64>,
+    pub(crate) snapshot_comparison: Option<(i64, i64, hardwarescope::snapshot::SnapshotComparison)>,
+    pub(crate) snapshot_delete_armed: Option<i64>,
     pub(crate) retention_armed: bool,
     history_pending: Option<(Receiver<HistoryQuery>, JoinHandle<()>)>,
     pub(crate) database_path: PathBuf,
@@ -334,6 +338,10 @@ impl HardwareScopeApp {
             .as_ref()
             .and_then(|storage| storage.sessions().ok())
             .unwrap_or_default();
+        let saved_snapshots = storage
+            .as_ref()
+            .and_then(|storage| storage.snapshots().ok())
+            .unwrap_or_default();
         let saved_benchmarks = storage
             .as_ref()
             .and_then(|storage| storage.benchmarks().ok())
@@ -360,6 +368,10 @@ impl HardwareScopeApp {
             alert_events: Vec::new(),
             storage,
             sessions,
+            saved_snapshots,
+            snapshot_selection: Vec::new(),
+            snapshot_comparison: None,
+            snapshot_delete_armed: None,
             recording: None,
             recording_status: RecordingStatus::default(),
             profile_owned,
@@ -1815,6 +1827,137 @@ impl HardwareScopeApp {
         self.status_message = self.tr("history.exporting").to_string();
     }
 
+    fn reload_snapshots(&mut self) {
+        self.saved_snapshots = self
+            .storage
+            .as_ref()
+            .and_then(|storage| storage.snapshots().ok())
+            .unwrap_or_default();
+    }
+
+    pub(crate) fn save_hardware_snapshot(&mut self) {
+        if !self.profile_owned {
+            self.status_message = self.tr("history.read_only_secondary").to_string();
+            return;
+        }
+        let name = format!("Snapshot {}", self.saved_snapshots.len() + 1);
+        let snapshot = hardwarescope::snapshot::HardwareSnapshot::from_inventory(
+            &self.inventory,
+            name,
+            "",
+            unix_millis(),
+        );
+        let outcome = self
+            .storage
+            .as_mut()
+            .map(|storage| storage.save_snapshot(&snapshot));
+        match outcome {
+            Some(Ok(_)) => {
+                self.reload_snapshots();
+                self.status_message = self.tr("snapshot.saved").to_string();
+            }
+            Some(Err(error)) => self.status_message = format!("Snapshot failed: {error}"),
+            None => self.status_message = "Local storage is unavailable".to_string(),
+        }
+    }
+
+    pub(crate) fn toggle_snapshot_selection(&mut self, id: i64) {
+        if let Some(index) = self
+            .snapshot_selection
+            .iter()
+            .position(|value| *value == id)
+        {
+            self.snapshot_selection.remove(index);
+        } else {
+            self.snapshot_selection.push(id);
+            if self.snapshot_selection.len() > 2 {
+                self.snapshot_selection.remove(0);
+            }
+        }
+        self.snapshot_comparison = None;
+        if self.snapshot_selection.len() == 2 {
+            let (a, b) = (self.snapshot_selection[0], self.snapshot_selection[1]);
+            let loaded = self.storage.as_ref().and_then(|storage| {
+                Some((
+                    storage.load_snapshot(a).ok()?,
+                    storage.load_snapshot(b).ok()?,
+                ))
+            });
+            if let Some((before, after)) = loaded {
+                self.snapshot_comparison = Some((
+                    a,
+                    b,
+                    hardwarescope::snapshot::compare_snapshots(&before, &after),
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn delete_hardware_snapshot(&mut self, id: i64) {
+        if !self.profile_owned {
+            self.status_message = self.tr("history.read_only_secondary").to_string();
+            return;
+        }
+        if self.snapshot_delete_armed != Some(id) {
+            self.snapshot_delete_armed = Some(id);
+            return;
+        }
+        self.snapshot_delete_armed = None;
+        let outcome = self
+            .storage
+            .as_mut()
+            .map(|storage| storage.delete_snapshot(id));
+        match outcome {
+            Some(Ok(_)) => {
+                self.snapshot_selection.retain(|value| *value != id);
+                self.snapshot_comparison = None;
+                self.reload_snapshots();
+                self.status_message = self.tr("snapshot.deleted").to_string();
+            }
+            Some(Err(error)) => self.status_message = format!("Delete failed: {error}"),
+            None => self.status_message = "Local storage is unavailable".to_string(),
+        }
+    }
+
+    pub(crate) fn export_snapshot_comparison(&mut self, format: ReportFormat) {
+        let Some((a, b, comparison)) = self.snapshot_comparison.clone() else {
+            self.status_message = self.tr("snapshot.select_two").to_string();
+            return;
+        };
+        let Some(directory) = self.settings.export_directory.clone() else {
+            self.status_message = self.tr("destination.required").to_string();
+            return;
+        };
+        let name = |id: i64| {
+            self.saved_snapshots
+                .iter()
+                .find(|snapshot| snapshot.id == id)
+                .map(|snapshot| snapshot.name.clone())
+                .unwrap_or_else(|| format!("#{id}"))
+        };
+        let (before_name, after_name) = (name(a), name(b));
+        let (payload, extension) = match format {
+            ReportFormat::Json => (comparison.to_json().into_bytes(), "json"),
+            ReportFormat::Html => (
+                comparison.to_html(&before_name, &after_name).into_bytes(),
+                "html",
+            ),
+            _ => (
+                comparison.to_text(&before_name, &after_name).into_bytes(),
+                "txt",
+            ),
+        };
+        match hardwarescope::export::publish_bytes(
+            &directory,
+            "snapshot-comparison",
+            extension,
+            &payload,
+        ) {
+            Ok(path) => self.status_message = format!("Exported {}", path.display()),
+            Err(error) => self.status_message = format!("Export failed: {error}"),
+        }
+    }
+
     pub(crate) fn generate_report(&mut self) {
         if !self.report.scope.any() {
             self.report.message = Some(self.tr("reports.select_at_least_one").to_string());
@@ -2670,6 +2813,10 @@ mod gpui_tests {
             alert_events: Vec::new(),
             storage: None,
             sessions: Vec::new(),
+            saved_snapshots: Vec::new(),
+            snapshot_selection: Vec::new(),
+            snapshot_comparison: None,
+            snapshot_delete_armed: None,
             recording: None,
             recording_status: RecordingStatus::default(),
             profile_owned: false,
@@ -3206,6 +3353,51 @@ mod gpui_tests {
         assert!(app.read_with(cx, |app, _| app.view.command_palette_open));
         cx.simulate_keystrokes("escape");
         assert!(!app.read_with(cx, |app, _| app.view.command_palette_open));
+    }
+
+    #[gpui::test]
+    async fn hardware_snapshots_can_be_saved_compared_exported_and_deleted(
+        cx: &mut TestAppContext,
+    ) {
+        let export_dir = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            language: Language::English,
+            export_directory: Some(export_dir.path().to_path_buf()),
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        app.update(cx, |app, _| {
+            app.storage = Some(Storage::in_memory().unwrap());
+            // Isolated in-memory owner; no real profile is touched.
+            app.profile_owned = true;
+        });
+        click(cx, "nav-OS");
+        click(cx, "action-Save snapshot");
+        click(cx, "action-Save snapshot");
+        assert_eq!(app.read_with(cx, |app, _| app.saved_snapshots.len()), 2);
+        click(cx, "snap-select-0");
+        assert_eq!(app.read_with(cx, |app, _| app.snapshot_selection.len()), 1);
+        // Select the remaining snapshot through the same state transition;
+        // hit-testing a second row is covered by the other GPUI tests.
+        let second = app.read_with(cx, |app, _| {
+            app.saved_snapshots
+                .iter()
+                .find(|saved| !app.snapshot_selection.contains(&saved.id))
+                .map(|saved| saved.id)
+                .unwrap()
+        });
+        app.update(cx, |app, _| app.toggle_snapshot_selection(second));
+        assert!(
+            app.read_with(cx, |app, _| app.snapshot_comparison.is_some()),
+            "selection: {:?}",
+            app.read_with(cx, |app, _| app.snapshot_selection.clone())
+        );
+        click(cx, "snap-export-json");
+        let exported = std::fs::read_dir(export_dir.path()).unwrap().count();
+        assert!(exported >= 1, "comparison export must be published");
+        click(cx, "snap-delete-0");
+        click(cx, "snap-delete-0");
+        assert_eq!(app.read_with(cx, |app, _| app.saved_snapshots.len()), 1);
     }
 
     #[gpui::test]

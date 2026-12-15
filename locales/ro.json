@@ -557,5 +557,18 @@
   "history.session_missing": "Înregistrarea nu mai există",
   "history.delete_failed": "Ștergerea a eșuat:",
   "workspace.title": "Spații de lucru",
-  "workspace.last_cannot_delete": "Trebuie să rămână cel puțin un spațiu de lucru"
+  "workspace.last_cannot_delete": "Trebuie să rămână cel puțin un spațiu de lucru",
+  "snapshot.title": "Snapshot-uri de configurare hardware",
+  "snapshot.save": "Salvează snapshot",
+  "snapshot.none": "Niciun snapshot salvat",
+  "snapshot.select_two": "Selectați două snapshot-uri pentru comparație",
+  "snapshot.confirm_delete": "Confirmă ștergerea",
+  "snapshot.saved": "Snapshot hardware salvat",
+  "snapshot.deleted": "Snapshot hardware șters",
+  "snapshot.firmware": "Firmware",
+  "snapshot.driver": "Driver",
+  "snapshot.capacity": "Capacitate",
+  "snapshot.kernel": "Kernel",
+  "snapshot.configuration": "Configurație",
+  "snapshot.availability": "Disponibilitate (necesită confirmare)"
 }

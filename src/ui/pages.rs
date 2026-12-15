@@ -65,7 +65,7 @@ impl HardwareScopeApp {
             Page::Power => self.page_power(theme).into_any_element(),
             Page::Network => self.page_network(theme).into_any_element(),
             Page::Processes => self.page_processes(theme, cx).into_any_element(),
-            Page::System => self.page_system(theme).into_any_element(),
+            Page::System => self.page_system(theme, cx).into_any_element(),
             Page::Benchmarks => self.page_benchmarks(theme, cx).into_any_element(),
             Page::History => self.page_history(theme, cx).into_any_element(),
             Page::Reports => self.page_reports(theme, cx).into_any_element(),
@@ -3896,7 +3896,7 @@ impl HardwareScopeApp {
 
     // ------------------------------------------------------------------ System
 
-    fn page_system(&self, theme: &Theme) -> impl IntoElement {
+    fn page_system(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let os = &self.inventory.os;
         let rows = vec![
             (
@@ -3957,7 +3957,196 @@ impl HardwareScopeApp {
             .flex_col()
             .gap_5()
             .child(page_header(theme, self.tr("nav.system"), "Targeted read-only discovery. Hostname, username and machine identifiers are not collected."))
+            .child(self.snapshot_panel(theme, cx))
             .child(self.kv_panel(theme, "nav.system", rows))
+    }
+
+    fn snapshot_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div().flex().flex_col();
+        if self.saved_snapshots.is_empty() {
+            list = list.child(empty_state(theme, self.tr("snapshot.none")));
+        }
+        for (index, saved) in self.saved_snapshots.iter().enumerate() {
+            let id = saved.id;
+            let selected = self.snapshot_selection.contains(&id);
+            let armed = self.snapshot_delete_armed == Some(id);
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.0))
+                            .text_color(theme.text)
+                            .child(saved.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(format!(
+                                "v{} · {}",
+                                saved.format_version, saved.created_at_ms
+                            )),
+                    )
+                    .child(tagged_chip(
+                        theme,
+                        "SELECT",
+                        format!("snap-select-{index}"),
+                        selected,
+                        cx.listener(move |app, _, _, cx| {
+                            app.toggle_snapshot_selection(id);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        if armed {
+                            self.tr("snapshot.confirm_delete")
+                        } else {
+                            self.tr("common.delete")
+                        },
+                        format!("snap-delete-{index}"),
+                        armed,
+                        cx.listener(move |app, _, _, cx| {
+                            app.delete_hardware_snapshot(id);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        let summary = self
+            .snapshot_comparison
+            .as_ref()
+            .map(|(_, _, comparison)| {
+                format!(
+                    "{} added · {} removed · {} changed",
+                    comparison.added.len(),
+                    comparison.removed.len(),
+                    comparison.changed.len()
+                )
+            })
+            .unwrap_or_else(|| self.tr("snapshot.select_two").to_string());
+        let mut changes = div().flex().flex_col();
+        if let Some((_, _, comparison)) = &self.snapshot_comparison {
+            for change in comparison
+                .added
+                .iter()
+                .chain(&comparison.removed)
+                .chain(&comparison.changed)
+                .take(12)
+            {
+                changes = changes.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_0p5()
+                        .text_size(px(10.0))
+                        .child(
+                            div()
+                                .w(px(90.0))
+                                .text_color(theme.accent)
+                                .child(change.category.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(150.0))
+                                .min_w_0()
+                                .text_color(theme.text_muted)
+                                .text_ellipsis()
+                                .child(change.identity.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(130.0))
+                                .text_color(theme.text)
+                                .child(change.field.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_family(theme.mono_font.clone())
+                                .text_color(theme.text_faint)
+                                .child(format!(
+                                    "{} → {}",
+                                    change.before.clone().unwrap_or_else(|| "-".into()),
+                                    change.after.clone().unwrap_or_else(|| "-".into())
+                                )),
+                        )
+                        .child(badge(
+                            theme,
+                            self.tr(change.significance.label_key()),
+                            theme.warning,
+                        )),
+                );
+            }
+        }
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(card_header(theme, "snapshot.title", None))
+                    .child(action_button(
+                        theme,
+                        self.tr("snapshot.save"),
+                        cx.listener(|app, _, _, cx| {
+                            app.save_hardware_snapshot();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .child(tagged_chip(
+                        theme,
+                        "TXT",
+                        "snap-export-txt",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.export_snapshot_comparison(ReportFormat::Text);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "JSON",
+                        "snap-export-json",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.export_snapshot_comparison(ReportFormat::Json);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "HTML",
+                        "snap-export-html",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.export_snapshot_comparison(ReportFormat::Html);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(list)
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_muted)
+                    .child(summary),
+            )
+            .child(changes)
     }
 
     // --------------------------------------------------------------- Benchmarks
