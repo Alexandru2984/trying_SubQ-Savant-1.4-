@@ -22,6 +22,7 @@ pub mod report;
 pub mod sampling;
 pub mod snapshot;
 pub mod storage;
+pub mod tray;
 pub mod ui_state;
 
 /// Application version as declared in `Cargo.toml`.
