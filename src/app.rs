@@ -1521,6 +1521,53 @@ impl HardwareScopeApp {
         }
     }
 
+    /// Export the current two-session comparison on a background worker.
+    pub(crate) fn export_comparison(&mut self, format: ReportFormat) {
+        let (Some(session), Some(other), Some(metric), Some(directory)) = (
+            self.analysis.session_id,
+            self.analysis.compare_session_id,
+            self.analysis.selected_metric.clone(),
+            self.settings.export_directory.clone(),
+        ) else {
+            self.status_message = self.tr("destination.required").to_string();
+            return;
+        };
+        if self.export_handle.is_some() {
+            self.status_message = self.tr("history.export_in_progress").to_string();
+            return;
+        }
+        let database = self.database_path.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU64::new(0));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_progress = Arc::clone(&progress);
+        let (sender, receiver) = channel();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-export".to_string())
+            .spawn(move || {
+                let message = hardwarescope::export::export_comparison(
+                    &database,
+                    &directory,
+                    session,
+                    other,
+                    &metric,
+                    format,
+                    &worker_cancel,
+                    &worker_progress,
+                )
+                .unwrap_or_else(|error| format!("Export failed: {error}"));
+                let _ = sender.send(message);
+            })
+            .ok();
+        self.pending_message = Some(receiver);
+        self.export_progress = Some(progress);
+        self.export_total =
+            (self.analysis.series.len() + self.analysis.compare_series.len()) as u64;
+        self.export_cancel = Some(cancel);
+        self.export_handle = handle;
+        self.status_message = self.tr("history.exporting").to_string();
+    }
+
     pub(crate) fn generate_report(&mut self) {
         if !self.report.scope.any() {
             self.report.message = Some(self.tr("reports.select_at_least_one").to_string());

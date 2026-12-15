@@ -1538,9 +1538,35 @@ impl HardwareScopeApp {
                 div()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .gap_2()
                     .child(section_title(theme, self.tr("history.compare")))
-                    .child(comparison_choices),
+                    .child(comparison_choices)
+                    .when(
+                        analysis.compare_session_id.is_some() && analysis.selected_metric.is_some(),
+                        |this| {
+                            this.child(tagged_chip(
+                                theme,
+                                "CSV",
+                                "history-export-csv",
+                                false,
+                                cx.listener(|app, _, _, cx| {
+                                    app.export_comparison(ReportFormat::Csv);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(tagged_chip(
+                                theme,
+                                "JSON",
+                                "history-export-json",
+                                false,
+                                cx.listener(|app, _, _, cx| {
+                                    app.export_comparison(ReportFormat::Json);
+                                    cx.notify();
+                                }),
+                            ))
+                        },
+                    ),
             )
             .when_some(analysis.compare_summary.clone(), |this, summary| {
                 this.child(
