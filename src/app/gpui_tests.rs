@@ -1521,12 +1521,17 @@ async fn minimize_to_tray_effect_is_dispatchable_without_a_window(cx: &mut TestA
     assert_eq!(cx.update(|cx| cx.windows().len()), 0);
     // The real handler runs the effect; with no windows there is no platform
     // minimize call, so the decision and state change are testable.
-    cx.update(|cx| {
-        entity.update(cx, |app, cx| {
-            app.handle_tray_action(TrayAction::MinimizeToTray, cx);
-        });
+    let effect = cx.update(|cx| {
+        entity.update(cx, |app, _| {
+            app.handle_tray_action(TrayAction::MinimizeToTray)
+        })
     });
+    assert_eq!(effect, hardwarescope::tray::TrayEffect::Minimize);
     assert!(cx.update(|cx| entity.read(cx).minimize_to_tray));
+    let pause =
+        cx.update(|cx| entity.update(cx, |app, _| app.handle_tray_action(TrayAction::Pause)));
+    assert_eq!(pause, hardwarescope::tray::TrayEffect::SetPaused(true));
+    assert!(cx.update(|cx| entity.read(cx).view.paused));
 }
 
 #[gpui::test]

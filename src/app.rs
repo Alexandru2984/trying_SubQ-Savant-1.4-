@@ -688,7 +688,8 @@ impl HardwareScopeApp {
             .map(|receiver| receiver.try_iter().collect())
             .unwrap_or_default();
         for action in actions {
-            self.handle_tray_action(action, cx);
+            let effect = self.handle_tray_action(action);
+            self.apply_tray_window_effect(effect, cx);
             changed = true;
         }
 
@@ -1283,33 +1284,52 @@ impl HardwareScopeApp {
         }
     }
 
-    fn handle_tray_action(&mut self, action: TrayAction, cx: &mut Context<Self>) {
+    /// Apply the state part of a tray action and return the window command
+    /// the caller must execute. This seam lets the minimize decision be tested
+    /// without a platform window implementation.
+    fn handle_tray_action(&mut self, action: TrayAction) -> hardwarescope::tray::TrayEffect {
         use hardwarescope::tray::{TrayEffect, effect};
         tracing::info!(?action, "tray action received");
-        match effect(action, self.view.paused) {
+        let effect = effect(action, self.view.paused);
+        match effect {
             TrayEffect::SetPaused(value) => {
                 if self.view.paused != value {
                     self.toggle_pause();
                 }
             }
+            TrayEffect::Minimize => {
+                // Explicit and opt-in only: ordinary close still exits.
+                self.minimize_to_tray = true;
+            }
+            TrayEffect::None => {
+                if action == TrayAction::Unavailable {
+                    self.status_message = self.tr("tray.unavailable").to_string();
+                }
+            }
+            TrayEffect::Activate | TrayEffect::Quit => {}
+        }
+        effect
+    }
+
+    fn apply_tray_window_effect(
+        &mut self,
+        effect: hardwarescope::tray::TrayEffect,
+        cx: &mut Context<Self>,
+    ) {
+        use hardwarescope::tray::TrayEffect;
+        match effect {
             TrayEffect::Activate => {
                 for handle in cx.windows() {
                     let _ = handle.update(cx, |_, window, _| window.activate_window());
                 }
             }
             TrayEffect::Minimize => {
-                // Explicit and opt-in only: ordinary close still exits.
-                self.minimize_to_tray = true;
                 for handle in cx.windows() {
                     let _ = handle.update(cx, |_, window, _| window.minimize_window());
                 }
             }
             TrayEffect::Quit => cx.quit(),
-            TrayEffect::None => {
-                if action == TrayAction::Unavailable {
-                    self.status_message = self.tr("tray.unavailable").to_string();
-                }
-            }
+            _ => {}
         }
     }
 
