@@ -1822,7 +1822,7 @@ impl HardwareScopeApp {
             self.status_message = self.tr("destination.required").to_string();
             return;
         };
-        let database = database_path();
+        let database = self.database_path.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
         let worker_cancel = Arc::clone(&cancel);
