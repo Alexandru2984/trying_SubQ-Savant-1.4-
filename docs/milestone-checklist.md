@@ -93,3 +93,19 @@ profile ownership and recording reliability.
 ## CI recovery
 
 - `de95a8a` (deterministic recording test): CI run `49553183761` passed.
+
+## 0.5.0 continuation - reviewed findings
+
+- **HS-15 active deletion**: `Storage::delete_session` returns `Deleted`, `NotFound` or
+  `ProtectedActive`; active sessions and their samples are untouched. Regression tests.
+- **HS-16 timestamps**: checked `u64` -> SQLite `i64` conversion, rejected inverted ranges,
+  rejected negative stored timestamps in reads. Tests for 0, ordinary, maximum, out-of-range,
+  single-timestamp and inverted ranges.
+- **HS-17 point budget**: strict `max_points` output (at most two points per bucket, exact
+  endpoints when budget remains); budgets 0, 1, 2, 3, 4, 7, 100 and 1000 tested.
+- **HS-19 range statistics**: `metric_summary_range` with exact counts/min/max/mean for an
+  inclusive interval; missing values counted separately.
+- **HS-20 redundant index**: `EXPLAIN QUERY PLAN` shows the primary-key index already serves
+  historical range queries; migration v3 drops the duplicate index atomically. Version 1
+  databases migrate to v3 with data preserved.
+- Latest local suite: 247 tests (223 library + 24 binary), all passing.

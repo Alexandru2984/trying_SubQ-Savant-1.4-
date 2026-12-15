@@ -551,5 +551,9 @@
   "alert.acknowledge": "Recunoaște",
   "benchmarks.compression": "Compresie (Zstandard)",
   "benchmarks.compression_ratio": "Raport de compresie (ieșire/intrare)",
-  "benchmarks.decompression": "Debit decomprimare"
+  "benchmarks.decompression": "Debit decomprimare",
+  "history.session_deleted": "Înregistrare ștearsă",
+  "history.delete_active_refused": "O înregistrare activă nu poate fi ștearsă",
+  "history.session_missing": "Înregistrarea nu mai există",
+  "history.delete_failed": "Ștergerea a eșuat:"
 }

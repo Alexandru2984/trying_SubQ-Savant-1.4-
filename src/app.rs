@@ -928,11 +928,20 @@ impl HardwareScopeApp {
         }
         if let Some(storage) = &mut self.storage {
             match storage.delete_session(session_id) {
-                Ok(()) => {
-                    self.status_message = "Session deleted".to_string();
+                Ok(hardwarescope::storage::DeleteOutcome::Deleted) => {
+                    self.status_message = self.tr("history.session_deleted").to_string();
                     self.reload_sessions();
                 }
-                Err(error) => self.status_message = format!("Delete failed: {error}"),
+                Ok(hardwarescope::storage::DeleteOutcome::ProtectedActive) => {
+                    self.status_message = self.tr("history.delete_active_refused").to_string();
+                }
+                Ok(hardwarescope::storage::DeleteOutcome::NotFound) => {
+                    self.status_message = self.tr("history.session_missing").to_string();
+                    self.reload_sessions();
+                }
+                Err(error) => {
+                    self.status_message = format!("{} {error}", self.tr("history.delete_failed"))
+                }
             }
         }
     }

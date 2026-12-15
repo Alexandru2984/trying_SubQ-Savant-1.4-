@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 
 use crate::metrics::flatten_snapshot;
@@ -18,7 +18,18 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
+
+/// Largest timestamp representable by SQLite's signed INTEGER.
+pub const MAX_TIMESTAMP_MS: u64 = i64::MAX as u64;
+
+fn to_sql_timestamp(value: u64) -> Result<i64, StorageError> {
+    i64::try_from(value).map_err(|_| StorageError::InvalidTimestamp(value))
+}
+
+fn from_sql_timestamp(value: i64) -> Result<u64, StorageError> {
+    u64::try_from(value).map_err(|_| StorageError::CorruptTimestamp(value))
+}
 
 /// Number of buffered samples before an automatic flush.
 pub const DEFAULT_FLUSH_EVERY: usize = 120;
@@ -31,6 +42,12 @@ pub enum StorageError {
     Io(#[from] std::io::Error),
     #[error("unsupported database schema version {found} (expected {expected})")]
     UnsupportedSchema { found: u32, expected: u32 },
+    #[error("timestamp {0} is outside the supported SQLite range")]
+    InvalidTimestamp(u64),
+    #[error("database contains an invalid negative timestamp {0}")]
+    CorruptTimestamp(i64),
+    #[error("invalid time range: start {start} is after end {end}")]
+    InvalidRange { start: u64, end: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +99,15 @@ pub struct MetricSummary {
     pub average: Option<f64>,
     pub first_ms: Option<u64>,
     pub last_ms: Option<u64>,
+}
+
+/// Result of an explicit session deletion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    Deleted,
+    NotFound,
+    /// The session is still being recorded and was left untouched.
+    ProtectedActive,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -227,6 +253,18 @@ impl Storage {
                  PRAGMA user_version = 2;",
             )?;
         }
+        if version < 3 {
+            // The explicit index duplicated the PRIMARY KEY index
+            // (session_id, metric_id, timestamp_ms); EXPLAIN QUERY PLAN shows
+            // SQLite already uses the primary-key index for historical range
+            // queries. Remove it atomically to avoid write amplification.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "DROP INDEX IF EXISTS samples_session_metric_time;
+                 PRAGMA user_version = 3;",
+            )?;
+            transaction.commit()?;
+        }
         Ok(())
     }
 
@@ -250,7 +288,7 @@ impl Storage {
     ) -> Result<i64, StorageError> {
         self.connection.execute(
             "INSERT INTO sessions (label, started_at_ms, status, interval_ms) VALUES (?1, ?2, 'active', ?3)",
-            params![label, started_at_ms as i64, interval_ms as i64],
+            params![label, to_sql_timestamp(started_at_ms)?, interval_ms as i64],
         )?;
         Ok(self.connection.last_insert_rowid())
     }
@@ -274,7 +312,7 @@ impl Storage {
                 statement.execute(params![
                     session_id,
                     sample.metric_id,
-                    sample.timestamp_ms as i64,
+                    to_sql_timestamp(sample.timestamp_ms)?,
                     sample.value
                 ])?;
             }
@@ -291,7 +329,7 @@ impl Storage {
     ) -> Result<(), StorageError> {
         self.connection.execute(
             "UPDATE sessions SET status = ?1, ended_at_ms = ?2 WHERE id = ?3",
-            params![status.as_str(), ended_at_ms as i64, session_id],
+            params![status.as_str(), to_sql_timestamp(ended_at_ms)?, session_id],
         )?;
         Ok(())
     }
@@ -341,10 +379,36 @@ impl Storage {
         Ok(deleted)
     }
 
-    pub fn delete_session(&mut self, session_id: i64) -> Result<(), StorageError> {
-        self.connection
-            .execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
-        Ok(())
+    /// Delete a finished session and its samples.
+    ///
+    /// Active sessions are protected at the persistence boundary, not only in
+    /// the interface, so a stale selection cannot delete a live recording.
+    pub fn delete_session(&mut self, session_id: i64) -> Result<DeleteOutcome, StorageError> {
+        let transaction = self.connection.transaction()?;
+        let status: Option<String> = transaction
+            .query_row(
+                "SELECT status FROM sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let outcome = match status.as_deref() {
+            None => DeleteOutcome::NotFound,
+            Some("active") => DeleteOutcome::ProtectedActive,
+            Some(_) => {
+                let deleted = transaction.execute(
+                    "DELETE FROM sessions WHERE id = ?1 AND status != 'active'",
+                    [session_id],
+                )?;
+                if deleted > 0 {
+                    DeleteOutcome::Deleted
+                } else {
+                    DeleteOutcome::NotFound
+                }
+            }
+        };
+        transaction.commit()?;
+        Ok(outcome)
     }
 
     pub fn save_benchmark(
@@ -391,6 +455,30 @@ impl Storage {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    fn edge_sample(
+        &self,
+        session_id: i64,
+        metric: &str,
+        start_sql: i64,
+        end_sql: i64,
+        from_end: bool,
+    ) -> Result<Option<crate::history::SeriesPoint>, StorageError> {
+        let order = if from_end { "DESC" } else { "ASC" };
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT timestamp_ms, value FROM samples
+             WHERE session_id = ?1 AND metric_id = ?2 AND timestamp_ms BETWEEN ?3 AND ?4
+             ORDER BY timestamp_ms {order} LIMIT 1"
+        ))?;
+        let mut rows = statement.query(params![session_id, metric, start_sql, end_sql])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(crate::history::SeriesPoint {
+                at_ms: from_sql_timestamp(row.get::<_, i64>(0)?)?,
+                value: row.get(1)?,
+            })),
+            None => Ok(None),
+        }
+    }
+
     /// Bounded, peak-preserving series for one metric and time range.
     ///
     /// Each time bucket contributes its real minimum and maximum samples (in
@@ -404,23 +492,66 @@ impl Storage {
         end_ms: u64,
         max_points: usize,
     ) -> Result<Vec<crate::history::SeriesPoint>, StorageError> {
+        if start_ms > end_ms {
+            return Err(StorageError::InvalidRange {
+                start: start_ms,
+                end: end_ms,
+            });
+        }
+        let start_sql = to_sql_timestamp(start_ms)?;
+        let end_sql = to_sql_timestamp(end_ms)?;
+        if max_points == 0 {
+            return Ok(Vec::new());
+        }
         let span = end_ms.saturating_sub(start_ms).max(1);
-        let bucket_ms = (span / max_points.max(3) as u64).max(1);
+        if max_points <= 2 {
+            let last = self.edge_sample(session_id, metric, start_sql, end_sql, true)?;
+            let mut points = Vec::new();
+            if max_points == 2
+                && let Some(first) =
+                    self.edge_sample(session_id, metric, start_sql, end_sql, false)?
+                && Some(first.at_ms) != last.map(|point| point.at_ms)
+            {
+                points.push(first);
+            }
+            if let Some(last) = last {
+                points.push(last);
+            }
+            return Ok(points);
+        }
+        // At most two points per bucket, so half the budget is the bucket count.
+        let bucket_count = (max_points / 2) as u64;
+        let bucket_ms = span.div_ceil(bucket_count).max(1);
         let mut aggregator = crate::history::BucketAggregator::new(bucket_ms);
         let mut statement = self.connection.prepare(
             "SELECT timestamp_ms, value FROM samples
              WHERE session_id = ?1 AND metric_id = ?2 AND timestamp_ms BETWEEN ?3 AND ?4
              ORDER BY timestamp_ms",
         )?;
-        let mut rows =
-            statement.query(params![session_id, metric, start_ms as i64, end_ms as i64])?;
+        let mut rows = statement.query(params![session_id, metric, start_sql, end_sql])?;
         while let Some(row) = rows.next()? {
             aggregator.push(crate::history::SeriesPoint {
-                at_ms: row.get::<_, i64>(0)? as u64,
+                at_ms: from_sql_timestamp(row.get::<_, i64>(0)?)?,
                 value: row.get(1)?,
             });
         }
-        Ok(aggregator.finish())
+        let (first, last) = aggregator.bounds();
+        let mut points = aggregator.finish();
+        // Use remaining budget for exact endpoints.
+        if points.len() < max_points
+            && let Some(first) = first
+            && !points.iter().any(|point| point.at_ms == first.at_ms)
+        {
+            points.insert(0, first);
+        }
+        if points.len() < max_points
+            && let Some(last) = last
+            && !points.iter().any(|point| point.at_ms == last.at_ms)
+        {
+            points.push(last);
+        }
+        points.truncate(max_points);
+        Ok(points)
     }
 
     /// Stream samples in bounded batches without loading a whole session.
@@ -464,16 +595,41 @@ impl Storage {
 
     /// Exact min/max/mean and counts; `average` is sample-weighted, not
     /// time-weighted.
+    /// Exact min/max/mean and counts for the complete recording.
+    ///
+    /// `average` is sample-weighted, not time-weighted.
     pub fn metric_summary(
         &self,
         session_id: i64,
         metric: &str,
     ) -> Result<MetricSummary, StorageError> {
+        self.metric_summary_range(session_id, metric, 0, MAX_TIMESTAMP_MS)
+    }
+
+    /// Exact statistics for one metric inside an inclusive time range.
+    ///
+    /// Computed from stored observations, never from reduced chart points.
+    pub fn metric_summary_range(
+        &self,
+        session_id: i64,
+        metric: &str,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> Result<MetricSummary, StorageError> {
+        if start_ms > end_ms {
+            return Err(StorageError::InvalidRange {
+                start: start_ms,
+                end: end_ms,
+            });
+        }
+        let start_sql = to_sql_timestamp(start_ms)?;
+        let end_sql = to_sql_timestamp(end_ms)?;
         Ok(self.connection.query_row(
             "SELECT COUNT(*), COUNT(value), MIN(value), MAX(value), AVG(value),
                     MIN(timestamp_ms), MAX(timestamp_ms)
-             FROM samples WHERE session_id = ?1 AND metric_id = ?2",
-            params![session_id, metric],
+             FROM samples WHERE session_id = ?1 AND metric_id = ?2
+               AND timestamp_ms BETWEEN ?3 AND ?4",
+            params![session_id, metric, start_sql, end_sql],
             |row| {
                 let samples: i64 = row.get(0)?;
                 let valid: i64 = row.get(1)?;
@@ -485,8 +641,15 @@ impl Storage {
                     min: row.get(2)?,
                     max: row.get(3)?,
                     average: row.get(4)?,
-                    first_ms: row.get::<_, Option<i64>>(5)?.map(|value| value as u64),
-                    last_ms: row.get::<_, Option<i64>>(6)?.map(|value| value as u64),
+                    // Legacy negative timestamps are not wrapped into huge values.
+                    first_ms: row
+                        .get::<_, Option<i64>>(5)?
+                        .filter(|value| *value >= 0)
+                        .map(|value| value as u64),
+                    last_ms: row
+                        .get::<_, Option<i64>>(6)?
+                        .filter(|value| *value >= 0)
+                        .map(|value| value as u64),
                 })
             },
         )?)
@@ -1168,8 +1331,31 @@ mod tests {
         storage
             .insert_samples(id, &[sample("a", 1, Some(1.0))])
             .unwrap();
-        storage.delete_session(id).unwrap();
+        storage
+            .finish_session(id, SessionStatus::Completed, 2)
+            .unwrap();
+        assert_eq!(storage.delete_session(id).unwrap(), DeleteOutcome::Deleted);
         assert!(storage.session_samples(id).unwrap().is_empty());
+        assert_eq!(storage.delete_session(id).unwrap(), DeleteOutcome::NotFound);
+    }
+
+    #[test]
+    fn active_sessions_cannot_be_deleted() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage.start_session("live", 1, 1000).unwrap();
+        storage
+            .insert_samples(id, &[sample("a", 1, Some(1.0))])
+            .unwrap();
+        assert_eq!(
+            storage.delete_session(id).unwrap(),
+            DeleteOutcome::ProtectedActive
+        );
+        assert_eq!(storage.sessions().unwrap()[0].status, SessionStatus::Active);
+        assert_eq!(storage.session_samples(id).unwrap().len(), 1);
+        storage
+            .finish_session(id, SessionStatus::Completed, 2)
+            .unwrap();
+        assert_eq!(storage.delete_session(id).unwrap(), DeleteOutcome::Deleted);
     }
 
     #[test]
@@ -1205,7 +1391,7 @@ mod tests {
         let series = storage
             .query_series(id, "cpu.usage", 0, 9_999_000, 100)
             .unwrap();
-        assert!(series.len() <= 202, "bounded output, got {}", series.len());
+        assert!(series.len() <= 100, "strict budget, got {}", series.len());
         assert!(
             series.iter().any(|point| point.value == Some(999.0)),
             "peak preserved"
@@ -1222,10 +1408,87 @@ mod tests {
         // A metric with no data returns an empty series, not a fabricated zero.
         assert!(
             storage
-                .query_series(id, "missing.metric", 0, u64::MAX, 100)
+                .query_series(id, "missing.metric", 0, MAX_TIMESTAMP_MS, 100)
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn timestamps_are_checked_before_reaching_sqlite() {
+        assert_eq!(to_sql_timestamp(0).unwrap(), 0);
+        assert_eq!(to_sql_timestamp(MAX_TIMESTAMP_MS).unwrap(), i64::MAX);
+        assert!(matches!(
+            to_sql_timestamp(u64::MAX),
+            Err(StorageError::InvalidTimestamp(u64::MAX))
+        ));
+        assert!(matches!(
+            from_sql_timestamp(-1),
+            Err(StorageError::CorruptTimestamp(-1))
+        ));
+        assert_eq!(from_sql_timestamp(42).unwrap(), 42);
+
+        let mut storage = Storage::in_memory().unwrap();
+        assert!(storage.start_session("bad", u64::MAX, 1000).is_err());
+        let id = storage.start_session("ok", 0, 1000).unwrap();
+        storage
+            .insert_samples(
+                id,
+                &[sample("m", 0, Some(1.0)), sample("m", 1000, Some(2.0))],
+            )
+            .unwrap();
+        // Out-of-range upper bound is rejected instead of wrapping to -1.
+        assert!(storage.query_series(id, "m", 0, u64::MAX, 100).is_err());
+        // Inverted range is rejected.
+        assert!(storage.query_series(id, "m", 1000, 500, 100).is_err());
+        // Single-timestamp range and zero timestamp are valid.
+        let single = storage.query_series(id, "m", 0, 0, 100).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].value, Some(1.0));
+        let ordinary = storage
+            .query_series(id, "m", 0, MAX_TIMESTAMP_MS, 100)
+            .unwrap();
+        assert_eq!(ordinary.len(), 2);
+    }
+
+    #[test]
+    fn range_statistics_are_exact_and_bounded() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage.start_session("stats", 0, 1000).unwrap();
+        let rows: Vec<SampleRow> = (0..=100u64)
+            .map(|index| {
+                let value = if index == 50 {
+                    None
+                } else {
+                    Some(index as f64)
+                };
+                sample("m", index * 100, value)
+            })
+            .collect();
+        storage.insert_samples(id, &rows).unwrap();
+
+        let range = storage.metric_summary_range(id, "m", 1_000, 2_000).unwrap();
+        assert_eq!(range.samples, 11);
+        assert_eq!(range.valid, 11);
+        assert_eq!(range.min, Some(10.0));
+        assert_eq!(range.max, Some(20.0));
+        assert_eq!(range.average, Some(15.0));
+        assert_eq!(range.first_ms, Some(1_000));
+        assert_eq!(range.last_ms, Some(2_000));
+
+        let with_missing = storage.metric_summary_range(id, "m", 4_900, 5_100).unwrap();
+        assert_eq!(with_missing.samples, 3);
+        assert_eq!(with_missing.valid, 2);
+        assert_eq!(with_missing.missing, 1);
+
+        let empty = storage
+            .metric_summary_range(id, "m", 100_000, 200_000)
+            .unwrap();
+        assert_eq!(empty.samples, 0);
+        assert_eq!(empty.min, None);
+        assert_eq!(empty.average, None);
+        assert!(storage.metric_summary_range(id, "m", 2_000, 1_000).is_err());
+        assert!(storage.metric_summary_range(id, "m", 0, u64::MAX).is_err());
     }
 
     #[test]
@@ -1252,9 +1515,10 @@ mod tests {
                 .unwrap();
         }
         let storage = Storage::open(&path).unwrap();
-        assert_eq!(storage.schema_version().unwrap(), 2);
+        assert_eq!(storage.schema_version().unwrap(), 3);
         assert_eq!(storage.sessions().unwrap()[0].label, "old");
         assert_eq!(storage.session_samples(1).unwrap()[0].value, Some(2.5));
+        // The redundant named index is gone; the primary-key index remains.
         let index: i64 = storage
             .connection
             .query_row(
@@ -1263,7 +1527,28 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(index, 1);
+        assert_eq!(index, 0);
+        let plan: Vec<String> = storage
+            .connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT timestamp_ms, value FROM samples
+                 WHERE session_id = 1 AND metric_id = 'm' AND timestamp_ms BETWEEN 0 AND 100
+                 ORDER BY timestamp_ms",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("sqlite_autoindex_samples_1")),
+            "primary-key index should serve the query: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "no temporary sort expected: {plan:?}"
+        );
     }
 
     #[test]

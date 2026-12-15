@@ -551,5 +551,9 @@
   "alert.acknowledge": "Acknowledge",
   "benchmarks.compression": "Compression (Zstandard)",
   "benchmarks.compression_ratio": "Compression ratio (output/input)",
-  "benchmarks.decompression": "Decompression throughput"
+  "benchmarks.decompression": "Decompression throughput",
+  "history.session_deleted": "Recording deleted",
+  "history.delete_active_refused": "An active recording cannot be deleted",
+  "history.session_missing": "The recording no longer exists",
+  "history.delete_failed": "Delete failed:"
 }

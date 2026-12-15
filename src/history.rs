@@ -249,6 +249,7 @@ pub struct BucketAggregator {
     max: Option<SeriesPoint>,
     last: Option<SeriesPoint>,
     any_valid: bool,
+    first: Option<SeriesPoint>,
     output: Vec<SeriesPoint>,
 }
 
@@ -261,6 +262,7 @@ impl BucketAggregator {
             max: None,
             last: None,
             any_valid: false,
+            first: None,
             output: Vec::new(),
         }
     }
@@ -271,6 +273,9 @@ impl BucketAggregator {
             self.flush();
         }
         self.current = Some(index);
+        if self.first.is_none() {
+            self.first = Some(point);
+        }
         self.last = Some(point);
         if let Some(value) = point.value.filter(|value| value.is_finite()) {
             self.any_valid = true;
@@ -316,6 +321,11 @@ impl BucketAggregator {
         self.max = None;
         self.last = None;
         self.any_valid = false;
+    }
+
+    /// First and last raw observations seen (not necessarily emitted).
+    pub fn bounds(&self) -> (Option<SeriesPoint>, Option<SeriesPoint>) {
+        (self.first, self.last)
     }
 
     pub fn finish(mut self) -> Vec<SeriesPoint> {
