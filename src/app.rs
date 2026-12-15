@@ -120,6 +120,24 @@ impl RecordingAnalysis {
     }
 }
 
+/// A command palette action that actually exists in the application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaletteAction {
+    Navigate(Page),
+    RefreshInventory,
+    TogglePause,
+    ToggleTheme,
+    ToggleLanguage,
+    GenerateReport,
+    SelectWorkspace(usize),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PaletteCommand {
+    pub label: String,
+    pub action: PaletteAction,
+}
+
 /// Directory that a native file prompt can select.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DestinationKind {
@@ -758,6 +776,80 @@ impl HardwareScopeApp {
         }
         self.settings.validate();
         self.persist();
+    }
+
+    pub(crate) fn open_command_palette(&mut self) {
+        self.view.command_palette_open = true;
+        self.view.command_query.clear();
+        self.view.command_index = 0;
+    }
+
+    pub(crate) fn close_command_palette(&mut self) {
+        self.view.command_palette_open = false;
+        self.view.command_query.clear();
+        self.view.command_index = 0;
+    }
+
+    pub(crate) fn palette_commands(&self) -> Vec<PaletteCommand> {
+        let mut commands: Vec<PaletteCommand> = Page::ALL
+            .iter()
+            .map(|page| PaletteCommand {
+                label: format!("Go to {}", self.tr(page.label_key())),
+                action: PaletteAction::Navigate(*page),
+            })
+            .collect();
+        commands.push(PaletteCommand {
+            label: self.tr("common.refresh").to_string(),
+            action: PaletteAction::RefreshInventory,
+        });
+        commands.push(PaletteCommand {
+            label: if self.view.paused {
+                self.tr("common.resume").to_string()
+            } else {
+                self.tr("common.pause").to_string()
+            },
+            action: PaletteAction::TogglePause,
+        });
+        commands.push(PaletteCommand {
+            label: self.tr("common.theme").to_string(),
+            action: PaletteAction::ToggleTheme,
+        });
+        commands.push(PaletteCommand {
+            label: self.tr("common.language").to_string(),
+            action: PaletteAction::ToggleLanguage,
+        });
+        commands.push(PaletteCommand {
+            label: self.tr("reports.generate").to_string(),
+            action: PaletteAction::GenerateReport,
+        });
+        for (index, workspace) in self.settings.workspaces.iter().take(8).enumerate() {
+            commands.push(PaletteCommand {
+                label: format!("Workspace: {}", workspace.name),
+                action: PaletteAction::SelectWorkspace(index),
+            });
+        }
+        commands
+    }
+
+    pub(crate) fn filtered_commands(&self) -> Vec<PaletteCommand> {
+        let needle = self.view.command_query.trim().to_lowercase();
+        self.palette_commands()
+            .into_iter()
+            .filter(|command| needle.is_empty() || command.label.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    pub(crate) fn execute_palette_action(&mut self, action: PaletteAction) {
+        match action {
+            PaletteAction::Navigate(page) => self.navigate(page),
+            PaletteAction::RefreshInventory => self.refresh_inventory(),
+            PaletteAction::TogglePause => self.toggle_pause(),
+            PaletteAction::ToggleTheme => self.cycle_theme(),
+            PaletteAction::ToggleLanguage => self.cycle_language(),
+            PaletteAction::GenerateReport => self.generate_report(),
+            PaletteAction::SelectWorkspace(index) => self.select_workspace(index),
+        }
+        self.close_command_palette();
     }
 
     fn persist(&mut self) {
@@ -1852,6 +1944,58 @@ impl HardwareScopeApp {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        if keystroke.key == "k" && keystroke.modifiers.control {
+            if self.view.command_palette_open {
+                self.close_command_palette();
+            } else {
+                self.open_command_palette();
+            }
+            cx.notify();
+            return;
+        }
+        if self.view.command_palette_open {
+            match keystroke.key.as_str() {
+                "escape" => self.close_command_palette(),
+                "up" => {
+                    self.view.command_index = self.view.command_index.saturating_sub(1);
+                }
+                "down" => {
+                    let count = self.filtered_commands().len();
+                    if count > 0 {
+                        self.view.command_index = (self.view.command_index + 1).min(count - 1);
+                    }
+                }
+                "enter" => {
+                    let command = self
+                        .filtered_commands()
+                        .get(self.view.command_index)
+                        .map(|command| command.action);
+                    if let Some(action) = command {
+                        self.execute_palette_action(action);
+                    }
+                }
+                "backspace" => {
+                    self.view.command_query.pop();
+                    self.view.command_index = 0;
+                }
+                "space" => {
+                    self.view.command_query.push(' ');
+                    self.view.command_index = 0;
+                }
+                _ => {
+                    if let Some(character) = &keystroke.key_char
+                        && !keystroke.modifiers.control
+                        && !keystroke.modifiers.alt
+                    {
+                        self.view.command_query.push_str(character);
+                        self.view.command_index = 0;
+                    }
+                }
+            }
+            cx.notify();
+            return;
+        }
         if let Some((index, text)) = self.view.workspace_rename.clone() {
             let mut text = text;
             match event.keystroke.key.as_str() {
@@ -2259,6 +2403,9 @@ impl Render for HardwareScopeApp {
                     .flex()
                     .flex_col()
                     .child(self.top_bar(&theme, cx))
+                    .when(self.view.command_palette_open, |this| {
+                        this.child(self.command_palette(&theme, cx))
+                    })
                     .child(
                         div()
                             .id("main-content-scroll")
@@ -2959,6 +3106,32 @@ mod gpui_tests {
         assert!(!app.read_with(cx, |app, _| {
             app.settings.workspaces.iter().any(|w| w.name == "Renamed")
         }));
+    }
+
+    #[gpui::test]
+    async fn command_palette_executes_real_actions(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "global-search");
+        cx.simulate_keystrokes("ctrl-k");
+        assert!(app.read_with(cx, |app, _| app.view.command_palette_open));
+        cx.simulate_input("sensors");
+        let first = app.read_with(cx, |app, _| {
+            app.filtered_commands()
+                .first()
+                .map(|command| command.label.clone())
+        });
+        assert!(first.unwrap_or_default().contains("Sensors"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Sensors);
+        assert!(!app.read_with(cx, |app, _| app.view.command_palette_open));
+        cx.simulate_keystrokes("ctrl-k");
+        assert!(app.read_with(cx, |app, _| app.view.command_palette_open));
+        cx.simulate_keystrokes("escape");
+        assert!(!app.read_with(cx, |app, _| app.view.command_palette_open));
     }
 
     #[gpui::test]

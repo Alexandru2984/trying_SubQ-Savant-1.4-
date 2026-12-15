@@ -266,6 +266,10 @@ pub struct ViewState {
     pub benchmark_delete_armed: bool,
     /// Inline workspace rename: (index, edited name).
     pub workspace_rename: Option<(usize, String)>,
+    /// Ctrl+K command palette.
+    pub command_palette_open: bool,
+    pub command_query: String,
+    pub command_index: usize,
     /// Logical processor selected in the topology view.
     pub selected_cpu: Option<u32>,
     /// Sensor whose detailed inspector is open.
@@ -295,6 +299,9 @@ impl Default for ViewState {
             dashboard_editing: false,
             benchmark_delete_armed: false,
             workspace_rename: None,
+            command_palette_open: false,
+            command_query: String::new(),
+            command_index: 0,
             selected_cpu: None,
             selected_sensor: None,
             charts: HashMap::new(),

@@ -1681,6 +1681,99 @@ impl HardwareScopeApp {
             })
     }
 
+    pub(crate) fn command_palette(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let commands = self.filtered_commands();
+        let selected = self
+            .view
+            .command_index
+            .min(commands.len().saturating_sub(1));
+        let mut list = div().flex().flex_col().gap_1();
+        for (index, command) in commands.iter().take(8).enumerate() {
+            let action = command.action;
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("command-{index}")))
+                    .debug_selector(move || format!("command-{index}"))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if index == selected {
+                        theme.accent_soft
+                    } else {
+                        theme.surface
+                    })
+                    .text_size(px(11.5))
+                    .text_color(if index == selected {
+                        theme.accent
+                    } else {
+                        theme.text
+                    })
+                    .hover(move |this| this.bg(theme.surface_hover))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.execute_palette_action(action);
+                        cx.notify();
+                    }))
+                    .child(command.label.clone()),
+            );
+        }
+        let query = self.view.command_query.clone();
+        panel(theme)
+            .mx_4()
+            .mt_0()
+            .mb_4()
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(theme.surface_alt)
+                    .border_1()
+                    .border_color(theme.accent)
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(11.0))
+                            .text_color(theme.text_faint)
+                            .child(">"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(11.5))
+                            .text_color(if query.is_empty() {
+                                theme.text_faint
+                            } else {
+                                theme.text
+                            })
+                            .child(if query.is_empty() {
+                                self.tr("common.search").to_string()
+                            } else {
+                                format!("{query}▌")
+                            }),
+                    ),
+            )
+            .child(list)
+            .when(commands.is_empty(), |this| {
+                this.child(empty_state(theme, "No matching commands"))
+            })
+    }
+
     fn storage_health_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows = div().flex().flex_col();
         for disk in self
