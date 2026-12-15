@@ -187,3 +187,15 @@ Remaining or explicitly limited:
   exercised without desktop automation; tray registration is runtime-verified but menu clicks
   are not simulated; GPU measurements distinguish software from physical adapters and are not
   a gaming or universal score.
+
+## Final verified state
+
+- CI: `b68b1ef` run `49640073570` passed (previous verified: `5ed1ecc`, `16e2363`, `c8dbd94`,
+  `8d3928c`, `8f2c12a`).
+- Local suite: 339 tests (289 library + 48 binary + 2 integration), zero failures.
+- `ui/pages.rs`: 1511 lines after the verified splits.
+- Recorded-session comparison selection is covered by a GPUI workflow test.
+- Tray action effects are modeled and tested; `MinimizeToTray` window minimize cannot run in
+  TestPlatform (documented), and real tray menu clicks are not simulated.
+- Screen-reader and real input-method-engine verification remain impossible in this
+  environment without desktop automation; documented, not claimed.

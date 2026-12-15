@@ -212,15 +212,17 @@ Executable path: `target/release/hardwarescope` (or `target/debug/hardwarescope`
 
 ## 0.5.0 reconciliation
 
-At `c8dbd94` the local suite measured 337 tests (288 library, 47 binary including 29 GPUI
+At `b68b1ef` the local suite measured 339 tests (289 library, 48 binary including 30 GPUI
 interaction tests, 2 integration), all passing, with `cargo fmt --check` and Clippy
-(`-D warnings`) clean. CI passed on `c8dbd94` (run `49635871473`), including the optional
+(`-D warnings`) clean. CI passed on `b68b1ef` (run `49640073570`), including the optional
 GPU compute correctness step on the software Vulkan adapter. Earlier verified runs in this
-series include `49634476859` (`8d3928c`) and `49627019605` (`8f2c12a`).
+series include `49638810402` (`5ed1ecc`), `49637492420` (`16e2363`), `49635871473`
+(`c8dbd94`), `49634476859` (`8d3928c`) and `49627019605` (`8f2c12a`).
 
 Module sizes after the verified splits: `app.rs` 3487 lines (+ `app/gpui_tests.rs` 1291),
-`ui/pages.rs` 2660, `ui/pages/benchmarks.rs` 812, `ui/pages/history_reports_settings.rs` 900,
-`ui/pages/memory_storage_sensors.rs` 1300, `ui/pages/processes.rs` 525, `ui/page_helpers.rs` 177.
+`ui/pages.rs` 1511, `ui/pages/benchmarks.rs` 812, `ui/pages/history_reports_settings.rs` 900,
+`ui/pages/memory_storage_sensors.rs` 1300, `ui/pages/monitoring.rs` 1155,
+`ui/pages/processes.rs` 525, `ui/page_helpers.rs` 177.
 
 Implemented gates include IME/EntityInputHandler, GPU benchmark and transfer workloads,
 memory/cache and separated storage workloads, benchmark suites, CPU scaling analysis,
