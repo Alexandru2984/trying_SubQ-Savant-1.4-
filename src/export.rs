@@ -217,10 +217,10 @@ pub fn export_comparison(
         .session_started_at(session_b)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "session B does not exist".to_string())?;
-    let extension = if format == ReportFormat::Json {
-        "json"
-    } else {
-        "csv"
+    let extension = match format {
+        ReportFormat::Json => "json",
+        ReportFormat::Html => "html",
+        _ => "csv",
     };
     let interrupted = || std::io::Error::new(std::io::ErrorKind::Interrupted, "export cancelled");
     let sessions = [(session_a, start_a, "A"), (session_b, start_b, "B")];
@@ -268,6 +268,45 @@ pub fn export_comparison(
                             .map_err(|error| std::io::Error::other(error.to_string()))?;
                     }
                     file.write_all(b"\n]\n")?;
+                }
+                ReportFormat::Html => {
+                    use crate::report::html_escape;
+                    file.write_all(b"<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>HardwareScope recording comparison</title><style>body{font-family:system-ui,sans-serif;background:#0f1216;color:#e6e8ec;padding:2rem}table{border-collapse:collapse;width:100%;font-size:.85rem}th,td{text-align:left;padding:.35rem .5rem;border-bottom:1px solid #232a33}th{color:#9da7b3}code{color:#9da7b3}</style></head><body>")?;
+                    write!(file, "<h1>HardwareScope recording comparison</h1><p>Metric: <code>{}</code> · sessions {} and {} · generated at Unix ms {}</p><table><tr><th>Side</th><th>Session</th><th>Timestamp (ms)</th><th>Relative (ms)</th><th>Value</th></tr>", html_escape(metric), session_a, session_b, crate::model::unix_millis())?;
+                    for (session, start, side) in sessions {
+                        storage
+                            .for_each_sample(session, 512, |rows| {
+                                if cancel.load(Ordering::Relaxed) {
+                                    return Err(StorageError::Io(interrupted()));
+                                }
+                                for row in rows {
+                                    if row.metric_id != metric {
+                                        continue;
+                                    }
+                                    let value = row
+                                        .value
+                                        .map(|value| value.to_string())
+                                        .unwrap_or_else(|| "unavailable".to_string());
+                                    write!(
+                                        file,
+                                        "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                                        html_escape(side),
+                                        session,
+                                        row.timestamp_ms,
+                                        row.timestamp_ms.saturating_sub(start),
+                                        html_escape(&value)
+                                    )?;
+                                    written += 1;
+                                }
+                                progress.store(written, Ordering::Relaxed);
+                                Ok(true)
+                            })
+                            .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    }
+                    file.write_all(
+                        format!("</table><p>{written} raw observations exported. Values are exact stored samples.</p></body></html>\n")
+                            .as_bytes(),
+                    )?;
                 }
                 _ => {
                     let mut writer = csv::Writer::from_writer(&mut *file);
@@ -556,6 +595,62 @@ mod tests {
             2,
             "no overwrite"
         );
+    }
+
+    #[test]
+    fn html_comparison_is_self_contained_and_escaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("compare-html.sqlite3");
+        let mut storage = Storage::open(&database).unwrap();
+        let a = storage.start_session("A", 1_000, 1000).unwrap();
+        let b = storage.start_session("B", 2_000, 2000).unwrap();
+        let metric = "cpu<script>";
+        storage
+            .insert_samples(
+                a,
+                &[crate::storage::SampleRow {
+                    metric_id: metric.to_string(),
+                    timestamp_ms: 1_500,
+                    value: Some(1.5),
+                }],
+            )
+            .unwrap();
+        storage
+            .insert_samples(
+                b,
+                &[crate::storage::SampleRow {
+                    metric_id: metric.to_string(),
+                    timestamp_ms: 2_100,
+                    value: None,
+                }],
+            )
+            .unwrap();
+        drop(storage);
+        let exports = dir.path().join("exports");
+        export_comparison(
+            &database,
+            &exports,
+            a,
+            b,
+            metric,
+            ReportFormat::Html,
+            &AtomicBool::new(false),
+            &AtomicU64::new(0),
+        )
+        .unwrap();
+        let file = std::fs::read_dir(&exports)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().ends_with(".html"))
+            .unwrap();
+        let html = std::fs::read_to_string(file.path()).unwrap();
+        assert!(html.starts_with("<!DOCTYPE html"));
+        assert!(!html.contains("<script>"), "metric must be escaped");
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(html.contains("<td>1.5</td>"));
+        assert!(html.contains("unavailable"));
+        assert!(!html.contains("http://"), "no external assets");
+        assert!(!html.contains("<script"));
     }
 
     #[test]
