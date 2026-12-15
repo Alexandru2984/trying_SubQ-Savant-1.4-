@@ -4705,6 +4705,16 @@ impl HardwareScopeApp {
                                     div()
                                         .text_size(px(10.0))
                                         .text_color(theme.text_faint)
+                                        .child(tagged_chip(
+                                            theme,
+                                            "DIRECT I/O",
+                                            "bench-direct-io",
+                                            self.benchmark.direct_io,
+                                            cx.listener(|app, _, _, cx| {
+                                                app.benchmark.direct_io = !app.benchmark.direct_io;
+                                                cx.notify();
+                                            }),
+                                        ))
                                         .child(format!(
                                             "{}: {}",
                                             self.tr("destination.estimated_write"),

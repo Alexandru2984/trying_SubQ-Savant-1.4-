@@ -12,6 +12,7 @@
 use std::fs::{File, OpenOptions};
 use std::hint::black_box;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -20,6 +21,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::model::unix_millis;
+use crate::platform::linux::direct_io::{AlignedBuffer, DEFAULT_ALIGNMENT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,6 +117,10 @@ pub struct BenchmarkConfig {
     /// Destination directory for storage benchmarks (must be a directory).
     pub storage_dir: Option<PathBuf>,
     pub storage_file_bytes: u64,
+    /// Explicit optional O_DIRECT mode for storage workloads. Unsupported
+    /// filesystems produce an explicit error, never a silent fallback.
+    #[serde(default)]
+    pub direct_io: bool,
 }
 
 impl Default for BenchmarkConfig {
@@ -125,6 +131,7 @@ impl Default for BenchmarkConfig {
             threads: 1,
             storage_dir: None,
             storage_file_bytes: 16 * 1024 * 1024,
+            direct_io: false,
         }
     }
 }
@@ -373,7 +380,12 @@ struct BenchmarkFile {
 }
 
 impl BenchmarkFile {
-    fn create(directory: &Path, size: u64, limits: &BenchmarkLimits) -> Result<Self, String> {
+    fn create(
+        directory: &Path,
+        size: u64,
+        limits: &BenchmarkLimits,
+        direct: bool,
+    ) -> Result<Self, String> {
         if !directory.is_dir() {
             return Err("destination must be an existing directory".to_string());
         }
@@ -396,10 +408,13 @@ impl BenchmarkFile {
             unix_millis()
         );
         let path = directory.join(unique);
-        let file = OpenOptions::new()
-            .write(true)
-            .read(true)
-            .create_new(true)
+        let mut options = OpenOptions::new();
+        options.write(true).read(true).create_new(true);
+        if direct {
+            // Explicit O_DIRECT; unsupported filesystems surface their error.
+            options.custom_flags(libc::O_DIRECT);
+        }
+        let file = options
             .open(&path)
             .map_err(|error| format!("cannot create benchmark file: {error}"))?;
         Ok(Self { path, file })
@@ -452,8 +467,12 @@ fn run_storage(
         result.error = Some("no destination directory selected".to_string());
         return result;
     };
-    let size = config.storage_file_bytes.min(limits.max_storage_file_bytes);
-    let mut guard = match BenchmarkFile::create(directory, size, limits) {
+    let direct = config.direct_io;
+    let mut size = config.storage_file_bytes.min(limits.max_storage_file_bytes);
+    if direct {
+        size = (size / DEFAULT_ALIGNMENT as u64).max(1) * DEFAULT_ALIGNMENT as u64;
+    }
+    let mut guard = match BenchmarkFile::create(directory, size, limits, direct) {
         Ok(value) => value,
         Err(error) => {
             result.error = Some(error);
@@ -462,22 +481,43 @@ fn run_storage(
     };
     let file = guard.file();
     result.notes.push(format!(
-        "Working set {}; buffered reads may be served from the page cache.",
-        crate::model::Unit::Bytes.format(size as f64)
+        "Working set {}; {} reads may be served from the page cache.",
+        crate::model::Unit::Bytes.format(size as f64),
+        if direct {
+            "direct (O_DIRECT)"
+        } else {
+            "buffered"
+        }
     ));
     result.notes.push(
         "Writes are synchronized before measuring; only the created file is removed.".to_string(),
     );
 
-    let buffer = vec![0xa5u8; 1024 * 1024];
+    const BLOCK: usize = 1024 * 1024;
+    let aligned_write = if direct {
+        match AlignedBuffer::new(BLOCK, DEFAULT_ALIGNMENT) {
+            Ok(buffer) => Some(buffer),
+            Err(error) => {
+                result.error = Some(error);
+                return result;
+            }
+        }
+    } else {
+        None
+    };
+    let plain_write = vec![0xa5u8; BLOCK];
     let write_started = Instant::now();
     let mut written = 0u64;
     while written < size {
         if cancel.load(Ordering::Relaxed) {
             return result;
         }
-        let chunk = (size - written).min(buffer.len() as u64) as usize;
-        if let Err(error) = file.write_all(&buffer[..chunk]) {
+        let chunk = (size - written).min(BLOCK as u64) as usize;
+        let data: &[u8] = match &aligned_write {
+            Some(buffer) => &buffer.as_slice()[..chunk],
+            None => &plain_write[..chunk],
+        };
+        if let Err(error) = file.write_all(data) {
             result.error = Some(format!("write failed: {error}"));
             return result;
         }
@@ -502,16 +542,31 @@ fn run_storage(
     }
     let read_started = Instant::now();
     let mut read = 0u64;
-    let mut read_buffer = vec![0u8; 1024 * 1024];
+    let mut aligned_read = if direct {
+        match AlignedBuffer::new(BLOCK, DEFAULT_ALIGNMENT) {
+            Ok(buffer) => Some(buffer),
+            Err(error) => {
+                result.error = Some(error);
+                return result;
+            }
+        }
+    } else {
+        None
+    };
+    let mut plain_read = vec![0u8; BLOCK];
     loop {
         if cancel.load(Ordering::Relaxed) {
             return result;
         }
-        match file.read(&mut read_buffer) {
+        let buffer: &mut [u8] = match &mut aligned_read {
+            Some(aligned) => aligned.as_mut_slice(),
+            None => &mut plain_read,
+        };
+        match file.read(buffer) {
             Ok(0) => break,
             Ok(count) => {
                 read += count as u64;
-                black_box(&read_buffer[..count]);
+                black_box(&buffer[..count]);
                 set_progress(progress, 40 + (read as f64 / size as f64 * 60.0) as u8);
             }
             Err(error) => {
@@ -530,7 +585,6 @@ fn run_storage(
     result
 }
 
-/// Enforce the aggregate memory budget for a workload before allocating.
 fn ensure_memory_budget(required: u64, limits: &BenchmarkLimits) -> Result<(), String> {
     ensure_memory_budget_with(required, limits, available_memory())
 }
@@ -779,7 +833,7 @@ fn run_storage_random(
         .storage_file_bytes
         .min(limits.max_storage_file_bytes)
         .max(RANDOM_BLOCK_BYTES as u64 * 16);
-    let mut guard = match BenchmarkFile::create(directory, size, limits) {
+    let mut guard = match BenchmarkFile::create(directory, size, limits, config.direct_io) {
         Ok(value) => value,
         Err(error) => {
             result.error = Some(error);
@@ -808,7 +862,22 @@ fn run_storage_random(
 
     let blocks = (size / RANDOM_BLOCK_BYTES as u64).max(1);
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
-    let mut buffer = vec![0u8; RANDOM_BLOCK_BYTES];
+    let mut aligned = if config.direct_io {
+        match AlignedBuffer::new(RANDOM_BLOCK_BYTES, DEFAULT_ALIGNMENT) {
+            Ok(buffer) => Some(buffer),
+            Err(error) => {
+                result.error = Some(error);
+                return result;
+            }
+        }
+    } else {
+        None
+    };
+    let mut plain = vec![0u8; RANDOM_BLOCK_BYTES];
+    let buffer: &mut [u8] = match &mut aligned {
+        Some(aligned) => aligned.as_mut_slice(),
+        None => &mut plain,
+    };
     let mut latencies = Vec::with_capacity(4096);
     let mut operations = 0u64;
     let mut bytes = 0u64;
@@ -821,10 +890,10 @@ fn run_storage_random(
         let started = Instant::now();
         // Alternate reads and writes, synchronizing every write batch.
         let outcome = if operations % 4 == 3 {
-            file.write_all_at(&buffer, offset)
+            file.write_all_at(buffer, offset)
                 .and_then(|()| file.sync_data())
         } else {
-            file.read_exact_at(&mut buffer, offset)
+            file.read_exact_at(buffer, offset)
         };
         let elapsed = started.elapsed().as_nanos() as u64;
         if let Err(error) = outcome {
@@ -1216,6 +1285,39 @@ mod tests {
     }
 
     #[test]
+    fn direct_storage_mode_is_explicit_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = run(
+            BenchmarkConfig {
+                workload: Workload::StorageSequential,
+                storage_dir: Some(dir.path().to_path_buf()),
+                storage_file_bytes: 128 * 1024,
+                direct_io: true,
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        match &result.error {
+            Some(error) => {
+                // Unsupported filesystems must report the exact failure, never
+                // silently fall back to buffered I/O.
+                let lower = error.to_lowercase();
+                assert!(
+                    lower.contains("invalid argument")
+                        || lower.contains("not supported")
+                        || lower.contains("direct"),
+                    "unexpected direct I/O error: {error}"
+                );
+            }
+            None => {
+                assert!(result.bytes.unwrap() > 0);
+                assert!(result.notes.iter().any(|note| note.contains("O_DIRECT")));
+            }
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
     fn latency_summary_uses_nearest_rank() {
         let mut samples: Vec<u64> = (1..=100).collect();
         let summary = summarize_latencies(&mut samples).unwrap();
@@ -1270,7 +1372,7 @@ mod tests {
     #[test]
     fn cleanup_never_removes_a_replacement_file() {
         let dir = tempfile::tempdir().unwrap();
-        let guard = BenchmarkFile::create(dir.path(), 4096, &fast_limits()).unwrap();
+        let guard = BenchmarkFile::create(dir.path(), 4096, &fast_limits(), false).unwrap();
         let path = guard.path().to_path_buf();
         let moved = dir.path().join("moved-original");
         std::fs::rename(&path, &moved).unwrap();

@@ -174,6 +174,7 @@ pub(crate) struct BenchmarkUi {
     pub threads: usize,
     pub file_mb: u64,
     pub storage_confirmed: bool,
+    pub direct_io: bool,
     pub running: bool,
     pub progress: Arc<AtomicU8>,
     pub cancel: Arc<AtomicBool>,
@@ -191,6 +192,7 @@ impl BenchmarkUi {
             threads: 1,
             file_mb: 16,
             storage_confirmed: false,
+            direct_io: false,
             running: false,
             progress: Arc::new(AtomicU8::new(0)),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1620,6 +1622,7 @@ impl HardwareScopeApp {
             threads: self.benchmark.threads,
             storage_dir,
             storage_file_bytes: self.benchmark.file_mb * 1024 * 1024,
+            direct_io: self.benchmark.direct_io,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU8::new(0));
@@ -3138,6 +3141,9 @@ mod gpui_tests {
         );
         click(cx, "chip-5s");
         assert_eq!(app.read_with(cx, |app, _| app.benchmark.duration_s), 5);
+        click(cx, "chip-Storage sequential");
+        click(cx, "bench-direct-io");
+        assert!(app.read_with(cx, |app, _| app.benchmark.direct_io));
     }
 
     #[gpui::test]
