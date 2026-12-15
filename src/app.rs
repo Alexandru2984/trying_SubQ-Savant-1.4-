@@ -862,7 +862,9 @@ impl HardwareScopeApp {
     pub(crate) fn toggle_recording(&mut self) {
         if let Some(session) = self.recording.take() {
             if let Some(engine) = &mut self.engine {
-                engine.stop_recording();
+                // Confirm the producer detached before closing the writer, so
+                // no accepted batch can race the terminal message.
+                let _ = engine.stop_recording_sync(Duration::from_secs(5));
             }
             let status = session.stop();
             self.recording_status = status.clone();
@@ -1765,7 +1767,7 @@ impl Drop for HardwareScopeApp {
         }
         // 4. Stop forwarding samples, then flush and close the recording.
         if let Some(engine) = &mut self.engine {
-            engine.stop_recording();
+            let _ = engine.stop_recording_sync(Duration::from_secs(2));
         }
         if let Some(session) = self.recording.take() {
             let _ = session.stop();

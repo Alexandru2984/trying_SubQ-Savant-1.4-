@@ -655,6 +655,15 @@ impl Storage {
         )?)
     }
 
+    /// Total stored samples across all sessions.
+    pub fn samples_all(&self) -> Result<u64, StorageError> {
+        Ok(self
+            .connection
+            .query_row("SELECT COUNT(*) FROM samples", [], |row| {
+                row.get::<_, i64>(0)
+            })? as u64)
+    }
+
     pub fn sample_count(&self, session_id: i64) -> Result<u64, StorageError> {
         Ok(self.connection.query_row(
             "SELECT COUNT(*) FROM samples WHERE session_id = ?1",
@@ -912,6 +921,13 @@ impl RecordingFeed {
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
         let mut status = lock_status(&self.status);
+        // Terminal states are never overwritten by a stale pause command.
+        if matches!(
+            status.state,
+            RecordingState::Failed | RecordingState::Completed
+        ) {
+            return;
+        }
         status.state = if paused {
             RecordingState::Paused
         } else {
@@ -1278,6 +1294,35 @@ mod tests {
         let storage = Storage::open_read_only(&path).unwrap();
         let sessions = storage.sessions().unwrap();
         assert_eq!(sessions[0].status, SessionStatus::Interrupted);
+    }
+
+    #[test]
+    fn terminal_recording_states_are_protected_from_pause_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terminal.sqlite3");
+        let session =
+            RecordingSession::start(&path, "terminal", 1000, Duration::from_millis(500)).unwrap();
+        let feed = session.feed();
+        let status = session.stop();
+        assert_eq!(status.state, RecordingState::Completed);
+        feed.set_paused(true);
+        assert_eq!(feed.status().state, RecordingState::Completed);
+        feed.set_paused(false);
+        assert_eq!(feed.status().state, RecordingState::Completed);
+    }
+
+    #[test]
+    fn an_empty_recording_completes_without_observations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.sqlite3");
+        let session =
+            RecordingSession::start(&path, "empty", 1000, Duration::from_millis(500)).unwrap();
+        let status = session.stop();
+        assert_eq!(status.state, RecordingState::Completed);
+        assert_eq!(status.samples_written, 0);
+        assert!(status.error.is_none());
+        let storage = Storage::open_read_only(&path).unwrap();
+        assert_eq!(storage.samples_all().unwrap(), 0);
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub enum SamplingCommand {
     SetGpuPolicy(GpuPollingPolicy),
     SetConfig(SamplingConfig),
     StartRecording(RecordingFeed, std::sync::mpsc::Sender<()>),
-    StopRecording,
+    StopRecording(std::sync::mpsc::Sender<()>),
     SetRecordingPaused(bool),
     Shutdown,
 }
@@ -131,10 +131,26 @@ impl SamplingEngine {
         receiver.recv_timeout(Duration::from_secs(5)).is_ok()
     }
 
-    /// Stop forwarding snapshots. The recording session itself is stopped
-    /// separately by its owner.
+    /// Ask the worker to stop forwarding snapshots (fire and forget).
     pub fn stop_recording(&mut self) {
-        let _ = self.commands.send(SamplingCommand::StopRecording);
+        let (acknowledged, _receiver) = std::sync::mpsc::channel();
+        let _ = self
+            .commands
+            .send(SamplingCommand::StopRecording(acknowledged));
+    }
+
+    /// Detach the recording feed and wait, bounded, for the worker to confirm.
+    /// After `true` is returned the sampler can no longer submit to the feed.
+    pub fn stop_recording_sync(&mut self, timeout: Duration) -> bool {
+        let (acknowledged, receiver) = std::sync::mpsc::channel();
+        if self
+            .commands
+            .send(SamplingCommand::StopRecording(acknowledged))
+            .is_err()
+        {
+            return false;
+        }
+        receiver.recv_timeout(timeout).is_ok()
     }
 
     pub fn set_recording_paused(&mut self, paused: bool) {
@@ -208,7 +224,11 @@ fn run_worker(
                 recording_paused = false;
                 let _ = acknowledged.send(());
             }
-            Ok(SamplingCommand::StopRecording) => recording = None,
+            Ok(SamplingCommand::StopRecording(acknowledged)) => {
+                recording = None;
+                recording_paused = false;
+                let _ = acknowledged.send(());
+            }
             Ok(SamplingCommand::SetRecordingPaused(value)) => {
                 recording_paused = value;
                 if let Some(feed) = &recording {
@@ -343,6 +363,52 @@ mod tests {
         assert!(status.samples_written > 0);
         let storage = crate::storage::Storage::open_read_only(&database).unwrap();
         assert!(storage.sample_count(status.session_id).unwrap() > 0);
+    }
+
+    #[test]
+    fn stopping_recording_is_synchronized_with_the_producer() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("stop.sqlite3");
+        let mut engine = SamplingEngine::start(
+            SamplingConfig::validated(250, 1, 1),
+            GpuPollingPolicy::Conservative,
+        );
+        let session =
+            RecordingSession::start(&database, "stop", 250, Duration::from_millis(500)).unwrap();
+        let feed = session.feed();
+        assert!(engine.start_recording_sync(feed.clone()));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while feed.status().samples_written == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(feed.status().samples_written > 0);
+        assert!(
+            engine.stop_recording_sync(Duration::from_secs(5)),
+            "the worker must acknowledge producer detachment"
+        );
+        let status = session.stop();
+        engine.shutdown();
+        assert_eq!(
+            status.state,
+            crate::storage::RecordingState::Completed,
+            "{status:?}"
+        );
+        assert!(status.error.is_none());
+        let storage = crate::storage::Storage::open_read_only(&database).unwrap();
+        assert_eq!(
+            storage.sample_count(status.session_id).unwrap(),
+            status.samples_written
+        );
+    }
+
+    #[test]
+    fn stopping_after_worker_shutdown_is_reported() {
+        let mut engine = SamplingEngine::start(
+            SamplingConfig::validated(250, 1, 1),
+            GpuPollingPolicy::Conservative,
+        );
+        engine.shutdown();
+        assert!(!engine.stop_recording_sync(Duration::from_millis(100)));
     }
 
     #[test]
