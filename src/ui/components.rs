@@ -239,8 +239,11 @@ pub fn action_button(
     let hover = theme.surface_hover;
     let label: SharedString = label.into();
     let selector = label.clone();
+    let accessible_label = label.clone();
     div()
         .id(SharedString::from(format!("action-{label}")))
+        .role(gpui::Role::Button)
+        .aria_label(accessible_label)
         .debug_selector(move || format!("action-{selector}"))
         .px_3()
         .py_1p5()

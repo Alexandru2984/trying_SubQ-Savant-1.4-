@@ -2755,6 +2755,8 @@ impl HardwareScopeApp {
         }
         div()
             .id("global-search")
+            .role(gpui::Role::TextInput)
+            .aria_label("Search")
             .debug_selector(|| "global-search".to_string())
             .flex()
             .items_center()
