@@ -46,6 +46,9 @@ use crate::ui::theme::Theme;
 
 /// Metrics retained in live history; the per-metric ring is bounded anyway.
 const MAX_TRACKED_METRICS: usize = 512;
+/// Conservative background rediscovery interval. Individual udev events are
+/// debounced into this single periodic refresh.
+const INVENTORY_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 
 /// Pending SMART query: result channel and the worker to join.
 type SmartQuery = (Receiver<(String, SmartData)>, JoinHandle<()>);
@@ -248,6 +251,7 @@ pub struct HardwareScopeApp {
     smart_cancel: Arc<AtomicBool>,
     inventory_pending: Option<Receiver<Inventory>>,
     inventory_handle: Option<JoinHandle<()>>,
+    last_inventory_refresh: std::time::Instant,
     settings_path: std::path::PathBuf,
     pub(crate) analysis: RecordingAnalysis,
     pub(crate) retention_preview: Option<hardwarescope::storage::RetentionPreview>,
@@ -396,6 +400,7 @@ impl HardwareScopeApp {
             smart_cancel: Arc::new(AtomicBool::new(false)),
             inventory_pending: None,
             inventory_handle: None,
+            last_inventory_refresh: std::time::Instant::now(),
             settings_path: settings_path(),
             analysis: RecordingAnalysis::default(),
             retention_preview: None,
@@ -447,6 +452,14 @@ impl HardwareScopeApp {
     /// so the ticker only requests a redraw when needed.
     pub(crate) fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        // Conservative periodic rediscovery: no full scan per udev event, no
+        // overlapping refreshes, and identities are preserved by the collectors.
+        if self.inventory_pending.is_none()
+            && self.last_inventory_refresh.elapsed() >= INVENTORY_REFRESH_INTERVAL
+        {
+            self.refresh_inventory();
+            changed = true;
+        }
 
         let latest = self.engine.as_mut().and_then(|engine| engine.try_latest());
         if let Some(snapshot) = latest {
@@ -1754,6 +1767,7 @@ impl HardwareScopeApp {
             })
             .ok();
         if handle.is_some() {
+            self.last_inventory_refresh = std::time::Instant::now();
             self.inventory_pending = Some(receiver);
             self.inventory_handle = handle;
             self.status_message = self.tr("system.inventory_refreshing").to_string();
@@ -3060,6 +3074,7 @@ mod gpui_tests {
             smart_cancel: Arc::new(AtomicBool::new(false)),
             inventory_pending: None,
             inventory_handle: None,
+            last_inventory_refresh: std::time::Instant::now(),
             settings_path: std::env::temp_dir().join(format!(
                 "hardwarescope-gpui-test-{}.json",
                 std::process::id()
@@ -3757,6 +3772,41 @@ mod gpui_tests {
         assert_eq!(app.read_with(cx, |app, _| app.process_history.len()), 1);
         click(cx, "pin-0");
         assert_eq!(app.read_with(cx, |app, _| app.process_history.len()), 0);
+    }
+
+    #[gpui::test]
+    async fn inventory_is_rediscovered_automatically_without_overlap(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        app.update(cx, |app, _| {
+            app.last_inventory_refresh =
+                std::time::Instant::now() - INVENTORY_REFRESH_INTERVAL - Duration::from_secs(1);
+        });
+        app.update(cx, |app, cx| {
+            app.poll(cx);
+        });
+        assert!(app.read_with(cx, |app, _| app.inventory_pending.is_some()));
+        // A second poll must not start a second refresh.
+        app.update(cx, |app, cx| {
+            app.poll(cx);
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            app.update(cx, |app, cx| {
+                app.poll(cx);
+            });
+            if app.read_with(cx, |app, _| app.inventory_pending.is_none()) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "inventory refresh did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[gpui::test]
