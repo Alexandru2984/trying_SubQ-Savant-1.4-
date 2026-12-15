@@ -4821,6 +4821,22 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .when(workload.is_gpu(), |this| {
+                        this.child(tagged_chip(
+                            theme,
+                            if self.benchmark.gpu_software {
+                                "GPU SOFTWARE"
+                            } else {
+                                "GPU PHYSICAL"
+                            },
+                            "gpu-adapter",
+                            self.benchmark.gpu_software,
+                            cx.listener(|app, _, _, cx| {
+                                app.benchmark.gpu_software = !app.benchmark.gpu_software;
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .when(workload.is_storage(), |this| {
                         this.child(
                             div()

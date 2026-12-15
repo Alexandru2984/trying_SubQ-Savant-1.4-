@@ -18,6 +18,23 @@ pub struct ComputeOutcome {
 
 const WORKGROUP: u32 = 64;
 
+/// Explicit adapter policy for development verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterChoice {
+    /// lavapipe/llvmpipe only.
+    Software,
+    /// A physical Vulkan adapter, never NVIDIA.
+    Physical,
+}
+
+/// Run vector addition on the chosen adapter class, validated against the CPU.
+pub fn vector_add_on(choice: AdapterChoice, size: usize) -> Result<ComputeOutcome, String> {
+    match choice {
+        AdapterChoice::Software => vector_add_fixture(size),
+        AdapterChoice::Physical => vector_add_physical_fixture(size),
+    }
+}
+
 /// Run vector addition on a software Vulkan adapter and compare with the CPU.
 pub fn vector_add_fixture(size: usize) -> Result<ComputeOutcome, String> {
     vector_add_with(size, |info| {

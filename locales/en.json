@@ -628,5 +628,7 @@
   "tray.enabled": "Tray enabled",
   "tray.unavailable": "Tray unavailable",
   "gpu.feature_disabled": "GPU workload unavailable: this build was compiled without the gpu-compute feature",
-  "history.incompatible_metric": "The compared recording has no data for this metric; the series are not directly comparable."
+  "history.incompatible_metric": "The compared recording has no data for this metric; the series are not directly comparable.",
+  "benchmarks.gpu_vector_add": "GPU vector addition (validated)",
+  "benchmarks.gpu_transfer": "GPU transfer measurements"
 }

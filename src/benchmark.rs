@@ -39,10 +39,14 @@ pub enum Workload {
     StorageRandom,
     /// Zstandard compression and decompression of a synthetic dataset.
     CompressionZstd,
+    /// GPU vector addition validated against the CPU reference.
+    GpuVectorAdd,
+    /// Bounded GPU host/device transfer measurements.
+    GpuTransfer,
 }
 
 impl Workload {
-    pub fn all() -> [Self; 9] {
+    pub fn all() -> [Self; 11] {
         [
             Self::CpuInteger,
             Self::CpuFloat,
@@ -53,6 +57,8 @@ impl Workload {
             Self::StorageSequential,
             Self::StorageRandom,
             Self::CompressionZstd,
+            Self::GpuVectorAdd,
+            Self::GpuTransfer,
         ]
     }
 
@@ -67,11 +73,17 @@ impl Workload {
             Self::StorageSequential => "benchmarks.storage_sequential",
             Self::StorageRandom => "benchmarks.storage_random",
             Self::CompressionZstd => "benchmarks.compression",
+            Self::GpuVectorAdd => "benchmarks.gpu_vector_add",
+            Self::GpuTransfer => "benchmarks.gpu_transfer",
         }
     }
 
     pub fn is_storage(self) -> bool {
         matches!(self, Self::StorageSequential | Self::StorageRandom)
+    }
+
+    pub fn is_gpu(self) -> bool {
+        matches!(self, Self::GpuVectorAdd | Self::GpuTransfer)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -85,6 +97,8 @@ impl Workload {
             Self::StorageSequential => "storage_sequential",
             Self::StorageRandom => "storage_random",
             Self::CompressionZstd => "compression_zstd",
+            Self::GpuVectorAdd => "gpu_vector_add",
+            Self::GpuTransfer => "gpu_transfer",
         }
     }
 }
@@ -121,6 +135,9 @@ pub struct BenchmarkConfig {
     /// filesystems produce an explicit error, never a silent fallback.
     #[serde(default)]
     pub direct_io: bool,
+    /// Use the software Vulkan adapter for GPU workloads (development only).
+    #[serde(default)]
+    pub gpu_software: bool,
 }
 
 impl Default for BenchmarkConfig {
@@ -132,6 +149,7 @@ impl Default for BenchmarkConfig {
             storage_dir: None,
             storage_file_bytes: 16 * 1024 * 1024,
             direct_io: false,
+            gpu_software: false,
         }
     }
 }
@@ -254,6 +272,8 @@ pub fn run_benchmark(
         Workload::StorageSequential => run_storage(&config, limits, &cancel, &progress),
         Workload::StorageRandom => run_storage_random(&config, limits, &cancel, &progress),
         Workload::CompressionZstd => run_compression(&config, limits, &cancel, &progress),
+        Workload::GpuVectorAdd => run_gpu_vector_add(&config, &cancel, &progress),
+        Workload::GpuTransfer => run_gpu_transfer(&config, &cancel, &progress),
     };
     result.duration_ms = started.elapsed().as_millis() as u64;
     result.cancelled = cancel.load(Ordering::Relaxed);
@@ -779,6 +799,106 @@ fn run_compression(
     result
 }
 
+#[cfg(not(feature = "gpu-compute"))]
+fn run_gpu_vector_add(
+    _config: &BenchmarkConfig,
+    _cancel: &AtomicBool,
+    _progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::GpuVectorAdd, 1);
+    result.error = Some("this build was compiled without the gpu-compute feature".to_string());
+    result
+}
+
+#[cfg(feature = "gpu-compute")]
+fn run_gpu_vector_add(
+    config: &BenchmarkConfig,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    use crate::gpu_compute::AdapterChoice;
+    const ELEMENTS: usize = 4096;
+    let mut result = BenchmarkResult::empty(Workload::GpuVectorAdd, 1);
+    if cancel.load(Ordering::Relaxed) {
+        return result;
+    }
+    let choice = if config.gpu_software {
+        AdapterChoice::Software
+    } else {
+        AdapterChoice::Physical
+    };
+    match crate::gpu_compute::vector_add_on(choice, ELEMENTS) {
+        Ok(outcome) => {
+            result.operations = ELEMENTS as u64;
+            result.operation_unit = "elements".to_string();
+            result.throughput_ops_per_sec =
+                Some(ELEMENTS as f64 / (outcome.elapsed_ms / 1000.0).max(1e-6));
+            result.workload_version = 1;
+            result.notes.push(format!(
+                "adapter {} ({}, software={})",
+                outcome.adapter, outcome.backend, outcome.software
+            ));
+            result.notes.push(
+                "Output validated against the CPU reference. This is a correctness workload, not a gaming FPS or universal score."
+                    .to_string(),
+            );
+            if outcome.software {
+                result.notes.push(
+                    "Software adapter: this does not represent physical GPU performance."
+                        .to_string(),
+                );
+            }
+        }
+        Err(error) => result.error = Some(error),
+    }
+    set_progress(progress, 100);
+    result
+}
+
+#[cfg(not(feature = "gpu-compute"))]
+fn run_gpu_transfer(
+    _config: &BenchmarkConfig,
+    _cancel: &AtomicBool,
+    _progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::GpuTransfer, 1);
+    result.error = Some("this build was compiled without the gpu-compute feature".to_string());
+    result
+}
+
+#[cfg(feature = "gpu-compute")]
+fn run_gpu_transfer(
+    _config: &BenchmarkConfig,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::GpuTransfer, 1);
+    if cancel.load(Ordering::Relaxed) {
+        return result;
+    }
+    match crate::gpu_compute::transfer_fixture(8 * 1024 * 1024) {
+        Ok(outcome) => {
+            result.operations = outcome.bytes;
+            result.operation_unit = "bytes".to_string();
+            result.bytes = Some(outcome.bytes);
+            result.throughput_bytes_per_sec = Some(outcome.device_copy);
+            result.workload_version = 1;
+            result
+                .notes
+                .push(format!("adapter {} ({})", outcome.adapter, outcome.backend));
+            result.notes.push(format!(
+                "Host to device {:.1} GiB/s, device to host {:.1} GiB/s, device copy {:.1} GiB/s. Wall-clock measurements, not a PCIe specification result.",
+                outcome.host_to_device / (1024.0 * 1024.0 * 1024.0),
+                outcome.device_to_host / (1024.0 * 1024.0 * 1024.0),
+                outcome.device_copy / (1024.0 * 1024.0 * 1024.0)
+            ));
+        }
+        Err(error) => result.error = Some(error),
+    }
+    set_progress(progress, 100);
+    result
+}
+
 /// Latency summary in nanoseconds from raw per-operation samples.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LatencySummary {
@@ -1264,6 +1384,36 @@ mod tests {
         );
         assert_ne!(first, random);
         assert_eq!(CompressionProfile::ALL.len(), 3);
+    }
+
+    #[test]
+    fn gpu_workloads_are_available_only_with_the_optional_feature() {
+        for workload in [Workload::GpuVectorAdd, Workload::GpuTransfer] {
+            let result = run(
+                BenchmarkConfig {
+                    workload,
+                    ..Default::default()
+                },
+                fast_limits(),
+            );
+            #[cfg(not(feature = "gpu-compute"))]
+            {
+                assert!(
+                    result
+                        .error
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("gpu-compute"),
+                    "{workload:?}: {:?}",
+                    result.error
+                );
+            }
+            #[cfg(feature = "gpu-compute")]
+            {
+                assert!(result.error.is_none(), "{workload:?}: {:?}", result.error);
+                assert!(!result.notes.is_empty());
+            }
+        }
     }
 
     #[test]

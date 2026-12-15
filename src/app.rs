@@ -184,6 +184,7 @@ pub(crate) struct BenchmarkUi {
     pub file_mb: u64,
     pub storage_confirmed: bool,
     pub direct_io: bool,
+    pub gpu_software: bool,
     pub running: bool,
     pub progress: Arc<AtomicU8>,
     pub cancel: Arc<AtomicBool>,
@@ -202,6 +203,7 @@ impl BenchmarkUi {
             file_mb: 16,
             storage_confirmed: false,
             direct_io: false,
+            gpu_software: false,
             running: false,
             progress: Arc::new(AtomicU8::new(0)),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1769,6 +1771,7 @@ impl HardwareScopeApp {
             storage_dir,
             storage_file_bytes: self.benchmark.file_mb * 1024 * 1024,
             direct_io: self.benchmark.direct_io,
+            gpu_software: self.benchmark.gpu_software,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU8::new(0));
