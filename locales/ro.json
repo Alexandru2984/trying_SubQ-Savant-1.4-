@@ -630,5 +630,8 @@
   "gpu.feature_disabled": "Sarcina GPU indisponibilă: acest build a fost compilat fără feature-ul gpu-compute",
   "history.incompatible_metric": "Înregistrarea comparată nu are date pentru această metrică; seriile nu sunt direct comparabile.",
   "benchmarks.gpu_vector_add": "Adunare vectorială GPU (validată)",
-  "benchmarks.gpu_transfer": "Măsurători de transfer GPU"
+  "benchmarks.gpu_transfer": "Măsurători de transfer GPU",
+  "benchmarks.memory_read": "Citire secvențială memorie",
+  "benchmarks.memory_write": "Scriere secvențială memorie",
+  "benchmarks.memory_latency_sweep": "Sweep de latență memorie"
 }

@@ -4762,6 +4762,42 @@ impl HardwareScopeApp {
                             )),
                     )
                     .child(self.kv_panel_inner(theme, rows))
+                    .when(!result.sweep.is_empty(), |this| {
+                        this.child(section_title(
+                            theme,
+                            self.tr("benchmarks.memory_latency_sweep"),
+                        ))
+                        .child({
+                            let mut table = div().flex().flex_col();
+                            for point in &result.sweep {
+                                table = table.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .py_0p5()
+                                        .text_size(px(9.5))
+                                        .font_family(theme.mono_font.clone())
+                                        .text_color(theme.text_faint)
+                                        .child(div().w(px(110.0)).child(
+                                            Unit::Bytes.format(point.working_set_bytes as f64),
+                                        ))
+                                        .child(
+                                            div()
+                                                .w(px(110.0))
+                                                .text_color(theme.text_muted)
+                                                .child(format!("{:.1} ns", point.latency_ns)),
+                                        )
+                                        .child(div().child(format!(
+                                            "{} accesses · {} allocated",
+                                            point.accesses,
+                                            Unit::Bytes.format(point.allocated_bytes as f64)
+                                        ))),
+                                );
+                            }
+                            table
+                        })
+                    })
                     .when_some(result.error.clone(), |this, error| {
                         this.child(
                             div()

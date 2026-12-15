@@ -39,6 +39,12 @@ pub enum Workload {
     StorageRandom,
     /// Zstandard compression and decompression of a synthetic dataset.
     CompressionZstd,
+    /// Sequential memory read.
+    MemoryRead,
+    /// Sequential memory write.
+    MemoryWrite,
+    /// Pointer-chasing latency across several bounded working sets.
+    MemoryLatencySweep,
     /// GPU vector addition validated against the CPU reference.
     GpuVectorAdd,
     /// Bounded GPU host/device transfer measurements.
@@ -46,7 +52,7 @@ pub enum Workload {
 }
 
 impl Workload {
-    pub fn all() -> [Self; 11] {
+    pub fn all() -> [Self; 14] {
         [
             Self::CpuInteger,
             Self::CpuFloat,
@@ -57,6 +63,9 @@ impl Workload {
             Self::StorageSequential,
             Self::StorageRandom,
             Self::CompressionZstd,
+            Self::MemoryRead,
+            Self::MemoryWrite,
+            Self::MemoryLatencySweep,
             Self::GpuVectorAdd,
             Self::GpuTransfer,
         ]
@@ -73,6 +82,9 @@ impl Workload {
             Self::StorageSequential => "benchmarks.storage_sequential",
             Self::StorageRandom => "benchmarks.storage_random",
             Self::CompressionZstd => "benchmarks.compression",
+            Self::MemoryRead => "benchmarks.memory_read",
+            Self::MemoryWrite => "benchmarks.memory_write",
+            Self::MemoryLatencySweep => "benchmarks.memory_latency_sweep",
             Self::GpuVectorAdd => "benchmarks.gpu_vector_add",
             Self::GpuTransfer => "benchmarks.gpu_transfer",
         }
@@ -97,6 +109,9 @@ impl Workload {
             Self::StorageSequential => "storage_sequential",
             Self::StorageRandom => "storage_random",
             Self::CompressionZstd => "compression_zstd",
+            Self::MemoryRead => "memory_read",
+            Self::MemoryWrite => "memory_write",
+            Self::MemoryLatencySweep => "memory_latency_sweep",
             Self::GpuVectorAdd => "gpu_vector_add",
             Self::GpuTransfer => "gpu_transfer",
         }
@@ -184,6 +199,9 @@ pub struct BenchmarkResult {
     pub decompression_bytes_per_sec: Option<f64>,
     #[serde(default)]
     pub workload_version: u32,
+    /// Multi-working-set latency points, when the workload is a sweep.
+    #[serde(default)]
+    pub sweep: Vec<LatencySweepPoint>,
     pub cancelled: bool,
     pub error: Option<String>,
     pub notes: Vec<String>,
@@ -213,6 +231,7 @@ impl BenchmarkResult {
             compression_ratio: None,
             decompression_bytes_per_sec: None,
             workload_version: 1,
+            sweep: Vec::new(),
             cancelled: false,
             error: None,
             notes: Vec::new(),
@@ -272,6 +291,11 @@ pub fn run_benchmark(
         Workload::StorageSequential => run_storage(&config, limits, &cancel, &progress),
         Workload::StorageRandom => run_storage_random(&config, limits, &cancel, &progress),
         Workload::CompressionZstd => run_compression(&config, limits, &cancel, &progress),
+        Workload::MemoryRead => run_memory_read(&config, limits, &cancel, &progress),
+        Workload::MemoryWrite => run_memory_write(&config, limits, &cancel, &progress),
+        Workload::MemoryLatencySweep => {
+            run_memory_latency_sweep(&config, limits, &cancel, &progress)
+        }
         Workload::GpuVectorAdd => run_gpu_vector_add(&config, &cancel, &progress),
         Workload::GpuTransfer => run_gpu_transfer(&config, &cancel, &progress),
     };
@@ -899,6 +923,213 @@ fn run_gpu_transfer(
     result
 }
 
+/// One point of a bounded cache/memory latency sweep.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LatencySweepPoint {
+    pub working_set_bytes: u64,
+    /// Both vectors (order and chase) allocated for this point.
+    pub allocated_bytes: u64,
+    pub latency_ns: f64,
+    pub accesses: u64,
+}
+
+/// Working-set sizes for the latency sweep, from cache-sensitive to memory.
+pub const LATENCY_SWEEP_SIZES: [usize; 5] = [
+    64 * 1024,
+    256 * 1024,
+    1024 * 1024,
+    4 * 1024 * 1024,
+    16 * 1024 * 1024,
+];
+
+fn run_memory_read(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::MemoryRead, 1);
+    let size = ((limits.max_memory_bytes).min(64 * 1024 * 1024) as usize).max(4096);
+    if let Err(error) = ensure_memory_budget(size as u64, limits) {
+        result.error = Some(error);
+        return result;
+    }
+    let source = match allocate_bytes(size, 0x5a) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            result.error = Some(error);
+            return result;
+        }
+    };
+    let deadline = Instant::now() + config.duration;
+    let mut bytes = 0u64;
+    let mut checksum = 0u64;
+    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+        for byte in &source {
+            checksum = checksum.wrapping_add(*byte as u64);
+        }
+        black_box(checksum);
+        bytes += size as u64;
+    }
+    result.operations = bytes;
+    result.operation_unit = "bytes".to_string();
+    result.bytes = Some(bytes);
+    result.throughput_bytes_per_sec = Some(bytes as f64 / config.duration.as_secs_f64().max(0.001));
+    result.notes.push(format!(
+        "Sequential read of a {} buffer; cache-sensitive, not a DRAM bandwidth claim.",
+        crate::model::Unit::Bytes.format(size as f64)
+    ));
+    set_progress(progress, 100);
+    result
+}
+
+fn run_memory_write(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::MemoryWrite, 1);
+    let size = ((limits.max_memory_bytes).min(64 * 1024 * 1024) as usize).max(4096);
+    if let Err(error) = ensure_memory_budget(size as u64, limits) {
+        result.error = Some(error);
+        return result;
+    }
+    let mut destination = match allocate_bytes(size, 0) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            result.error = Some(error);
+            return result;
+        }
+    };
+    let deadline = Instant::now() + config.duration;
+    let mut bytes = 0u64;
+    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+        for byte in destination.iter_mut() {
+            *byte = 0xa5;
+        }
+        black_box(&destination);
+        bytes += size as u64;
+    }
+    result.operations = bytes;
+    result.operation_unit = "bytes".to_string();
+    result.bytes = Some(bytes);
+    result.throughput_bytes_per_sec = Some(bytes as f64 / config.duration.as_secs_f64().max(0.001));
+    result.notes.push(format!(
+        "Sequential write of a {} buffer; cache-sensitive, not a DRAM bandwidth claim.",
+        crate::model::Unit::Bytes.format(size as f64)
+    ));
+    set_progress(progress, 100);
+    result
+}
+
+fn run_memory_latency_sweep(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::MemoryLatencySweep, 1);
+    // Check the aggregate allocation of the largest point that can actually
+    // run under the limit, not the nominal maximum.
+    let maximum = (*LATENCY_SWEEP_SIZES.last().unwrap()).min(limits.max_memory_bytes as usize / 2);
+    if maximum < 8 * 1024 {
+        result.error = Some("memory limit is too small for a latency sweep".to_string());
+        return result;
+    }
+    if let Err(error) = ensure_memory_budget((maximum * 2) as u64, limits) {
+        result.error = Some(error);
+        return result;
+    }
+    let per_point = config.duration / LATENCY_SWEEP_SIZES.len() as u32;
+    let mut total_accesses = 0u64;
+    for requested in LATENCY_SWEEP_SIZES {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let bytes = requested.min(limits.max_memory_bytes as usize / 2);
+        if bytes < 8 * 1024
+            || result
+                .sweep
+                .last()
+                .is_some_and(|point| point.working_set_bytes == bytes as u64)
+        {
+            continue;
+        }
+        let entries = bytes / std::mem::size_of::<usize>();
+        let mut order = match allocate_usize(entries) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                result.error = Some(error);
+                return result;
+            }
+        };
+        for (index, value) in order.iter_mut().enumerate() {
+            *value = index;
+        }
+        let mut state = 0x1234_5678_9abc_def0u64 ^ entries as u64;
+        for index in (1..entries).rev() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let swap = (state as usize) % (index + 1);
+            order.swap(index, swap);
+        }
+        let mut next = match allocate_usize(entries) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                result.error = Some(error);
+                return result;
+            }
+        };
+        for index in 0..entries {
+            next[order[index]] = order[(index + 1) % entries];
+        }
+        let deadline = Instant::now() + per_point;
+        let mut cursor = order[0];
+        let mut accesses = 0u64;
+        let started = Instant::now();
+        while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+            for _ in 0..4096 {
+                cursor = next[cursor];
+                accesses += 1;
+            }
+            black_box(cursor);
+        }
+        let elapsed = started.elapsed().as_secs_f64().max(0.000_001);
+        if accesses > 0 {
+            result.sweep.push(LatencySweepPoint {
+                working_set_bytes: bytes as u64,
+                allocated_bytes: (entries * std::mem::size_of::<usize>() * 2) as u64,
+                latency_ns: elapsed * 1e9 / accesses as f64,
+                accesses,
+            });
+            total_accesses += accesses;
+        }
+    }
+    result.operations = total_accesses;
+    result.operation_unit = "accesses".to_string();
+    result.workload_version = 1;
+    result.latency_ns = if result.sweep.is_empty() {
+        None
+    } else {
+        Some(
+            result
+                .sweep
+                .iter()
+                .map(|point| point.latency_ns)
+                .sum::<f64>()
+                / result.sweep.len() as f64,
+        )
+    };
+    result.notes.push(
+        "Each point is a deterministic pointer chase over a bounded working set; cache-boundary claims are not made from these samples alone."
+            .to_string(),
+    );
+    set_progress(progress, 100);
+    result
+}
+
 /// Latency summary in nanoseconds from raw per-operation samples.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LatencySummary {
@@ -1465,6 +1696,58 @@ mod tests {
             }
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn memory_read_write_and_latency_sweep_are_bounded() {
+        for workload in [Workload::MemoryRead, Workload::MemoryWrite] {
+            let result = run(
+                BenchmarkConfig {
+                    workload,
+                    duration: Duration::from_millis(20),
+                    ..Default::default()
+                },
+                fast_limits(),
+            );
+            assert!(result.error.is_none(), "{workload:?}: {:?}", result.error);
+            assert!(result.bytes.unwrap() > 0);
+            assert!(result.throughput_bytes_per_sec.unwrap() > 0.0);
+        }
+        let sweep = run(
+            BenchmarkConfig {
+                workload: Workload::MemoryLatencySweep,
+                duration: Duration::from_millis(60),
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert!(sweep.error.is_none(), "{:?}", sweep.error);
+        assert!(sweep.sweep.len() >= 3, "{:?}", sweep.sweep);
+        assert!(
+            sweep
+                .sweep
+                .windows(2)
+                .all(|pair| pair[0].working_set_bytes < pair[1].working_set_bytes)
+        );
+        for point in &sweep.sweep {
+            assert!(point.latency_ns > 0.0);
+            assert!(point.accesses > 0);
+            assert_eq!(point.allocated_bytes, point.working_set_bytes * 2);
+        }
+        // Aggregate allocation is refused when even one point cannot fit.
+        let tiny = BenchmarkLimits {
+            max_memory_bytes: 1024,
+            ..fast_limits()
+        };
+        let refused = run(
+            BenchmarkConfig {
+                workload: Workload::MemoryLatencySweep,
+                duration: Duration::from_millis(10),
+                ..Default::default()
+            },
+            tiny,
+        );
+        assert!(refused.error.is_some());
     }
 
     #[test]
