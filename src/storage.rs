@@ -1027,12 +1027,55 @@ fn lock_status(status: &Mutex<RecordingStatus>) -> std::sync::MutexGuard<'_, Rec
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Metric filter shared between the UI and the recording producer.
+///
+/// `all()` records everything; otherwise only the listed stable metric
+/// identifiers are accepted. Filtering happens before the bounded queue.
+#[derive(Clone, Debug, Default)]
+pub struct MetricSelection {
+    selected: Arc<Mutex<Option<std::collections::HashSet<String>>>>,
+}
+
+impl MetricSelection {
+    pub fn all() -> Self {
+        Self::default()
+    }
+
+    pub fn from_metrics(metrics: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            selected: Arc::new(Mutex::new(Some(metrics.into_iter().collect()))),
+        }
+    }
+
+    pub fn allows(&self, metric: &str) -> bool {
+        let guard = self
+            .selected
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().is_none_or(|set| set.contains(metric))
+    }
+
+    /// Sorted selection, or `None` when everything is recorded.
+    pub fn selected(&self) -> Option<Vec<String>> {
+        let guard = self
+            .selected
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().map(|set| {
+            let mut values: Vec<String> = set.iter().cloned().collect();
+            values.sort();
+            values
+        })
+    }
+}
+
 /// Producer side of a recording, cloned into the sampling worker.
 #[derive(Clone)]
 pub struct RecordingFeed {
     sender: SyncSender<RecordingMessage>,
     status: Arc<Mutex<RecordingStatus>>,
     paused: Arc<AtomicBool>,
+    selection: MetricSelection,
     /// Set when the owner deliberately stops; late submissions are ignored
     /// instead of being misreported as a worker failure.
     stopping: Arc<AtomicBool>,
@@ -1041,7 +1084,8 @@ pub struct RecordingFeed {
 impl RecordingFeed {
     /// Submit one batch without blocking. The queue is bounded; overflow is
     /// counted and reported rather than growing memory.
-    pub fn submit(&self, samples: Vec<SampleRow>) {
+    pub fn submit(&self, mut samples: Vec<SampleRow>) {
+        samples.retain(|sample| self.selection.allows(&sample.metric_id));
         if samples.is_empty()
             || self.paused.load(Ordering::Relaxed)
             || self.stopping.load(Ordering::Relaxed)
@@ -1104,6 +1148,23 @@ impl RecordingSession {
         interval_ms: u64,
         busy_timeout: Duration,
     ) -> Result<Self, StorageError> {
+        Self::start_with_selection(
+            path,
+            label,
+            interval_ms,
+            busy_timeout,
+            MetricSelection::all(),
+        )
+    }
+
+    /// Start a recording that stores only the selected metrics.
+    pub fn start_with_selection(
+        path: &Path,
+        label: &str,
+        interval_ms: u64,
+        busy_timeout: Duration,
+        selection: MetricSelection,
+    ) -> Result<Self, StorageError> {
         let started_at_ms = unix_millis();
         let storage = Storage::open_with_timeout(path, busy_timeout)?;
         let writer = RecordingWriter::from_storage(storage, label, started_at_ms, interval_ms)?;
@@ -1123,6 +1184,7 @@ impl RecordingSession {
                 sender,
                 status,
                 paused: Arc::new(AtomicBool::new(false)),
+                selection,
                 stopping: Arc::new(AtomicBool::new(false)),
             },
             handle: Some(handle),
@@ -1475,6 +1537,37 @@ mod tests {
         assert!(status.error.is_none());
         let storage = Storage::open_read_only(&path).unwrap();
         assert_eq!(storage.samples_all().unwrap(), 0);
+    }
+
+    #[test]
+    fn metric_selection_is_applied_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selected.sqlite3");
+        let selection = MetricSelection::from_metrics(["cpu.usage".to_string()]);
+        let session = RecordingSession::start_with_selection(
+            &path,
+            "selected",
+            1000,
+            Duration::from_millis(500),
+            selection.clone(),
+        )
+        .unwrap();
+        let feed = session.feed();
+        feed.submit(vec![sample("cpu.usage", 1, Some(1.0))]);
+        feed.submit(vec![sample("gpu.usage", 1, Some(2.0))]);
+        feed.submit(vec![
+            sample("cpu.usage", 2, Some(3.0)),
+            sample("memory.used", 2, Some(4.0)),
+        ]);
+        let status = session.stop();
+        assert_eq!(status.state, RecordingState::Completed, "{status:?}");
+        assert_eq!(status.samples_written, 2);
+        assert_eq!(status.stored_rows, Some(2));
+        let storage = Storage::open_read_only(&path).unwrap();
+        let rows = storage.session_samples(status.session_id).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.metric_id == "cpu.usage"));
+        assert_eq!(selection.selected(), Some(vec!["cpu.usage".to_string()]));
     }
 
     #[test]
