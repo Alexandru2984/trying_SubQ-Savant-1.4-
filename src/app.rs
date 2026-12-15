@@ -1,6 +1,7 @@
 //! GPUI application shell: state, lifecycle, sampling and user actions.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -8,8 +9,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::*, px,
+    App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement,
+    PathPromptOptions, Render, SharedString, Styled, Window, div, prelude::*, px,
 };
 
 use hardwarescope::alerts::{
@@ -19,8 +20,7 @@ use hardwarescope::benchmark::{
     BenchmarkConfig, BenchmarkLimits, BenchmarkResult, Workload, run_benchmark,
 };
 use hardwarescope::config::{
-    Language, Settings, ThemePreference, database_path, profile_dir, profile_lock_path,
-    settings_path,
+    Language, Settings, ThemePreference, database_path, profile_lock_path, settings_path,
 };
 use hardwarescope::export;
 use hardwarescope::history::{MetricHistory, Stats};
@@ -47,6 +47,32 @@ const MAX_TRACKED_METRICS: usize = 512;
 
 /// Pending SMART query: result channel and the worker to join.
 type SmartQuery = (Receiver<(String, SmartData)>, JoinHandle<()>);
+
+/// Directory that a native file prompt can select.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DestinationKind {
+    Benchmark,
+    Report,
+    Export,
+}
+
+impl DestinationKind {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Benchmark => "destination.applies_benchmark",
+            Self::Report => "destination.applies_report",
+            Self::Export => "destination.applies_export",
+        }
+    }
+
+    fn set(self, settings: &mut Settings, path: PathBuf) {
+        match self {
+            Self::Benchmark => settings.benchmark_directory = Some(path),
+            Self::Report => settings.report_directory = Some(path),
+            Self::Export => settings.export_directory = Some(path),
+        }
+    }
+}
 
 pub(crate) struct BenchmarkUi {
     pub workload: Workload,
@@ -119,6 +145,10 @@ pub struct HardwareScopeApp {
     pub(crate) benchmark: BenchmarkUi,
     pub(crate) smart: HashMap<String, SmartData>,
     smart_pending: Option<SmartQuery>,
+    smart_cancel: Arc<AtomicBool>,
+    inventory_pending: Option<Receiver<Inventory>>,
+    inventory_handle: Option<JoinHandle<()>>,
+    settings_path: std::path::PathBuf,
     pub(crate) report: ReportUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
@@ -208,6 +238,15 @@ impl HardwareScopeApp {
             .as_ref()
             .and_then(|storage| storage.sessions().ok())
             .unwrap_or_default();
+        let saved_benchmarks = storage
+            .as_ref()
+            .and_then(|storage| storage.benchmarks().ok())
+            .unwrap_or_default();
+        let mut benchmark = BenchmarkUi::new();
+        benchmark.results = saved_benchmarks
+            .iter()
+            .filter_map(|row| serde_json::from_str::<BenchmarkResult>(&row.result_json).ok())
+            .collect();
         let status_message = if profile_owned {
             String::new()
         } else {
@@ -229,9 +268,13 @@ impl HardwareScopeApp {
             recording_status: RecordingStatus::default(),
             profile_owned,
             _profile_lock: profile_lock,
-            benchmark: BenchmarkUi::new(),
+            benchmark,
             smart: HashMap::new(),
             smart_pending: None,
+            smart_cancel: Arc::new(AtomicBool::new(false)),
+            inventory_pending: None,
+            inventory_handle: None,
+            settings_path: settings_path(),
             report: ReportUi::new(),
             theme,
             system_prefers_dark,
@@ -301,7 +344,9 @@ impl HardwareScopeApp {
             if let Some(handle) = self.benchmark.handle.take() {
                 let _ = handle.join();
             }
-            if let Some(storage) = &self.storage {
+            if self.profile_owned
+                && let Some(storage) = &self.storage
+            {
                 let parameters = serde_json::json!({
                     "workload": result.workload.as_str(),
                     "duration_ms": result.duration_ms,
@@ -330,6 +375,33 @@ impl HardwareScopeApp {
         }
         if self.benchmark.running {
             // Progress is produced by the worker; redraw while it runs.
+            changed = true;
+        }
+
+        // Background inventory refresh.
+        let mut refreshed = None;
+        let mut inventory_lost = false;
+        if let Some(receiver) = &self.inventory_pending {
+            match receiver.try_recv() {
+                Ok(inventory) => refreshed = Some(inventory),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => inventory_lost = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if refreshed.is_some() || inventory_lost {
+            self.inventory_pending = None;
+            if let Some(handle) = self.inventory_handle.take() {
+                let _ = handle.join();
+            }
+            match refreshed {
+                Some(inventory) => {
+                    self.inventory = inventory;
+                    self.status_message = self.tr("system.inventory_refreshed").to_string();
+                }
+                None => {
+                    self.status_message = "Inventory refresh worker exited unexpectedly".to_string()
+                }
+            }
             changed = true;
         }
 
@@ -461,23 +533,29 @@ impl HardwareScopeApp {
     }
 
     fn persist(&mut self) {
-        if let Err(error) = self.settings.save_to(&settings_path()) {
+        if !self.profile_owned {
+            self.status_message = self.tr("settings.read_only_secondary").to_string();
+            return;
+        }
+        if let Err(error) = self.settings.save_to(&self.settings_path) {
             self.status_message = format!("Could not save settings: {error}");
         }
     }
 
-    fn restart_engine(&mut self) {
-        if let Some(mut engine) = self.engine.take() {
-            engine.shutdown();
-        }
-        self.engine = Some(SamplingEngine::start(
-            self.settings.sampling_config(),
-            self.settings.gpu_policy,
-        ));
-        if self.view.paused
-            && let Some(engine) = &mut self.engine
-        {
-            engine.pause();
+    /// Apply cadence changes live so recording and collector state survive.
+    fn apply_sampling_config(&mut self) {
+        if let Some(engine) = &mut self.engine {
+            engine.set_config(self.settings.sampling_config());
+        } else {
+            self.engine = Some(SamplingEngine::start(
+                self.settings.sampling_config(),
+                self.settings.gpu_policy,
+            ));
+            if self.view.paused
+                && let Some(engine) = &mut self.engine
+            {
+                engine.pause();
+            }
         }
     }
 
@@ -521,7 +599,78 @@ impl HardwareScopeApp {
             .unwrap_or(2);
         self.settings.sampling_interval_ms = OPTIONS[(index + 1) % OPTIONS.len()];
         self.settings.validate();
-        self.restart_engine();
+        self.apply_sampling_config();
+        self.persist();
+    }
+
+    pub(crate) fn toggle_dashboard_editing(&mut self) {
+        self.view.dashboard_editing = !self.view.dashboard_editing;
+    }
+
+    pub(crate) fn toggle_dashboard_card(&mut self, card: hardwarescope::config::DashboardCard) {
+        let cards = &mut self.settings.dashboard_cards;
+        if let Some(index) = cards.iter().position(|value| *value == card) {
+            cards.remove(index);
+            self.settings
+                .dashboard_pinned
+                .retain(|value| *value != card);
+        } else {
+            cards.push(card);
+        }
+        self.settings.validate();
+        self.persist();
+    }
+
+    pub(crate) fn move_dashboard_card(
+        &mut self,
+        card: hardwarescope::config::DashboardCard,
+        delta: isize,
+    ) {
+        let cards = &mut self.settings.dashboard_cards;
+        if let Some(index) = cards.iter().position(|value| *value == card) {
+            let target = (index as isize + delta).clamp(0, cards.len() as isize - 1) as usize;
+            if target != index {
+                cards.swap(index, target);
+            }
+        }
+        self.persist();
+    }
+
+    pub(crate) fn toggle_dashboard_pin(&mut self, card: hardwarescope::config::DashboardCard) {
+        let pinned = &mut self.settings.dashboard_pinned;
+        if let Some(index) = pinned.iter().position(|value| *value == card) {
+            pinned.remove(index);
+        } else {
+            pinned.push(card);
+        }
+        self.persist();
+    }
+
+    pub(crate) fn reset_dashboard(&mut self) {
+        self.settings.dashboard_cards = hardwarescope::config::DashboardCard::ALL.to_vec();
+        self.settings.dashboard_pinned.clear();
+        self.persist();
+    }
+
+    pub(crate) fn cycle_chart_window(&mut self) {
+        self.settings.chart_window = self.settings.chart_window.next();
+        self.persist();
+    }
+
+    pub(crate) fn cycle_dashboard_density(&mut self) {
+        self.settings.dashboard_density = self.settings.dashboard_density.next();
+        self.persist();
+    }
+
+    /// Keep existing ring buffers coherent when the history length changes.
+    pub(crate) fn resize_histories(&mut self) {
+        for history in self.histories.values_mut() {
+            history.resize(self.settings.history_window_points);
+        }
+    }
+
+    pub(crate) fn select_gpu(&mut self, id: &str) {
+        self.settings.selected_gpu_id = Some(id.to_string());
         self.persist();
     }
 
@@ -569,6 +718,34 @@ impl HardwareScopeApp {
         self.view.toggle_sensor_hidden(sensor);
         self.settings.hidden_sensors = self.view.hidden_sensors.iter().cloned().collect();
         self.settings.hidden_sensors.sort();
+        self.persist();
+    }
+
+    pub(crate) fn toggle_sensor_group(&mut self, chip: &str) {
+        let groups = &mut self.settings.collapsed_sensor_groups;
+        if let Some(index) = groups.iter().position(|value| value == chip) {
+            groups.remove(index);
+        } else {
+            groups.push(chip.to_string());
+        }
+        self.persist();
+    }
+
+    pub(crate) fn expand_all_sensor_groups(&mut self) {
+        self.settings.collapsed_sensor_groups.clear();
+        self.persist();
+    }
+
+    pub(crate) fn collapse_all_sensor_groups(&mut self) {
+        let mut chips: Vec<String> = self
+            .snapshot
+            .sensors
+            .iter()
+            .map(|sensor| sensor.chip.clone())
+            .collect();
+        chips.sort();
+        chips.dedup();
+        self.settings.collapsed_sensor_groups = chips;
         self.persist();
     }
 
@@ -642,6 +819,10 @@ impl HardwareScopeApp {
     }
 
     pub(crate) fn delete_session(&mut self, session_id: i64) {
+        if !self.profile_owned {
+            self.status_message = self.tr("history.read_only_secondary").to_string();
+            return;
+        }
         if let Some(storage) = &mut self.storage {
             match storage.delete_session(session_id) {
                 Ok(()) => {
@@ -658,7 +839,10 @@ impl HardwareScopeApp {
             self.status_message = self.tr("history.export_in_progress").to_string();
             return;
         }
-        let path = profile_dir().join("exports");
+        let Some(path) = self.settings.export_directory.clone() else {
+            self.status_message = self.tr("destination.required").to_string();
+            return;
+        };
         let database = database_path();
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = Arc::new(AtomicU64::new(0));
@@ -698,10 +882,24 @@ impl HardwareScopeApp {
             return;
         }
         let workload = self.benchmark.workload;
-        if workload.is_storage() && !self.benchmark.storage_confirmed {
-            self.status_message = "Confirm the storage destination before running".to_string();
-            return;
-        }
+        let storage_dir = if workload.is_storage() {
+            let Some(directory) = self.settings.benchmark_directory.clone() else {
+                self.status_message = self.tr("destination.required").to_string();
+                return;
+            };
+            let info = hardwarescope::destination::inspect(&directory);
+            if !info.exists || !info.is_directory {
+                self.status_message = self.tr("destination.invalid").to_string();
+                return;
+            }
+            if !self.benchmark.storage_confirmed {
+                self.status_message = self.tr("destination.confirm_first").to_string();
+                return;
+            }
+            Some(directory)
+        } else {
+            None
+        };
         let limits = BenchmarkLimits {
             max_duration: Duration::from_secs(self.settings.benchmark_max_duration_s),
             max_threads: std::thread::available_parallelism()
@@ -715,7 +913,7 @@ impl HardwareScopeApp {
             workload,
             duration: Duration::from_secs(self.benchmark.duration_s),
             threads: self.benchmark.threads,
-            storage_dir: workload.is_storage().then(std::env::temp_dir),
+            storage_dir,
             storage_file_bytes: self.benchmark.file_mb * 1024 * 1024,
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -744,9 +942,73 @@ impl HardwareScopeApp {
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Open the platform directory chooser and store the selected path.
+    pub(crate) fn prompt_destination(&mut self, kind: DestinationKind, cx: &mut Context<Self>) {
+        let prompt = SharedString::from(self.tr(kind.label_key()).to_string());
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            let info = hardwarescope::destination::inspect(&path);
+                            if info.exists && info.is_directory {
+                                kind.set(&mut app.settings, info.path.clone());
+                                app.persist();
+                                app.status_message = format!(
+                                    "{}: {}",
+                                    app.tr("destination.selected"),
+                                    info.path.display()
+                                );
+                            } else {
+                                app.status_message = app.tr("destination.invalid").to_string();
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        app.status_message = app.tr("destination.cancelled").to_string()
+                    }
+                    Ok(Err(error)) => {
+                        app.status_message =
+                            format!("{}: {error}", app.tr("destination.picker_failed"))
+                    }
+                    Err(error) => {
+                        app.status_message =
+                            format!("{}: {error}", app.tr("destination.picker_failed"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Refresh device inventory off the GUI thread. Repeated requests are
+    /// refused while one is running; the result is applied by `poll`.
     pub(crate) fn refresh_inventory(&mut self) {
-        self.inventory = collect_inventory();
-        self.status_message = self.tr("system.inventory_refreshed").to_string();
+        if self.inventory_pending.is_some() {
+            self.status_message = self.tr("system.inventory_refresh_busy").to_string();
+            return;
+        }
+        let (sender, receiver) = channel();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-inventory".to_string())
+            .spawn(move || {
+                let inventory = collect_inventory();
+                let _ = sender.send(inventory);
+            })
+            .ok();
+        if handle.is_some() {
+            self.inventory_pending = Some(receiver);
+            self.inventory_handle = handle;
+            self.status_message = self.tr("system.inventory_refreshing").to_string();
+        }
     }
 
     /// Query one drive's SMART data on a worker thread; never on the UI thread.
@@ -768,6 +1030,81 @@ impl HardwareScopeApp {
             .ok();
         self.smart_pending = handle.map(|handle| (receiver, handle));
         self.status_message = self.tr("smart.query_started").to_string();
+    }
+
+    pub(crate) fn clear_benchmark_history(&mut self) {
+        if !self.profile_owned {
+            self.status_message = self.tr("history.read_only_secondary").to_string();
+            return;
+        }
+        let Some(storage) = &mut self.storage else {
+            return;
+        };
+        match storage.clear_benchmarks() {
+            Ok(count) => {
+                self.benchmark.results.clear();
+                self.status_message = format!("{} {count}", self.tr("benchmarks.deleted"));
+            }
+            Err(error) => self.status_message = format!("Delete failed: {error}"),
+        }
+    }
+
+    pub(crate) fn export_benchmarks(&mut self, format: ReportFormat) {
+        let Some(directory) = self.settings.export_directory.clone() else {
+            self.status_message = self.tr("destination.required").to_string();
+            return;
+        };
+        let results = &self.benchmark.results;
+        let payload = match format {
+            ReportFormat::Json => serde_json::to_vec_pretty(results).ok(),
+            _ => {
+                let mut writer = csv::Writer::from_writer(Vec::new());
+                let _ = writer.write_record([
+                    "workload",
+                    "operations",
+                    "operation_unit",
+                    "throughput_ops_per_sec",
+                    "throughput_bytes_per_sec",
+                    "latency_ns",
+                    "duration_ms",
+                    "threads",
+                    "app_version",
+                ]);
+                for result in results {
+                    let _ = writer.write_record([
+                        result.workload.as_str().to_string(),
+                        result.operations.to_string(),
+                        result.operation_unit.clone(),
+                        result
+                            .throughput_ops_per_sec
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        result
+                            .throughput_bytes_per_sec
+                            .map(|v| v.to_string())
+                            .unwrap_or_default(),
+                        result.latency_ns.map(|v| v.to_string()).unwrap_or_default(),
+                        result.duration_ms.to_string(),
+                        result.threads.to_string(),
+                        result.app_version.clone(),
+                    ]);
+                }
+                writer.into_inner().ok()
+            }
+        };
+        let Some(payload) = payload else {
+            self.status_message = "Could not serialize benchmark results".to_string();
+            return;
+        };
+        let extension = if format == ReportFormat::Json {
+            "json"
+        } else {
+            "csv"
+        };
+        match export::publish_bytes(&directory, "benchmarks", extension, &payload) {
+            Ok(path) => self.status_message = format!("Exported {}", path.display()),
+            Err(error) => self.status_message = format!("Export failed: {error}"),
+        }
     }
 
     pub(crate) fn generate_report(&mut self) {
@@ -841,7 +1178,10 @@ impl HardwareScopeApp {
             self.report.message = Some(self.tr("reports.no_preview").to_string());
             return;
         };
-        let directory = profile_dir().join("reports");
+        let Some(directory) = self.settings.report_directory.clone() else {
+            self.report.message = Some(self.tr("destination.required").to_string());
+            return;
+        };
         match export::publish_bytes(
             &directory,
             "hardwarescope-report",
@@ -865,7 +1205,7 @@ impl HardwareScopeApp {
         self.view.favorite_sensors = self.settings.favorite_sensors.iter().cloned().collect();
         self.view.hidden_sensors = self.settings.hidden_sensors.iter().cloned().collect();
         self.refresh_theme();
-        self.restart_engine();
+        self.apply_sampling_config();
         self.persist();
         self.status_message = "HardwareScope settings reset".to_string();
     }
@@ -1047,6 +1387,7 @@ impl HardwareScopeApp {
         let text = self.view.search.clone();
         div()
             .id("global-search")
+            .debug_selector(|| "global-search".to_string())
             .flex()
             .items_center()
             .gap_2()
@@ -1205,7 +1546,8 @@ fn compact_action(
 ) -> impl IntoElement {
     let hover = theme.surface_hover;
     div()
-        .id(SharedString::from(format!("compact-{marker}")))
+        .id(format!("compact-{marker}"))
+        .debug_selector(move || format!("compact-{marker}"))
         .flex()
         .items_center()
         .gap_2()
@@ -1301,8 +1643,12 @@ impl Drop for HardwareScopeApp {
         if let Some(handle) = self.export_handle.take() {
             let _ = handle.join();
         }
-        // 3. Wait for a SMART query (bounded by its own 5 s timeout).
+        // 3. Cancel and join a SMART query (bounded by its own timeout).
+        self.smart_cancel.store(true, Ordering::Relaxed);
         if let Some((_, handle)) = self.smart_pending.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.inventory_handle.take() {
             let _ = handle.join();
         }
         // 4. Stop forwarding samples, then flush and close the recording.
@@ -1343,5 +1689,377 @@ mod tests {
         assert!(!ui.storage_confirmed);
         assert_eq!(ui.duration_s, 5);
         assert!(ui.results.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod gpui_tests {
+    use super::*;
+    use gpui::{Modifiers, TestAppContext};
+    use hardwarescope::model::snapshot::{SensorCategory, SensorReading};
+    use hardwarescope::model::{Availability, Unit};
+
+    fn sensor(id: &str, chip: &str, label: &str, value: Option<f64>) -> SensorReading {
+        SensorReading {
+            id: id.to_string(),
+            chip: chip.to_string(),
+            device: None,
+            label: label.to_string(),
+            category: SensorCategory::Temperature,
+            unit: Unit::Celsius,
+            availability: if value.is_some() {
+                Availability::Available
+            } else {
+                Availability::Unsupported
+            },
+            value,
+            source: "fixture".to_string(),
+            timestamp_ms: 0,
+        }
+    }
+
+    fn snapshot_with_sensors() -> Snapshot {
+        Snapshot {
+            sensors: vec![
+                sensor("a", "coretemp", "Package id 0", Some(40.0)),
+                sensor("b", "nvme", "Composite", Some(30.0)),
+            ],
+            ..Snapshot::default()
+        }
+    }
+
+    fn test_app(
+        settings: Settings,
+        snapshot: Snapshot,
+        cx: &mut gpui::Context<HardwareScopeApp>,
+    ) -> HardwareScopeApp {
+        test_app_with_inventory(settings, Inventory::default(), snapshot, cx)
+    }
+
+    fn test_app_with_inventory(
+        settings: Settings,
+        inventory: Inventory,
+        snapshot: Snapshot,
+        cx: &mut gpui::Context<HardwareScopeApp>,
+    ) -> HardwareScopeApp {
+        let available = cx.text_system().all_font_names();
+        let ui_font = pick_font(&available, &["DejaVu Sans"], "DejaVu Sans");
+        let mono_font = pick_font(&available, &["DejaVu Sans Mono"], "DejaVu Sans Mono");
+        let mut theme = Theme::resolved(settings.theme.resolve(true));
+        theme.ui_font = ui_font.clone();
+        theme.mono_font = mono_font.clone();
+        HardwareScopeApp {
+            view: ViewState::from_settings(&settings),
+            settings,
+            inventory,
+            snapshot,
+            engine: None,
+            histories: HashMap::new(),
+            sensor_stats: HashMap::new(),
+            alert_engine: AlertEngine::new(),
+            alert_events: Vec::new(),
+            storage: None,
+            sessions: Vec::new(),
+            recording: None,
+            recording_status: RecordingStatus::default(),
+            profile_owned: false,
+            _profile_lock: None,
+            benchmark: BenchmarkUi::new(),
+            smart: HashMap::new(),
+            smart_pending: None,
+            smart_cancel: Arc::new(AtomicBool::new(false)),
+            inventory_pending: None,
+            inventory_handle: None,
+            settings_path: std::env::temp_dir().join(format!(
+                "hardwarescope-gpui-test-{}.json",
+                std::process::id()
+            )),
+            report: ReportUi::new(),
+            theme,
+            system_prefers_dark: true,
+            focus_handle: cx.focus_handle(),
+            status_message: String::new(),
+            pending_message: None,
+            export_progress: None,
+            export_total: 0,
+            export_cancel: None,
+            export_handle: None,
+            started_at: std::time::Instant::now(),
+            reported_first_sample: true,
+            ui_font,
+            mono_font,
+        }
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("selector {selector} not found"));
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn navigation_click_changes_page(cx: &mut TestAppContext) {
+        let (app, cx) =
+            cx.add_window_view(|_, cx| test_app(Settings::default(), Snapshot::default(), cx));
+        click(cx, "nav-SNS");
+        assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Sensors);
+        click(cx, "nav-SSD");
+        assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Storage);
+        click(cx, "nav-SET");
+        assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Settings);
+    }
+
+    #[gpui::test]
+    async fn theme_and_language_clicks_update_state(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "chip-DARK");
+        click(cx, "chip-DARK");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.theme),
+            ThemePreference::Light
+        );
+        assert!(!app.read_with(cx, |app, _| app.theme.is_dark()));
+        click(cx, "compact-LNG");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.language),
+            Language::Romanian
+        );
+    }
+
+    #[gpui::test]
+    async fn search_input_filters_sensors(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot_with_sensors(), cx));
+        click(cx, "global-search");
+        cx.simulate_input("core");
+        assert_eq!(app.read_with(cx, |app, _| app.view.search.clone()), "core");
+        assert_eq!(
+            app.read_with(cx, |app, _| app
+                .view
+                .visible_sensors(&app.snapshot.sensors)
+                .len()),
+            1
+        );
+        cx.simulate_keystrokes("backspace backspace backspace backspace");
+        assert_eq!(app.read_with(cx, |app, _| app.view.search.clone()), "");
+    }
+
+    #[gpui::test]
+    async fn favorite_sensor_click_updates_state(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot_with_sensors(), cx));
+        click(cx, "nav-SNS");
+        click(cx, "fav-a");
+        assert!(app.read_with(cx, |app, _| app.view.favorite_sensors.contains("a")));
+        assert!(app.read_with(cx, |app, _| {
+            app.settings.favorite_sensors.contains(&"a".to_string())
+        }));
+        click(cx, "fav-a");
+        assert!(!app.read_with(cx, |app, _| app.view.favorite_sensors.contains("a")));
+    }
+
+    #[gpui::test]
+    async fn benchmark_controls_update_configuration(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "nav-BEN");
+        click(cx, "chip-CPU SHA-256 (cryptographic)");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.benchmark.workload),
+            Workload::CpuSha256
+        );
+        click(cx, "chip-5s");
+        assert_eq!(app.read_with(cx, |app, _| app.benchmark.duration_s), 5);
+    }
+
+    #[gpui::test]
+    async fn alert_can_be_added_from_the_interface(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "nav-SET");
+        click(cx, "action-Add alert");
+        assert_eq!(app.read_with(cx, |app, _| app.settings.alerts.len()), 1);
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.alerts[0].metric),
+            AlertMetric::CpuTemperature
+        );
+    }
+
+    #[gpui::test]
+    async fn directory_chooser_sets_benchmark_destination(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "nav-BEN");
+        click(cx, "chip-CPU integer");
+        click(cx, "chip-Storage sequential");
+        let chosen = tempfile::tempdir().unwrap();
+        let chosen_path = std::fs::canonicalize(chosen.path()).unwrap();
+        click(cx, "action-Choose directory");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![chosen_path.clone()]));
+        cx.run_until_parked();
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.benchmark_directory.clone()),
+            Some(chosen_path)
+        );
+        // An invalid selection is rejected and reported.
+        click(cx, "action-Choose directory");
+        cx.simulate_path_prompt_response(|_| {
+            Some(vec![std::path::PathBuf::from("/definitely/missing")])
+        });
+        cx.run_until_parked();
+        assert!(app.read_with(cx, |app, _| {
+            app.status_message.contains("not an existing directory")
+        }));
+    }
+
+    #[gpui::test]
+    async fn dashboard_layout_can_be_reordered_pinned_removed_and_restored(
+        cx: &mut TestAppContext,
+    ) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "chip-Edit layout");
+        assert!(app.read_with(cx, |app, _| app.view.dashboard_editing));
+        let second = app.read_with(cx, |app, _| app.settings.dashboard_cards[1]);
+        click(cx, "dash-right-0");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.dashboard_cards[0]),
+            second
+        );
+        click(cx, "dash-pin-0");
+        assert!(app.read_with(cx, |app, _| app.settings.dashboard_pinned.contains(&second)));
+        click(cx, "dash-remove-0");
+        assert!(!app.read_with(cx, |app, _| app.settings.dashboard_cards.contains(&second)));
+        assert!(!app.read_with(cx, |app, _| app.settings.dashboard_pinned.contains(&second)));
+        click(cx, "dash-add-cpu_temperature");
+        assert!(app.read_with(cx, |app, _| {
+            app.settings
+                .dashboard_cards
+                .contains(&hardwarescope::config::DashboardCard::CpuTemperature)
+        }));
+        click(cx, "chip-Restore default layout");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.dashboard_cards.len()),
+            hardwarescope::config::DashboardCard::ALL.len()
+        );
+    }
+
+    #[gpui::test]
+    async fn gpu_selection_prefers_live_adapter_and_remembers_choice(cx: &mut TestAppContext) {
+        use hardwarescope::model::snapshot::{GpuInfo, GpuSample, GpuVendor};
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let inventory = Inventory {
+            gpus: vec![
+                GpuInfo {
+                    id: "pci:igpu".to_string(),
+                    name: "Active GPU".to_string(),
+                    vendor: GpuVendor::Amd,
+                    ..Default::default()
+                },
+                GpuInfo {
+                    id: "pci:dgpu".to_string(),
+                    name: "Suspended GPU".to_string(),
+                    vendor: GpuVendor::Nvidia,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let snapshot = Snapshot {
+            gpus: vec![
+                GpuSample {
+                    id: "pci:igpu".to_string(),
+                    utilization_percent: Some(0.0),
+                    ..Default::default()
+                },
+                GpuSample {
+                    id: "pci:dgpu".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let (app, cx) =
+            cx.add_window_view(|_, cx| test_app_with_inventory(settings, inventory, snapshot, cx));
+        // The remembered GPU takes precedence after an explicit choice.
+        click(cx, "chip-Suspended GPU");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.selected_gpu_id.clone()),
+            Some("pci:dgpu".to_string())
+        );
+        click(cx, "chip-Active GPU");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.selected_gpu_id.clone()),
+            Some("pci:igpu".to_string())
+        );
+    }
+
+    #[gpui::test]
+    async fn sensor_groups_collapse_and_expand(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot_with_sensors(), cx));
+        click(cx, "nav-SNS");
+        click(cx, "group-coretemp");
+        assert!(app.read_with(cx, |app, _| {
+            app.settings
+                .collapsed_sensor_groups
+                .contains(&"coretemp".to_string())
+        }));
+        click(cx, "sensors-expand-all");
+        assert!(app.read_with(cx, |app, _| app.settings.collapsed_sensor_groups.is_empty()));
+        click(cx, "sensors-collapse-all");
+        assert!(app.read_with(cx, |app, _| {
+            app.settings
+                .collapsed_sensor_groups
+                .contains(&"nvme".to_string())
+        }));
+    }
+
+    #[gpui::test]
+    async fn secondary_instance_does_not_persist_settings(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        let path = app.read_with(cx, |app, _| app.settings_path.clone());
+        let _ = std::fs::remove_file(&path);
+        click(cx, "chip-DARK");
+        assert!(!path.exists(), "secondary instance must not write settings");
+        assert!(
+            app.read_with(cx, |app, _| !app.status_message.is_empty()),
+            "the refused write must be reported"
+        );
     }
 }

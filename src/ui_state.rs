@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use crate::config::Settings;
-use crate::model::snapshot::{ProcessSample, SensorReading};
+use crate::model::snapshot::{GpuSample, ProcessSample, SensorReading};
 
 /// Top-level workspace sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -99,6 +99,32 @@ impl Page {
     }
 }
 
+/// True when a GPU sample carries at least one real telemetry value.
+/// A valid 0 % utilization is telemetry; an all-`None` sample is not.
+pub fn gpu_has_telemetry(sample: &GpuSample) -> bool {
+    sample.utilization_percent.is_some()
+        || sample.memory_utilization_percent.is_some()
+        || sample.temperature_c.is_some()
+        || sample.power_watts.is_some()
+        || sample.vram_used_bytes.is_some()
+        || sample.graphics_clock_hz.is_some()
+}
+
+/// Choose the GPU featured on the overview: the remembered device when it is
+/// still present, otherwise the first adapter with available telemetry, and
+/// only then the first adapter at all.
+pub fn select_gpu<'a>(samples: &'a [GpuSample], preferred: Option<&str>) -> Option<&'a GpuSample> {
+    if let Some(preferred) = preferred
+        && let Some(found) = samples.iter().find(|sample| sample.id == preferred)
+    {
+        return Some(found);
+    }
+    samples
+        .iter()
+        .find(|sample| gpu_has_telemetry(sample))
+        .or_else(|| samples.first())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SensorSort {
     #[default]
@@ -136,6 +162,10 @@ pub struct ViewState {
     pub search_focused: bool,
     /// Zero-based page of the recording browser.
     pub history_page: usize,
+    /// Whether the overview layout manager is open.
+    pub dashboard_editing: bool,
+    /// Two-step confirmation for deleting stored benchmark results.
+    pub benchmark_delete_armed: bool,
 }
 
 impl Default for ViewState {
@@ -156,6 +186,8 @@ impl Default for ViewState {
             paused: false,
             search_focused: false,
             history_page: 0,
+            dashboard_editing: false,
+            benchmark_delete_armed: false,
         }
     }
 }
@@ -448,6 +480,37 @@ mod tests {
         assert_eq!(state.visible_processes(&processes)[0].pid, 100);
         state.activate_process_sort(ProcessSort::Pid);
         assert_eq!(state.visible_processes(&processes)[0].pid, 100);
+    }
+
+    fn gpu(id: &str, utilization: Option<f64>) -> GpuSample {
+        GpuSample {
+            id: id.to_string(),
+            utilization_percent: utilization,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gpu_selection_prefers_remembered_then_available_telemetry() {
+        let samples = vec![gpu("pci:suspended", None), gpu("pci:igpu", Some(0.0))];
+        assert_eq!(select_gpu(&samples, None).unwrap().id, "pci:igpu");
+        assert_eq!(
+            select_gpu(&samples, Some("pci:suspended")).unwrap().id,
+            "pci:suspended"
+        );
+        assert_eq!(
+            select_gpu(&samples, Some("pci:gone")).unwrap().id,
+            "pci:igpu"
+        );
+        let all_unavailable = vec![gpu("a", None), gpu("b", None)];
+        assert_eq!(select_gpu(&all_unavailable, None).unwrap().id, "a");
+        assert!(select_gpu(&[], None).is_none());
+    }
+
+    #[test]
+    fn zero_utilization_is_telemetry_but_all_none_is_not() {
+        assert!(gpu_has_telemetry(&gpu("a", Some(0.0))));
+        assert!(!gpu_has_telemetry(&gpu("a", None)));
     }
 
     #[test]

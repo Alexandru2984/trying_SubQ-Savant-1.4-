@@ -63,10 +63,27 @@ Rules:
 - Benchmarks in tests run for milliseconds, never full-load stress.
 - No test reads personal files or touches the real application profile.
 
+## GPUI interaction tests
+
+`gpui` is also a dev-dependency with the official `test-support` feature. Tests in
+`src/app.rs` (`#[cfg(test)] mod gpui_tests`) use `#[gpui::test]`, `TestAppContext`,
+`add_window_view`, debug selectors, simulated clicks and simulated text input. They assert the
+resulting application state (navigation, theme/language, search filtering, favorites, sensor
+groups, dashboard layout, GPU selection, benchmark configuration, alert creation, directory
+chooser responses and profile-ownership write refusal).
+
+They never touch the real profile: the test constructor uses no sampling engine, no storage
+and a temporary settings path, and `profile_owned` is false so persistence is refused.
+
+```bash
+cargo test --bin hardwarescope
+```
+
 ## What is not automated
 
-- GPUI pixel-level rendering and visual layout quality. The application is launched for startup
-  smoke verification and inspected manually; automated GPUI render tests are not implemented.
+- GPUI pixel-level visual quality and layout aesthetics. The application is launched for
+  startup smoke verification and inspected manually; interaction semantics are tested, pixels
+  are not.
 - Behavior of hardware that is not present on the development machine. Vendor collectors are
   verified with fixtures and reported as unverified on real hardware.
 - Graphical startup in CI, which has no display server. CI runs the headless collector smoke

@@ -151,67 +151,103 @@ impl MetricHistory {
         self.stats.reset();
     }
 
+    /// Resize the buffer, keeping the most recent points and the statistics.
+    pub fn resize(&mut self, capacity: usize) {
+        let capacity = capacity.max(1);
+        if capacity == self.points.capacity() {
+            return;
+        }
+        let mut rebuilt = RingBuffer::new(capacity);
+        for point in self.points.iter() {
+            rebuilt.push(*point);
+        }
+        self.points = rebuilt;
+    }
+
+    /// Points inside the trailing time window, preserving exact timestamps.
+    pub fn recent(&self, now_ms: u64, window_ms: u64) -> Vec<SeriesPoint> {
+        let start = now_ms.saturating_sub(window_ms);
+        self.points
+            .iter()
+            .filter(|point| point.at_ms >= start)
+            .copied()
+            .collect()
+    }
+
+    /// Recent points, peak-preserving downsampled for rendering.
+    pub fn recent_downsampled(
+        &self,
+        now_ms: u64,
+        window_ms: u64,
+        max_points: usize,
+    ) -> Vec<SeriesPoint> {
+        let points = self.recent(now_ms, window_ms);
+        downsample_points(&points, max_points)
+    }
+
     /// Reduce the series to at most roughly `max_points` while keeping the
     /// minimum and maximum of each bucket and preserving trailing gaps.
     pub fn downsample(&self, max_points: usize) -> Vec<SeriesPoint> {
-        let max_points = max_points.max(3);
-        let len = self.points.len();
-        if len <= max_points {
-            return self.points.iter().copied().collect();
-        }
-        // Two values (min/max) per bucket plus one trailing point.
-        let bucket_count = (max_points / 2).max(1);
-        let bucket_size = len.div_ceil(bucket_count);
         let all: Vec<SeriesPoint> = self.points.iter().copied().collect();
-        let mut output = Vec::with_capacity(max_points + bucket_count);
-        for bucket in all.chunks(bucket_size) {
-            let mut best_min: Option<SeriesPoint> = None;
-            let mut best_max: Option<SeriesPoint> = None;
-            for point in bucket {
-                let Some(value) = point.value.filter(|v| v.is_finite()) else {
-                    continue;
-                };
-                if best_min.is_none_or(|candidate| value < candidate.value.unwrap_or(f64::INFINITY))
-                {
-                    best_min = Some(SeriesPoint {
-                        at_ms: point.at_ms,
-                        value: Some(value),
-                    });
-                }
-                if best_max
-                    .is_none_or(|candidate| value > candidate.value.unwrap_or(f64::NEG_INFINITY))
-                {
-                    best_max = Some(SeriesPoint {
-                        at_ms: point.at_ms,
-                        value: Some(value),
-                    });
-                }
+        downsample_points(&all, max_points)
+    }
+}
+
+/// Peak-preserving downsampling: each bucket keeps its minimum and maximum
+/// and a trailing gap marker, so missing data is never bridged.
+pub fn downsample_points(all: &[SeriesPoint], max_points: usize) -> Vec<SeriesPoint> {
+    let max_points = max_points.max(3);
+    let len = all.len();
+    if len <= max_points {
+        return all.to_vec();
+    }
+    let bucket_count = (max_points / 2).max(1);
+    let bucket_size = len.div_ceil(bucket_count);
+    let mut output = Vec::with_capacity(max_points + bucket_count);
+    for bucket in all.chunks(bucket_size) {
+        let mut best_min: Option<SeriesPoint> = None;
+        let mut best_max: Option<SeriesPoint> = None;
+        for point in bucket {
+            let Some(value) = point.value.filter(|value| value.is_finite()) else {
+                continue;
+            };
+            if best_min.is_none_or(|candidate| value < candidate.value.unwrap_or(f64::INFINITY)) {
+                best_min = Some(SeriesPoint {
+                    at_ms: point.at_ms,
+                    value: Some(value),
+                });
             }
-            let last = *bucket.last().expect("chunks are never empty");
-            if let (Some(min), Some(max)) = (best_min, best_max) {
-                if min.at_ms <= max.at_ms {
-                    output.push(min);
-                    if max.at_ms != min.at_ms {
-                        output.push(max);
-                    }
-                } else {
-                    output.push(max);
-                    output.push(min);
-                }
-            }
-            // Preserve a gap at the end of the bucket so the renderer breaks
-            // the line instead of interpolating through missing data.
-            if last.value.is_none() {
-                output.push(last);
+            if best_max.is_none_or(|candidate| value > candidate.value.unwrap_or(f64::NEG_INFINITY))
+            {
+                best_max = Some(SeriesPoint {
+                    at_ms: point.at_ms,
+                    value: Some(value),
+                });
             }
         }
-        if let Some(last) = all.last().copied()
-            && output.last().map(|point| point.at_ms) != Some(last.at_ms)
+        if let (Some(min), Some(max)) = (best_min, best_max) {
+            if min.at_ms <= max.at_ms {
+                output.push(min);
+                if max.at_ms != min.at_ms {
+                    output.push(max);
+                }
+            } else {
+                output.push(max);
+                output.push(min);
+            }
+        }
+        if let Some(last) = bucket.last().copied()
+            && last.value.is_none()
         {
             output.push(last);
         }
-        output
     }
+    if let Some(last) = all.last().copied()
+        && output.last().map(|point| point.at_ms) != Some(last.at_ms)
+    {
+        output.push(last);
+    }
+    output
 }
 
 #[cfg(test)]
@@ -288,6 +324,56 @@ mod tests {
         }
         let reduced = history.downsample(10);
         assert_eq!(reduced.last().unwrap().value, None);
+    }
+
+    #[test]
+    fn recent_window_uses_real_timestamps() {
+        let mut history = MetricHistory::new(100);
+        // Irregular spacing: 0, 1s, 10s, 11s.
+        for (at, value) in [(0u64, 1.0), (1_000, 2.0), (10_000, 3.0), (11_000, 4.0)] {
+            history.push(at, Some(value));
+        }
+        let recent = history.recent(11_000, 2_000);
+        assert_eq!(recent.len(), 2, "only points from the last 2 s");
+        assert_eq!(recent[0].at_ms, 10_000);
+        assert_eq!(recent[1].at_ms, 11_000);
+        assert!(history.recent(11_000, 100_000).len() == 4);
+        assert!(
+            history
+                .recent(11_000, 0)
+                .iter()
+                .all(|point| point.at_ms >= 11_000)
+        );
+    }
+
+    #[test]
+    fn resizing_keeps_recent_points_and_statistics() {
+        let mut history = MetricHistory::new(10);
+        for index in 0..10u64 {
+            history.push(index, Some(index as f64));
+        }
+        let stats_before = history.stats().clone();
+        history.resize(4);
+        let points: Vec<u64> = history.points().map(|point| point.at_ms).collect();
+        assert_eq!(points, vec![6, 7, 8, 9], "most recent points survive");
+        assert_eq!(history.stats(), &stats_before);
+        history.resize(20);
+        assert_eq!(history.len(), 4);
+        history.push(20, Some(20.0));
+        assert_eq!(history.len(), 5);
+    }
+
+    #[test]
+    fn downsampling_never_exceeds_a_bounded_multiple() {
+        let points: Vec<SeriesPoint> = (0..5000u64)
+            .map(|index| SeriesPoint {
+                at_ms: index,
+                value: Some((index % 71) as f64),
+            })
+            .collect();
+        let reduced = downsample_points(&points, 200);
+        assert!(reduced.len() <= 300, "got {}", reduced.len());
+        assert_eq!(reduced.last().unwrap().at_ms, 4999);
     }
 
     #[test]

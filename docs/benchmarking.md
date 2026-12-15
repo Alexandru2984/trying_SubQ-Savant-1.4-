@@ -21,6 +21,16 @@ marketing score. Every run is explicitly initiated, bounded, cancellable and rec
 - Benchmarks are not a thermal guarantee. Short, bounded workloads are used by default.
 - No system power setting, governor or clock configuration is changed to improve results.
 
+## Storage destination
+
+The user must explicitly select an existing directory with the native chooser and then confirm
+it. HardwareScope displays the filesystem type, mount point, device, available capacity and
+whether the destination is memory-backed (tmpfs/ramfs) or network-backed, together with the
+test file size and estimated write volume. Memory-backed and network-backed destinations are
+warned about explicitly; tmpfs throughput is never presented as disk performance. Raw block
+devices are rejected, free space is checked before creation, and only the uniquely created file
+is removed (after verifying its inode).
+
 ## Workloads
 
 | Workload | Method | Reported |

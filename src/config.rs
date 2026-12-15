@@ -107,6 +107,136 @@ impl TemperatureUnit {
     }
 }
 
+/// Overview cards the user can add, remove, reorder and pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DashboardCard {
+    CpuUsage,
+    CpuTemperature,
+    CpuFrequency,
+    MemoryUsage,
+    SwapUsage,
+    GpuUsage,
+    GpuTemperature,
+    GpuPower,
+    Network,
+    StorageActivity,
+    Battery,
+    Uptime,
+}
+
+impl DashboardCard {
+    pub const ALL: [Self; 12] = [
+        Self::CpuUsage,
+        Self::CpuTemperature,
+        Self::CpuFrequency,
+        Self::MemoryUsage,
+        Self::SwapUsage,
+        Self::GpuUsage,
+        Self::GpuTemperature,
+        Self::GpuPower,
+        Self::Network,
+        Self::StorageActivity,
+        Self::Battery,
+        Self::Uptime,
+    ];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::CpuUsage => "cpu_usage",
+            Self::CpuTemperature => "cpu_temperature",
+            Self::CpuFrequency => "cpu_frequency",
+            Self::MemoryUsage => "memory_usage",
+            Self::SwapUsage => "swap_usage",
+            Self::GpuUsage => "gpu_usage",
+            Self::GpuTemperature => "gpu_temperature",
+            Self::GpuPower => "gpu_power",
+            Self::Network => "network",
+            Self::StorageActivity => "storage_activity",
+            Self::Battery => "battery",
+            Self::Uptime => "uptime",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::CpuUsage => "overview.cpu_usage",
+            Self::CpuTemperature => "overview.cpu_temperature",
+            Self::CpuFrequency => "overview.cpu_frequency",
+            Self::MemoryUsage => "overview.memory_usage",
+            Self::SwapUsage => "overview.swap_usage",
+            Self::GpuUsage => "overview.gpu_usage",
+            Self::GpuTemperature => "overview.gpu_temperature",
+            Self::GpuPower => "overview.gpu_power",
+            Self::Network => "overview.network",
+            Self::StorageActivity => "overview.storage_activity",
+            Self::Battery => "overview.battery",
+            Self::Uptime => "overview.uptime",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DashboardDensity {
+    Compact,
+    #[default]
+    Comfortable,
+}
+
+impl DashboardDensity {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Compact => Self::Comfortable,
+            Self::Comfortable => Self::Compact,
+        }
+    }
+}
+
+/// Time span shown by live charts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartWindow {
+    S30,
+    #[default]
+    S60,
+    M5,
+    M15,
+    H1,
+}
+
+impl ChartWindow {
+    pub const ALL: [Self; 5] = [Self::S30, Self::S60, Self::M5, Self::M15, Self::H1];
+
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::S30 => 30,
+            Self::S60 => 60,
+            Self::M5 => 300,
+            Self::M15 => 900,
+            Self::H1 => 3600,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::S30 => "30 s",
+            Self::S60 => "60 s",
+            Self::M5 => "5 min",
+            Self::M15 => "15 min",
+            Self::H1 => "1 h",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|value| *value == self)
+            .unwrap_or(1);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataUnit {
@@ -134,18 +264,29 @@ pub struct Settings {
     pub process_interval_ticks: u32,
     pub gpu_interval_ticks: u32,
     pub gpu_policy: GpuPollingPolicy,
+    /// Remembered overview GPU (PCI-based stable id).
+    pub selected_gpu_id: Option<String>,
     pub temperature_unit: TemperatureUnit,
     pub data_unit: DataUnit,
     /// Number of live history points retained per metric.
     pub history_window_points: usize,
+    pub dashboard_cards: Vec<DashboardCard>,
+    pub dashboard_pinned: Vec<DashboardCard>,
+    pub dashboard_density: DashboardDensity,
+    pub chart_window: ChartWindow,
     /// Disk recording is opt-in and off by default.
     pub recording_enabled: bool,
     pub recording_retention_days: u32,
     pub favorite_sensors: Vec<String>,
     pub hidden_sensors: Vec<String>,
+    pub collapsed_sensor_groups: Vec<String>,
     pub alerts: Vec<AlertRule>,
     pub benchmark_max_duration_s: u64,
     pub benchmark_max_file_mb: u64,
+    /// Explicitly selected destination directories (never silently defaulted).
+    pub benchmark_directory: Option<std::path::PathBuf>,
+    pub report_directory: Option<std::path::PathBuf>,
+    pub export_directory: Option<std::path::PathBuf>,
     pub report_redact: bool,
     pub sidebar_collapsed: bool,
 }
@@ -159,16 +300,25 @@ impl Default for Settings {
             process_interval_ticks: 2,
             gpu_interval_ticks: 2,
             gpu_policy: GpuPollingPolicy::Conservative,
+            selected_gpu_id: None,
             temperature_unit: TemperatureUnit::Celsius,
             data_unit: DataUnit::Binary,
             history_window_points: 900,
+            dashboard_cards: DashboardCard::ALL.to_vec(),
+            dashboard_pinned: Vec::new(),
+            dashboard_density: DashboardDensity::Comfortable,
+            chart_window: ChartWindow::S60,
             recording_enabled: false,
             recording_retention_days: 7,
             favorite_sensors: Vec::new(),
             hidden_sensors: Vec::new(),
+            collapsed_sensor_groups: Vec::new(),
             alerts: Vec::new(),
             benchmark_max_duration_s: 30,
             benchmark_max_file_mb: 256,
+            benchmark_directory: None,
+            report_directory: None,
+            export_directory: None,
             report_redact: true,
             sidebar_collapsed: false,
         }
@@ -186,12 +336,31 @@ impl Settings {
         self.sampling_interval_ms = clamp(self.sampling_interval_ms, 250, 10_000);
         self.process_interval_ticks = self.process_interval_ticks.clamp(1, 30);
         self.gpu_interval_ticks = self.gpu_interval_ticks.clamp(1, 30);
-        self.history_window_points = self.history_window_points.clamp(60, 86_400);
+        // Aggregate bound: at most 384 tracked metrics x 7200 points.
+        self.history_window_points = self.history_window_points.clamp(60, 7200);
         self.recording_retention_days = self.recording_retention_days.clamp(1, 365);
         self.benchmark_max_duration_s = clamp(self.benchmark_max_duration_s, 1, 120);
         self.benchmark_max_file_mb = clamp(self.benchmark_max_file_mb, 1, 1024);
+        for directory in [
+            &mut self.benchmark_directory,
+            &mut self.report_directory,
+            &mut self.export_directory,
+        ] {
+            if directory
+                .as_ref()
+                .is_some_and(|path| path.as_os_str().is_empty())
+            {
+                *directory = None;
+            }
+        }
         dedupe(&mut self.favorite_sensors);
         dedupe(&mut self.hidden_sensors);
+        dedupe(&mut self.collapsed_sensor_groups);
+        dedupe_dashboard(&mut self.dashboard_cards);
+        dedupe_dashboard(&mut self.dashboard_pinned);
+        self.dashboard_cards.truncate(24);
+        self.dashboard_pinned
+            .retain(|card| self.dashboard_cards.contains(card));
         self.alerts = self
             .alerts
             .drain(..)
@@ -254,6 +423,11 @@ impl Settings {
         }
         outcome
     }
+}
+
+fn dedupe_dashboard(values: &mut Vec<DashboardCard>) {
+    let mut seen = std::collections::HashSet::new();
+    values.retain(|value| seen.insert(*value));
 }
 
 fn dedupe(values: &mut Vec<String>) {
@@ -324,7 +498,7 @@ mod tests {
         assert_eq!(settings.sampling_interval_ms, 250);
         assert_eq!(settings.process_interval_ticks, 1);
         assert_eq!(settings.gpu_interval_ticks, 30);
-        assert_eq!(settings.history_window_points, 86_400);
+        assert_eq!(settings.history_window_points, 7200);
         assert_eq!(settings.recording_retention_days, 1);
         assert_eq!(settings.benchmark_max_duration_s, 120);
         assert_eq!(settings.benchmark_max_file_mb, 1);
@@ -366,7 +540,7 @@ mod tests {
         .unwrap();
         let loaded = Settings::load_from(&path);
         assert_eq!(loaded.sampling_interval_ms, 250);
-        assert_eq!(loaded.history_window_points, 86_400);
+        assert_eq!(loaded.history_window_points, 7200);
     }
 
     #[test]
@@ -380,6 +554,33 @@ mod tests {
             settings.favorite_sensors,
             vec!["a".to_string(), "b".to_string()]
         );
+    }
+
+    #[test]
+    fn dashboard_defaults_and_validation() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.dashboard_cards.len(), DashboardCard::ALL.len());
+        settings.dashboard_cards = vec![
+            DashboardCard::CpuUsage,
+            DashboardCard::CpuUsage,
+            DashboardCard::Network,
+        ];
+        settings.dashboard_pinned = vec![DashboardCard::Battery, DashboardCard::Network];
+        settings.validate();
+        assert_eq!(
+            settings.dashboard_cards,
+            vec![DashboardCard::CpuUsage, DashboardCard::Network]
+        );
+        assert_eq!(settings.dashboard_pinned, vec![DashboardCard::Network]);
+    }
+
+    #[test]
+    fn chart_windows_cover_documented_ranges() {
+        assert_eq!(ChartWindow::S30.seconds(), 30);
+        assert_eq!(ChartWindow::M5.seconds(), 300);
+        assert_eq!(ChartWindow::H1.seconds(), 3600);
+        assert_eq!(ChartWindow::S30.next(), ChartWindow::S60);
+        assert_eq!(ChartWindow::H1.next(), ChartWindow::S30);
     }
 
     #[test]

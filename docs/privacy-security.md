@@ -42,8 +42,11 @@ The user may explicitly disable redaction, in which case the report is their res
   unless they are valid numbers, preventing spreadsheet formula injection without corrupting
   negative numeric values.
 - JSON is produced through `serde_json`.
-- Report and export files are written only to application-owned directories; benchmarks use
-  `create_new` and never overwrite existing files.
+- Report and export files are written only to user-selected directories through the staging +
+  no-clobber publication mechanism; benchmarks use `create_new` and never overwrite existing
+  files.
+- Directory selection uses the desktop's XDG file-chooser portal through GPUI. Chosen paths are
+  stored locally in settings and are omitted from reports.
 - No report is uploaded automatically.
 
 ## Hardware access safety
@@ -58,7 +61,7 @@ The user may explicitly disable redaction, in which case the report is their res
 - SMART queries are read-only (`smartctl -j -H -A -n standby,0` or `nvme smart-log -o json`),
   manual, timeout-bounded and never run self-tests or administrative commands.
 - Exactly one process owns a profile through an advisory lock; a second instance opens the
-  database read-only and cannot alter a live recording.
+  database read-only and cannot alter a live recording, settings or benchmark history.
 - Exports are streamed to a task-owned staging file and published with a no-clobber hard link;
   cancelled or failed exports leave no final file.
 

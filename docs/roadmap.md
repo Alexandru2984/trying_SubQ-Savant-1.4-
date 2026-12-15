@@ -10,9 +10,18 @@ availability reporting. The following items are deliberately deferred.
 - Stable topology-based sensor identity with legacy favorite compatibility.
 - Recording ownership, failure handling, streaming exports and collision-safe publication.
 
+## Completed in 0.3.0
+
+- Configurable overview layout with pinning, density and chart windows.
+- Time-correct, peak-preserving live charts with bounded history.
+- Collapsible sensor groups with persisted state.
+- Native directory selection through the platform file-chooser portal, with destination
+  classification and memory/network-backed warnings.
+- Real GPUI interaction tests through the official test harness.
+- Benchmark results reloaded after restart, exported and explicitly deletable.
+
 ## Near term
 
-- **Native directory picker** for storage benchmarks and report/export destinations.
 - **Per-partition activity view** with an explicit warning about overlapping layers.
 - **Sensor groups** that collapse/expand per chip, plus pinning of individual sensors.
 

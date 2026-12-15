@@ -1,6 +1,6 @@
 [package]
 name = "hardwarescope"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Native hardware monitoring, diagnostics and benchmarking for Linux"
@@ -35,6 +35,8 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]
+# Official GPUI test harness (TestAppContext, simulated input).
+gpui = { version = "0.3.0", features = ["test-support"] }
 tempfile = "3.27.0"
 
 [profile.release]

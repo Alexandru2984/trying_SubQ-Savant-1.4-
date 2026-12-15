@@ -355,6 +355,35 @@ fn build_document(data: &ReportData, options: &ReportOptions) -> Document {
                 .collect::<Vec<_>>()
                 .join("; "),
         ));
+        let mut pci_classes: std::collections::BTreeMap<&str, usize> = Default::default();
+        for device in &inventory.pci_devices {
+            *pci_classes.entry(device.class_name.as_str()).or_insert(0) += 1;
+        }
+        entries.push((
+            "PCI devices".to_string(),
+            format!(
+                "{} devices: {}",
+                inventory.pci_devices.len(),
+                pci_classes
+                    .iter()
+                    .map(|(class, count)| format!("{class} x{count}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+        entries.push((
+            "USB devices".to_string(),
+            format!(
+                "{} devices: {}",
+                inventory.usb_devices.len(),
+                inventory
+                    .usb_devices
+                    .iter()
+                    .map(|device| format!("{} [{}]", device.topology, device.class_name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
         sections.push(Section {
             title: "Hardware inventory".to_string(),
             entries: entries

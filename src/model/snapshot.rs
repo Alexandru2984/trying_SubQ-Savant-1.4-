@@ -239,7 +239,7 @@ pub struct SensorReading {
     pub timestamp_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuVendor {
     Nvidia,
@@ -247,6 +247,7 @@ pub enum GpuVendor {
     Intel,
     Apple,
     Other,
+    #[default]
     Unknown,
 }
 
@@ -264,7 +265,7 @@ impl GpuVendor {
 }
 
 /// Static GPU inventory.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GpuInfo {
     /// Stable identifier (PCI address or NVML index/UUID) used for history.
     pub id: String,

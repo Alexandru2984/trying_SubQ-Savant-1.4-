@@ -151,14 +151,15 @@ pub fn stat_card(
     value: String,
     availability: Availability,
     accent: Rgba,
+    compact: bool,
 ) -> impl IntoElement {
     let available = availability.is_available();
     div()
         .flex()
         .flex_col()
         .gap_2()
-        .p_4()
-        .min_w(px(180.0))
+        .p(if compact { px(10.0) } else { px(16.0) })
+        .min_w(px(if compact { 150.0 } else { 180.0 }))
         .flex_1()
         .bg(theme.surface)
         .border_1()
@@ -183,7 +184,7 @@ pub fn stat_card(
         )
         .child(
             div()
-                .text_size(px(21.0))
+                .text_size(px(if compact { 18.0 } else { 21.0 }))
                 .font_family(theme.mono_font.clone())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if available {
@@ -237,8 +238,10 @@ pub fn action_button(
 ) -> impl IntoElement {
     let hover = theme.surface_hover;
     let label: SharedString = label.into();
+    let selector = label.clone();
     div()
         .id(SharedString::from(format!("action-{label}")))
+        .debug_selector(move || format!("action-{selector}"))
         .px_3()
         .py_1p5()
         .rounded_md()
@@ -285,7 +288,28 @@ pub fn chip(
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let label: SharedString = label.into();
+    chip_inner(theme, label.into(), None, active, on_click)
+}
+
+/// Chip with an explicit stable debug selector (used by interaction tests).
+pub fn tagged_chip(
+    theme: &Theme,
+    label: impl Into<SharedString>,
+    selector: impl Into<String>,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    chip_inner(theme, label.into(), Some(selector.into()), active, on_click)
+}
+
+fn chip_inner(
+    theme: &Theme,
+    label: SharedString,
+    selector: Option<String>,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let debug_label = label.clone();
     let (background, text_color) = if active {
         (theme.accent_soft, theme.accent)
     } else {
@@ -293,6 +317,10 @@ pub fn chip(
     };
     div()
         .id(SharedString::from(format!("chip-{}", label)))
+        .debug_selector(move || format!("chip-{debug_label}"))
+        .when_some(selector, |this, selector| {
+            this.debug_selector(move || selector.clone())
+        })
         .px_2p5()
         .py_1()
         .rounded_md()
@@ -321,6 +349,7 @@ pub fn nav_item(
     let accent = theme.accent;
     div()
         .id(SharedString::from(format!("nav-{}", label)))
+        .debug_selector(move || format!("nav-{marker}"))
         .flex()
         .items_center()
         .gap_3()

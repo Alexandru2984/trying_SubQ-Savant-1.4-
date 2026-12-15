@@ -404,6 +404,13 @@ impl Storage {
         )? as u64)
     }
 
+    /// Explicitly delete all stored benchmark results.
+    pub fn clear_benchmarks(&mut self) -> Result<usize, StorageError> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM benchmark_results", [])?)
+    }
+
     /// Space used by the database and its WAL/SHM companions, in bytes.
     pub fn usage_bytes(&self) -> u64 {
         if self.path.as_os_str().is_empty() {

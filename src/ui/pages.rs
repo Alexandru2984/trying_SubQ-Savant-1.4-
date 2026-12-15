@@ -13,9 +13,9 @@ use hardwarescope::model::snapshot::{DiskKind, ProcessSample, SensorCategory, Se
 use hardwarescope::model::{Availability, Unit};
 use hardwarescope::report::ReportFormat;
 use hardwarescope::storage::RecordingState;
-use hardwarescope::ui_state::{Page, ProcessSort, SensorSort};
+use hardwarescope::ui_state::{Page, ProcessSort, SensorSort, gpu_has_telemetry, select_gpu};
 
-use crate::app::HardwareScopeApp;
+use crate::app::{DestinationKind, HardwareScopeApp};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
@@ -71,9 +71,12 @@ impl HardwareScopeApp {
     }
 
     fn series(&self, id: &str) -> Vec<SeriesPoint> {
+        let window_ms = self.settings.chart_window.seconds() * 1000;
         self.histories
             .get(id)
-            .map(|history| history.downsample(140))
+            .map(|history| {
+                history.recent_downsampled(hardwarescope::model::unix_millis(), window_ms, 140)
+            })
             .unwrap_or_default()
     }
 
@@ -248,10 +251,11 @@ impl HardwareScopeApp {
     fn chart_card(
         &self,
         theme: &Theme,
-        title: &'static str,
+        title: impl Into<SharedString>,
         series: Vec<(Vec<SeriesPoint>, Rgba)>,
         legend: Vec<(&'static str, Rgba)>,
     ) -> impl IntoElement {
+        let title = title.into();
         let mut legend_row = div().flex().items_center().gap_3();
         for (label, color) in legend {
             legend_row = legend_row.child(
@@ -289,14 +293,113 @@ impl HardwareScopeApp {
 
     // ---------------------------------------------------------------- Overview
 
-    fn page_overview(&self, theme: &Theme, _cx: &mut Context<Self>) -> impl IntoElement {
-        let (cpu_temp, cpu_temp_availability) = self.cpu_temperature();
-        let gpu = self.snapshot.gpus.first();
-        let (rx, tx) = self.aggregate_network();
-        let battery = self.snapshot.batteries.first();
-        let memory_percent = self.memory_percent();
-        let swap_percent = self.swap_percent();
-        let uptime = self.uptime_seconds();
+    fn page_overview(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        use hardwarescope::config::{DashboardCard, DashboardDensity};
+
+        let gpu = select_gpu(
+            &self.snapshot.gpus,
+            self.settings.selected_gpu_id.as_deref(),
+        );
+        let compact = self.settings.dashboard_density == DashboardDensity::Compact;
+        let editing = self.view.dashboard_editing;
+
+        let mut ordered = self.settings.dashboard_cards.clone();
+        ordered.sort_by_key(|card| u8::from(!self.settings.dashboard_pinned.contains(card)));
+
+        let mut manager = div().flex().flex_col().gap_2();
+        if editing {
+            let missing: Vec<DashboardCard> = DashboardCard::ALL
+                .iter()
+                .copied()
+                .filter(|card| !self.settings.dashboard_cards.contains(card))
+                .collect();
+            if !missing.is_empty() {
+                manager = manager.child(div().flex().flex_wrap().gap_2().pt_2().children(
+                    missing.into_iter().map(|card| {
+                        tagged_chip(
+                            theme,
+                            format!("+ {}", self.tr(card.label_key())),
+                            format!("dash-add-{}", card.slug()),
+                            false,
+                            cx.listener(move |app, _, _, cx| {
+                                app.toggle_dashboard_card(card);
+                                cx.notify();
+                            }),
+                        )
+                    }),
+                ));
+            }
+            for (index, card) in self.settings.dashboard_cards.iter().copied().enumerate() {
+                let pinned = self.settings.dashboard_pinned.contains(&card);
+                manager = manager.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(11.0))
+                                .text_color(theme.text)
+                                .child(self.tr(card.label_key())),
+                        )
+                        .child(tagged_chip(
+                            theme,
+                            "PIN",
+                            format!("dash-pin-{index}"),
+                            pinned,
+                            cx.listener(move |app, _, _, cx| {
+                                app.toggle_dashboard_pin(card);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(tagged_chip(
+                            theme,
+                            "←",
+                            format!("dash-left-{index}"),
+                            false,
+                            cx.listener(move |app, _, _, cx| {
+                                app.move_dashboard_card(card, -1);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(tagged_chip(
+                            theme,
+                            "→",
+                            format!("dash-right-{index}"),
+                            false,
+                            cx.listener(move |app, _, _, cx| {
+                                app.move_dashboard_card(card, 1);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(tagged_chip(
+                            theme,
+                            self.tr("settings.remove"),
+                            format!("dash-remove-{index}"),
+                            false,
+                            cx.listener(move |app, _, _, cx| {
+                                app.toggle_dashboard_card(card);
+                                cx.notify();
+                            }),
+                        )),
+                );
+            }
+        }
+
+        let mut cards = div()
+            .flex()
+            .flex_wrap()
+            .gap(if compact { px(8.0) } else { px(12.0) });
+        for card in &ordered {
+            cards = cards.child(self.dashboard_card(*card, theme, compact));
+        }
+        if ordered.is_empty() {
+            cards = cards.child(empty_state(theme, self.tr("overview.no_cards")));
+        }
 
         div()
             .flex()
@@ -310,102 +413,54 @@ impl HardwareScopeApp {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .flex_wrap()
-                    .gap_3()
-                    .child(stat_card(
+                    .gap_2()
+                    .child(chip(
                         theme,
-                        self.tr("overview.cpu_usage"),
-                        percent_text(self.snapshot.cpu.total_usage_percent),
-                        availability_of(self.snapshot.cpu.total_usage_percent),
-                        theme.chart_cpu,
+                        if editing {
+                            self.tr("overview.done")
+                        } else {
+                            self.tr("overview.edit_layout")
+                        },
+                        editing,
+                        cx.listener(|app, _, _, cx| {
+                            app.toggle_dashboard_editing();
+                            cx.notify();
+                        }),
                     ))
-                    .child(stat_card(
+                    .child(chip(
                         theme,
-                        self.tr("overview.cpu_temperature"),
-                        self.temperature_text(cpu_temp),
-                        cpu_temp_availability,
-                        theme.danger,
+                        self.settings.chart_window.label(),
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.cycle_chart_window();
+                            cx.notify();
+                        }),
                     ))
-                    .child(stat_card(
+                    .child(chip(
                         theme,
-                        self.tr("overview.cpu_frequency"),
-                        self.snapshot
-                            .cpu
-                            .average_frequency_hz
-                            .map(|v| Unit::Hertz.format(v))
-                            .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
-                        availability_of(self.snapshot.cpu.average_frequency_hz),
-                        theme.chart_cpu,
+                        if compact { "COMPACT" } else { "COMFORTABLE" },
+                        compact,
+                        cx.listener(|app, _, _, cx| {
+                            app.cycle_dashboard_density();
+                            cx.notify();
+                        }),
                     ))
-                    .child(stat_card(
+                    .child(chip(
                         theme,
-                        self.tr("overview.memory_usage"),
-                        percent_text(memory_percent),
-                        availability_of(memory_percent),
-                        theme.chart_memory,
-                    ))
-                    .child(stat_card(
-                        theme,
-                        self.tr("overview.swap_usage"),
-                        percent_text(swap_percent),
-                        availability_of(swap_percent),
-                        theme.chart_memory,
-                    ))
-                    .child(stat_card(
-                        theme,
-                        self.tr("overview.gpu_usage"),
-                        percent_text(gpu.and_then(|gpu| gpu.utilization_percent)),
-                        availability_of(gpu.and_then(|gpu| gpu.utilization_percent)),
-                        theme.chart_gpu,
-                    ))
-                    .child(stat_card(
-                        theme,
-                        self.tr("overview.gpu_temperature"),
-                        self.temperature_text(gpu.and_then(|gpu| gpu.temperature_c)),
-                        availability_of(gpu.and_then(|gpu| gpu.temperature_c)),
-                        theme.chart_gpu,
-                    ))
-                    .child(stat_card(
-                        theme,
-                        self.tr("overview.gpu_power"),
-                        gpu.and_then(|gpu| gpu.power_watts)
-                            .map(|v| Unit::Watts.format(v))
-                            .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
-                        availability_of(gpu.and_then(|gpu| gpu.power_watts)),
-                        theme.chart_gpu,
-                    ))
-                    .child(stat_card(
-                        theme,
-                        self.tr("overview.network"),
-                        format!("↓ {}  ↑ {}", rate_text(rx), rate_text(tx)),
-                        availability_of(rx.or(tx)),
-                        theme.chart_rx,
-                    ))
-                    .child(stat_card(
-                        theme,
-                        self.tr("overview.storage_activity"),
-                        percent_text(self.storage_utilization()),
-                        availability_of(self.storage_utilization()),
-                        theme.chart_disk,
-                    ))
-                    .child(stat_card(
-                        theme,
-                        self.tr("overview.battery"),
-                        battery
-                            .and_then(|battery| battery.capacity_percent)
-                            .map(|value| format!("{value:.0} %"))
-                            .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
-                        availability_of(battery.and_then(|battery| battery.capacity_percent)),
-                        theme.warning,
-                    ))
-                    .child(stat_card(
-                        theme,
-                        self.tr("overview.uptime"),
-                        duration_text(uptime),
-                        Availability::Available,
-                        theme.success,
+                        self.tr("overview.restore_default"),
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.reset_dashboard();
+                            cx.notify();
+                        }),
                     )),
             )
+            .when(editing, |this| {
+                this.child(panel(theme).p_4().child(manager))
+            })
+            .child(cards)
             .child(
                 div()
                     .flex()
@@ -433,6 +488,74 @@ impl HardwareScopeApp {
                 ],
                 vec![("RX", theme.chart_rx), ("TX", theme.chart_tx)],
             ))
+            .child({
+                let mut row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(section_title(theme, self.tr("nav.graphics")));
+                if self.snapshot.gpus.is_empty() {
+                    row = row.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_faint)
+                            .child(self.tr("overview.no_gpu")),
+                    );
+                }
+                for sample in &self.snapshot.gpus {
+                    let name = self
+                        .inventory
+                        .gpus
+                        .iter()
+                        .find(|info| info.id == sample.id)
+                        .map(|info| info.name.clone())
+                        .unwrap_or_else(|| sample.id.clone());
+                    let active = gpu
+                        .map(|selected| selected.id == sample.id)
+                        .unwrap_or(false);
+                    let id = sample.id.clone();
+                    row = row.child(chip(
+                        theme,
+                        name,
+                        active,
+                        cx.listener(move |app, _, _, cx| {
+                            app.select_gpu(&id);
+                            cx.notify();
+                        }),
+                    ));
+                    if !gpu_has_telemetry(sample) {
+                        row = row.child(badge(
+                            theme,
+                            self.tr("gpu.runtime_suspended"),
+                            theme.warning,
+                        ));
+                    }
+                }
+                row
+            })
+            .child({
+                let mut charts = div().flex().flex_wrap().gap_3();
+                for sample in self.snapshot.gpus.iter().take(4) {
+                    let name = self
+                        .inventory
+                        .gpus
+                        .iter()
+                        .find(|info| info.id == sample.id)
+                        .map(|info| info.name.clone())
+                        .unwrap_or_else(|| sample.id.clone());
+                    charts = charts.child(self.chart_card(
+                        theme,
+                        name,
+                        vec![(
+                            self.series(&format!("gpu.{}.utilization", sample.id)),
+                            theme.chart_gpu,
+                        )],
+                        vec![("GPU %", theme.chart_gpu)],
+                    ));
+                }
+                charts
+            })
             .child(self.hardware_summary(theme))
             .child(
                 div()
@@ -440,6 +563,127 @@ impl HardwareScopeApp {
                     .text_color(theme.text_faint)
                     .child(self.tr("overview.unavailable_hint")),
             )
+    }
+
+    fn dashboard_card(
+        &self,
+        card: hardwarescope::config::DashboardCard,
+        theme: &Theme,
+        compact: bool,
+    ) -> AnyElement {
+        use hardwarescope::config::DashboardCard;
+
+        let gpu = select_gpu(
+            &self.snapshot.gpus,
+            self.settings.selected_gpu_id.as_deref(),
+        );
+        let (rx, tx) = self.aggregate_network();
+        let (label, value, availability, accent) = match card {
+            DashboardCard::CpuUsage => (
+                self.tr("overview.cpu_usage"),
+                percent_text(self.snapshot.cpu.total_usage_percent),
+                availability_of(self.snapshot.cpu.total_usage_percent),
+                theme.chart_cpu,
+            ),
+            DashboardCard::CpuTemperature => {
+                let (temperature, state) = self.cpu_temperature();
+                (
+                    self.tr("overview.cpu_temperature"),
+                    self.temperature_text(temperature),
+                    state,
+                    theme.danger,
+                )
+            }
+            DashboardCard::CpuFrequency => {
+                let frequency = self.snapshot.cpu.average_frequency_hz;
+                (
+                    self.tr("overview.cpu_frequency"),
+                    frequency
+                        .map(|value| Unit::Hertz.format(value))
+                        .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
+                    availability_of(frequency),
+                    theme.chart_cpu,
+                )
+            }
+            DashboardCard::MemoryUsage => (
+                self.tr("overview.memory_usage"),
+                percent_text(self.memory_percent()),
+                availability_of(self.memory_percent()),
+                theme.chart_memory,
+            ),
+            DashboardCard::SwapUsage => (
+                self.tr("overview.swap_usage"),
+                percent_text(self.swap_percent()),
+                availability_of(self.swap_percent()),
+                theme.chart_memory,
+            ),
+            DashboardCard::GpuUsage => {
+                let value = gpu.and_then(|sample| sample.utilization_percent);
+                (
+                    self.tr("overview.gpu_usage"),
+                    percent_text(value),
+                    availability_of(value),
+                    theme.chart_gpu,
+                )
+            }
+            DashboardCard::GpuTemperature => {
+                let value = gpu.and_then(|sample| sample.temperature_c);
+                (
+                    self.tr("overview.gpu_temperature"),
+                    self.temperature_text(value),
+                    availability_of(value),
+                    theme.chart_gpu,
+                )
+            }
+            DashboardCard::GpuPower => {
+                let value = gpu.and_then(|sample| sample.power_watts);
+                (
+                    self.tr("overview.gpu_power"),
+                    value
+                        .map(|value| Unit::Watts.format(value))
+                        .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
+                    availability_of(value),
+                    theme.chart_gpu,
+                )
+            }
+            DashboardCard::Network => (
+                self.tr("overview.network"),
+                format!("RX {} · TX {}", rate_text(rx), rate_text(tx)),
+                availability_of(rx.or(tx)),
+                theme.chart_rx,
+            ),
+            DashboardCard::StorageActivity => {
+                let value = self.storage_utilization();
+                (
+                    self.tr("overview.storage_activity"),
+                    percent_text(value),
+                    availability_of(value),
+                    theme.chart_disk,
+                )
+            }
+            DashboardCard::Battery => {
+                let value = self
+                    .snapshot
+                    .batteries
+                    .first()
+                    .and_then(|battery| battery.capacity_percent);
+                (
+                    self.tr("overview.battery"),
+                    value
+                        .map(|value| format!("{value:.0} %"))
+                        .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
+                    availability_of(value),
+                    theme.warning,
+                )
+            }
+            DashboardCard::Uptime => (
+                self.tr("overview.uptime"),
+                duration_text(self.uptime_seconds()),
+                Availability::Available,
+                theme.success,
+            ),
+        };
+        stat_card(theme, label, value, availability, accent, compact).into_any_element()
     }
 
     fn hardware_summary(&self, theme: &Theme) -> impl IntoElement {
@@ -532,6 +776,19 @@ impl HardwareScopeApp {
                 self.tr("nav.sensors"),
                 format!("{} hwmon chips", self.inventory.sensor_chips.len()),
                 sensor_chips.join(", "),
+            ),
+            (
+                self.tr("nav.motherboard"),
+                self.inventory
+                    .dmi
+                    .board_name
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".to_string()),
+                self.inventory
+                    .dmi
+                    .bios_version
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".to_string()),
             ),
         ];
         let mut grid = div().flex().flex_wrap().gap_3();
@@ -2032,6 +2289,26 @@ impl HardwareScopeApp {
                 }),
             ))
             .child(div().w(px(8.0)))
+            .child(tagged_chip(
+                theme,
+                self.tr("sensors.expand_all"),
+                "sensors-expand-all",
+                false,
+                cx.listener(|app, _, _, cx| {
+                    app.expand_all_sensor_groups();
+                    cx.notify();
+                }),
+            ))
+            .child(tagged_chip(
+                theme,
+                self.tr("sensors.collapse_all"),
+                "sensors-collapse-all",
+                false,
+                cx.listener(|app, _, _, cx| {
+                    app.collapse_all_sensor_groups();
+                    cx.notify();
+                }),
+            ))
             .child(chip(
                 theme,
                 self.tr("sensors.reset_statistics"),
@@ -2068,8 +2345,55 @@ impl HardwareScopeApp {
         if visible.is_empty() {
             table = table.child(empty_state(theme, self.tr("sensors.no_sensors")));
         }
+        let mut groups: Vec<(String, Vec<&SensorReading>)> = Vec::new();
         for sensor in visible.iter().take(400) {
-            table = table.child(self.sensor_row(theme, sensor, cx));
+            match groups.iter_mut().find(|(chip, _)| chip == &sensor.chip) {
+                Some((_, list)) => list.push(sensor),
+                None => groups.push((sensor.chip.clone(), vec![sensor])),
+            }
+        }
+        for (chip, list) in groups {
+            let collapsed = self.settings.collapsed_sensor_groups.contains(&chip);
+            let group_chip = chip.clone();
+            table = table.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_2()
+                    .mt_2()
+                    .border_b_1()
+                    .border_color(theme.border_strong)
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent)
+                            .child(chip.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(format!("{} sensors", list.len())),
+                    )
+                    .child(div().flex_1())
+                    .child(tagged_chip(
+                        theme,
+                        if collapsed { "EXPAND" } else { "COLLAPSE" },
+                        format!("group-{chip}"),
+                        collapsed,
+                        cx.listener(move |app, _, _, cx| {
+                            app.toggle_sensor_group(&group_chip);
+                            cx.notify();
+                        }),
+                    )),
+            );
+            if !collapsed {
+                for sensor in list {
+                    table = table.child(self.sensor_row(theme, sensor, cx));
+                }
+            }
         }
 
         div()
@@ -2107,6 +2431,10 @@ impl HardwareScopeApp {
             .child(
                 div()
                     .id(SharedString::from(format!("fav-{}", sensor.id)))
+                    .debug_selector({
+                        let id = sensor.id.clone();
+                        move || format!("fav-{id}")
+                    })
                     .size(px(10.0))
                     .rounded_sm()
                     .cursor_pointer()
@@ -2175,6 +2503,10 @@ impl HardwareScopeApp {
             .child(
                 div()
                     .id(SharedString::from(format!("hide-{}", sensor.id)))
+                    .debug_selector({
+                        let id = sensor.id.clone();
+                        move || format!("hide-{id}")
+                    })
                     .w(px(50.0))
                     .text_size(px(9.5))
                     .font_family(theme.mono_font.clone())
@@ -2746,39 +3078,144 @@ impl HardwareScopeApp {
         }
 
         let storage_controls = workload.is_storage().then(|| {
+            let destination = self.settings.benchmark_directory.clone();
+            let info = destination
+                .as_deref()
+                .map(hardwarescope::destination::inspect);
+            let mut container = div().flex().flex_col().gap_2().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(section_title(
+                        theme,
+                        self.tr("destination.applies_benchmark"),
+                    ))
+                    .child(action_button(
+                        theme,
+                        self.tr("destination.choose"),
+                        cx.listener(|app, _, _, cx| {
+                            app.prompt_destination(DestinationKind::Benchmark, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted)
+                            .child(
+                                destination
+                                    .as_ref()
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_else(|| self.tr("destination.none").to_string()),
+                            ),
+                    ),
+            );
+            if let Some(info) = info {
+                container = container.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(kv_value(
+                            theme,
+                            self.tr("destination.filesystem"),
+                            info.filesystem
+                                .clone()
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            self.tr("destination.mount"),
+                            info.mount_point
+                                .as_ref()
+                                .map(|path| path.display().to_string())
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            self.tr("destination.device"),
+                            info.device.clone().unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            self.tr("destination.available"),
+                            info.available_bytes
+                                .map(|value| Unit::Bytes.format(value as f64))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        )),
+                );
+                if info.memory_backed {
+                    container = container.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.warning)
+                            .child(self.tr("destination.warning_memory")),
+                    );
+                }
+                if info.network_backed {
+                    container = container.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.warning)
+                            .child(self.tr("destination.warning_network")),
+                    );
+                }
+            }
+            container
+        });
+
+        let mut results = div().flex().flex_col().gap_3().child(
             div()
                 .flex()
                 .items_center()
-                .flex_wrap()
                 .gap_2()
-                .child(section_title(
-                    theme,
-                    self.tr("benchmarks.destination_directory"),
-                ))
                 .child(
                     div()
-                        .font_family(theme.mono_font.clone())
-                        .text_size(px(10.5))
-                        .text_color(theme.text_muted)
-                        .child(std::env::temp_dir().display().to_string()),
+                        .text_size(px(10.0))
+                        .text_color(theme.text_faint)
+                        .child(format!("{} saved", self.benchmark.results.len())),
                 )
+                .child(div().flex_1())
                 .child(chip(
                     theme,
-                    if self.benchmark.storage_confirmed {
-                        "CONFIRMED"
-                    } else {
-                        "CONFIRM"
-                    },
-                    self.benchmark.storage_confirmed,
+                    "CSV",
+                    false,
                     cx.listener(|app, _, _, cx| {
-                        app.benchmark.storage_confirmed = !app.benchmark.storage_confirmed;
+                        app.export_benchmarks(ReportFormat::Csv);
                         cx.notify();
                     }),
                 ))
-                .child(file_chips)
-        });
-
-        let mut results = div().flex().flex_col().gap_3();
+                .child(chip(
+                    theme,
+                    "JSON",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.export_benchmarks(ReportFormat::Json);
+                        cx.notify();
+                    }),
+                ))
+                .child(chip(
+                    theme,
+                    if app_delete_armed(self) {
+                        self.tr("benchmarks.confirm_delete")
+                    } else {
+                        self.tr("benchmarks.delete_all")
+                    },
+                    app_delete_armed(self),
+                    cx.listener(|app, _, _, cx| {
+                        if app.view.benchmark_delete_armed {
+                            app.view.benchmark_delete_armed = false;
+                            app.clear_benchmark_history();
+                        } else {
+                            app.view.benchmark_delete_armed = true;
+                        }
+                        cx.notify();
+                    }),
+                )),
+        );
         if self.benchmark.results.is_empty() {
             results = results.child(empty_state(theme, self.tr("benchmarks.no_results")));
         }
@@ -2908,6 +3345,42 @@ impl HardwareScopeApp {
                             .child(thread_chips),
                     )
                     .when_some(storage_controls, |this, controls| this.child(controls))
+                    .when(workload.is_storage(), |this| {
+                        this.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(chip(
+                                    theme,
+                                    if self.benchmark.storage_confirmed {
+                                        self.tr("destination.confirmed")
+                                    } else {
+                                        self.tr("destination.confirm")
+                                    },
+                                    self.benchmark.storage_confirmed,
+                                    cx.listener(|app, _, _, cx| {
+                                        app.benchmark.storage_confirmed =
+                                            !app.benchmark.storage_confirmed;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(theme.text_faint)
+                                        .child(format!(
+                                            "{}: {}",
+                                            self.tr("destination.estimated_write"),
+                                            Unit::Bytes.format(
+                                                (self.benchmark.file_mb * 2 * 1024 * 1024) as f64
+                                            )
+                                        )),
+                                )
+                                .child(file_chips),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -3191,6 +3664,37 @@ impl HardwareScopeApp {
                     }),
             )
             .child(
+                panel(theme)
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(section_title(theme, self.tr("destination.applies_export")))
+                    .child(action_button(
+                        theme,
+                        self.tr("destination.choose"),
+                        cx.listener(|app, _, _, cx| {
+                            app.prompt_destination(DestinationKind::Export, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(
+                                self.settings
+                                    .export_directory
+                                    .as_ref()
+                                    .map(|path| path.display().to_string())
+                                    .unwrap_or_else(|| self.tr("destination.none").to_string()),
+                            ),
+                    ),
+            )
+            .child(
                 self.panel_with(
                     theme,
                     "history.sessions",
@@ -3309,6 +3813,37 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(section_title(theme, self.tr("destination.applies_report")))
+                            .child(action_button(
+                                theme,
+                                self.tr("destination.choose"),
+                                cx.listener(|app, _, _, cx| {
+                                    app.prompt_destination(DestinationKind::Report, cx);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted)
+                                    .child(
+                                        self.settings
+                                            .report_directory
+                                            .as_ref()
+                                            .map(|path| path.display().to_string())
+                                            .unwrap_or_else(|| {
+                                                self.tr("destination.none").to_string()
+                                            }),
+                                    ),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -3470,12 +4005,13 @@ impl HardwareScopeApp {
                                 5 => app.cycle_data_unit(),
                                 6 => {
                                     app.settings.history_window_points =
-                                        if app.settings.history_window_points >= 3600 {
+                                        if app.settings.history_window_points >= 7200 {
                                             300
                                         } else {
                                             app.settings.history_window_points * 2
                                         };
                                     app.settings.validate();
+                                    app.resize_histories();
                                 }
                                 7 => {
                                     app.settings.recording_retention_days =
@@ -3635,6 +4171,10 @@ impl HardwareScopeApp {
                 ),
             )
     }
+}
+
+fn app_delete_armed(app: &HardwareScopeApp) -> bool {
+    app.view.benchmark_delete_armed
 }
 
 fn kv_value(theme: &Theme, key: &'static str, value: String) -> impl IntoElement {

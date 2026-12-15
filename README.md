@@ -18,27 +18,27 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.2.0
+## Implemented in 0.3.0
 
 | Area | What is implemented |
 | --- | --- |
-| Workspace | One native GPUI window, collapsible sidebar, 15 sections, dark/light/system theme, English/Romanian localization |
+| Workspace | One native GPUI window, collapsible sidebar, 15 sections, dark/light/system theme, English/Romanian localization, configurable overview cards with pinning/reordering/density/chart window, multi-GPU selection with remembered choice |
 | CPU | Inventory, topology, caches, flags, per-logical-processor utilization, frequencies, load average, context switches/interrupts |
 | Memory | `MemAvailable`-based usage, cache/reclaimable accounting, swap, swap activity, PSI pressure |
 | Storage | Block-device inventory, partitions and mounts, diskstats activity with fixed 512-byte sector semantics, latency and utilization, manual read-only SMART/NVMe health |
 | Network | Interface inventory, link state/speed/MTU, delta-based throughput, errors and drops; no packet contents or addresses |
-| Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, topology-based stable identities with legacy-favorite compatibility, min/max/avg, favorites and hiding |
+| Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, topology-based stable identities with legacy-favorite compatibility, collapsible device groups, min/max/avg, favorites and hiding |
 | Graphics | DRM/PCI inventory, AMD/Intel hwmon telemetry, NVIDIA NVML telemetry with a conservative no-wake policy |
 | Devices | PCI inventory (class, driver, NUMA, IOMMU group, PCIe link) and USB inventory (topology, class, speed, power); manual refresh for hotplug |
 | Power | Battery/AC state, estimates clearly labeled, RAPL domains with wraparound-safe average power |
 | Processes | Read-only `/proc` monitor, searchable/sortable, virtualized rows, per-core CPU scale |
 | Sampling | Central worker, monotonic timing, newest-snapshot slot with replacement counters, per-collector freshness, pause/resume, configurable interval |
 | Charts | Live multi-series line/area charts drawn with GPUI canvas; gaps are not interpolated |
-| History | Bounded in-memory ring buffers; optional SQLite recording through a dedicated writer thread, profile ownership lock, versioned schema, batching, interrupted-session recovery, streaming exports and collision-safe file publication |
-| Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, safe file-based storage; explicit start, progress, cancellation, aggregate memory limits |
+| History | Bounded in-memory ring buffers with time-windowed charts; optional SQLite recording through a dedicated writer thread, profile ownership lock, versioned schema, batching, interrupted-session recovery, streaming exports and collision-safe file publication |
+| Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, safe file-based storage; explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
-| CLI | `inventory`, `snapshot`, `metrics`, `collectors` reusing the same collectors as the GUI |
-| Tests | 182 automated tests: parsers, calculations, storage lifecycle, recording ownership, export safety, SMART, PCI/USB, reports, alerts, benchmarks, UI state and localization |
+| CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
+| Tests | 209 automated tests (194 library + 15 binary), including 11 real GPUI interaction tests through the official TestAppContext harness, covering parsers, calculations, storage lifecycle, recording ownership, export safety, SMART, PCI/USB, reports, alerts, benchmarks, UI state and localization |
 
 ## Not implemented / explicitly deferred
 
@@ -46,9 +46,10 @@ These are documented limitations, not hidden placeholders:
 
 - GPU compute benchmarks and any additional rendering framework.
 - Windows, macOS and FreeBSD collectors.
-- A native directory picker for storage benchmarks (the system temporary directory must be
-  explicitly confirmed before a run), and for report/export destinations.
-- Customizable dashboard layout, chart hover inspection and GPUI render-level tests.
+- Chart hover inspection, dedicated metric-inspection panels, SVG navigation icons, tray
+  integration and a compact always-on-top monitoring window.
+- CPU idle-state/throttling/vulnerability diagnostics and automatic hotplug events.
+- Full IME-aware text input and a complete runtime localization audit.
 - Full accessibility-standard conformance (basic focus and keyboard search exist; no audit has
   been performed).
 - IME/complex-script text input in the search field (ASCII/Latin keyboard input only).
@@ -271,6 +272,10 @@ awake, which is why suspended GPUs are skipped by default.
   required commands to root, so the result is often `permission_restricted`; no elevation path
   exists.
 - USB hotplug is reflected after an explicit device-inventory refresh, not by a udev watcher.
+- The native directory chooser depends on the desktop's XDG file-chooser portal; a validated
+  path fallback is not yet exposed.
+- Storage benchmarks use only a directory the user explicitly selects and confirms; `/tmp` is
+  labeled as memory-backed when it is tmpfs.
 - Battery health and remaining time are estimates derived from kernel values.
 - The system theme is resolved from `GTK_THEME`/`COLORFGBG` with a dark fallback, because no
   reliable portal-independent query is used yet.

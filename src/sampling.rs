@@ -27,6 +27,7 @@ pub enum SamplingCommand {
     Pause,
     Resume,
     SetGpuPolicy(GpuPollingPolicy),
+    SetConfig(SamplingConfig),
     StartRecording(RecordingFeed),
     StopRecording,
     SetRecordingPaused(bool),
@@ -103,6 +104,11 @@ impl SamplingEngine {
         let _ = self.commands.send(SamplingCommand::SetGpuPolicy(policy));
     }
 
+    /// Reconfigure cadence in place. Recording and collector state are kept.
+    pub fn set_config(&mut self, config: SamplingConfig) {
+        let _ = self.commands.send(SamplingCommand::SetConfig(config));
+    }
+
     /// Begin forwarding snapshots to a recording writer.
     pub fn start_recording(&mut self, feed: RecordingFeed) {
         let _ = self.commands.send(SamplingCommand::StartRecording(feed));
@@ -156,7 +162,7 @@ fn publish(
 
 fn run_worker(
     mut sampler: Sampler,
-    config: SamplingConfig,
+    mut config: SamplingConfig,
     latest: Arc<Mutex<Option<Snapshot>>>,
     commands: Receiver<SamplingCommand>,
     replaced: Arc<AtomicU64>,
@@ -179,6 +185,7 @@ fn run_worker(
             Ok(SamplingCommand::Pause) => paused = true,
             Ok(SamplingCommand::Resume) => paused = false,
             Ok(SamplingCommand::SetGpuPolicy(policy)) => sampler.set_gpu_policy(policy),
+            Ok(SamplingCommand::SetConfig(new_config)) => config = new_config,
             Ok(SamplingCommand::StartRecording(feed)) => {
                 recording = Some(feed);
                 recording_paused = false;
@@ -284,7 +291,10 @@ mod tests {
             RecordingSession::start(&database, "engine", 250, Duration::from_millis(500)).unwrap();
         engine.start_recording(session.feed());
         // Deliberately never call try_latest: recording must not depend on it.
-        std::thread::sleep(Duration::from_millis(1200));
+        std::thread::sleep(Duration::from_millis(800));
+        // Reconfiguring cadence must not detach the recording.
+        engine.set_config(SamplingConfig::validated(250, 1, 1));
+        std::thread::sleep(Duration::from_millis(800));
         engine.stop_recording();
         let status = session.stop();
         engine.shutdown();

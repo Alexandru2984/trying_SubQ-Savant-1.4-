@@ -1,107 +1,81 @@
 # Milestone checklist
 
-Recovery point for the 0.2.0 development effort. Resume from this file and the working tree
-instead of rereading the repository.
+Recovery point for the 0.3.0 development effort. Resume from this file and the working tree.
 
 ## Project state
 
-- Application: HardwareScope **0.2.0**
+- Application: HardwareScope **0.3.0**
 - Branch: `main`
 - Repository: `Alexandru2984/trying_SubQ-Savant-1.4-`
 - Toolchain: Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0)
 - GUI: GPUI 0.3.0 + gpui_platform 0.3.0
-- Starting commit for 0.2.0: `6a216ce`
-- Last fully CI-verified code commit from 0.1.0: `471422b` (run `49429764592`)
+- Starting commit for 0.3.0: `2c5ba04`
+- Previous verified code commit: `41d72cc` (CI run `49439587524`, passed)
 
-## Phase A - correctness and reliability: complete
+## Phase A - residual correctness: complete
 
-- [x] **HS-01 recording ownership**: `Storage::open` no longer mutates recording lifecycle;
-  `recover_interrupted_sessions` is explicit. A `flock` profile lock gives one owner;
-  secondary instances open the database read-only. Tests cover multiple connections, read-only
-  writes, ownership contention and isolated profiles.
-- [x] **HS-02 recording failures**: `RecordingWriter::flush` retains buffered samples on error.
-  Recording runs on a dedicated writer thread with a bounded queue, short SQLite busy timeout,
-  bounded retries and an explicit failed state shown in the UI. Tests cover injected write
-  failure, lock contention, queue overflow and shutdown.
-- [x] **HS-03 export publication**: `export::publish_with` writes to a unique staging file and
-  publishes with a no-clobber hard link. Reports and session exports use it. Tests cover
-  repeated exports, concurrent publication, failure cleanup, Unicode names and cancellation.
-- [x] **HS-04 sampling semantics**: the live channel is a newest-snapshot slot (older
-  unconsumed snapshots are replaced and counted). Recording is fed from the sampling worker
-  through its own bounded queue, independent of UI consumption. Tested without UI draining.
-- [x] **HS-05 collector cadence**: GPU and process results are preserved between scheduled
-  ticks, with per-collector timestamps and freshness flags. Stale GPU state is not flattened
-  as new observations. Tests cover different cadences.
-- [x] **HS-06 shutdown**: benchmark, export, SMART, recording and sampling workers are owned
-  and joined. Disconnected benchmark channels are surfaced instead of leaving a permanent
-  "running" state. Benchmark cancellation and sampling shutdown are tested.
-- [x] **HS-07 memory benchmark safety**: aggregate allocation (both latency vectors, both copy
-  buffers) is checked against limits and `MemAvailable`; allocation is fallible; unknown
-  availability refuses to run. Tested with tiny limits and impossible allocations.
-- [x] **HS-08 historical export**: samples stream from SQLite in bounded batches; CSV and JSON
-  are written progressively; cancellation removes the staging file; progress counts written
-  rows. Tested with 1200-row sessions.
-- [x] **HS-09 settings persistence**: unique `create_new` temporary file, `fsync`, atomic
-  rename, no symlink following. Tested with concurrent saves, failure preservation and a
-  symlinked destination.
-- [x] **HS-10 UI updates**: the ticker notifies only when state changed; benchmark progress
-  still redraws while running. Measured (see report): the effect is below run-to-run noise, so
-  no improvement is claimed beyond the logical reduction.
+- [x] **Recording continuity**: changing the sampling interval reconfigures the running engine (`SetConfig`) instead of recreating it. Recording stays attached. Covered by `recording_continues_when_the_ui_never_reads` (now reconfigures mid-recording).
+- [x] **Background inventory refresh**: collection runs on a worker thread; repeated requests are refused; result applied in `poll`; worker joined on shutdown.
+- [x] **SMART subprocess lifecycle**: own process group, timeout and cancellation kill only that group, bounded output, bounded reader joins (detached if a descendant holds a pipe), failed spawn reported. Tests cover timeout, cancellation, successful output and truncation.
+- [x] **Profile ownership**: secondary instances open the database read-only and refuse settings persistence, recording changes and benchmark-history writes. GPUI test `secondary_instance_does_not_persist_settings`.
+- [x] **Multi-GPU selection**: remembered PCI-based selection, fallback to the first adapter with telemetry, valid-zero distinction, per-GPU charts, runtime-suspended badge. Tests in `ui_state` and GPUI.
 
-## Phase B - hardware coverage
+## Phase B - professional interface: partially complete
 
-- [x] SMART/NVMe health through manual, read-only `smartctl`/`nvme` queries; JSON fixtures for
-  healthy, degraded, ATA, malformed, permission-restricted and nvme-cli responses.
-- [x] PCI inventory (class, driver, NUMA, IOMMU group, PCIe link).
-- [x] USB inventory (topology, class, speed, power, driver, hub relation).
-- [x] Stable sensor identity from device topology with legacy favorite compatibility.
-- [x] SHA-256 workload added; the previous "hash" workload is now accurately named FNV-1a.
-- [ ] CPU idle states, throttling counters and vulnerability mitigations: not implemented.
-- [ ] Full GPU vendor matrix: NVIDIA telemetry intentionally skipped while suspended; Intel
-  not available on this machine.
+- [x] Configurable overview (add/remove/reorder/pin, density, chart window, restore defaults, persistence).
+- [x] Time-based charts (real elapsed timestamps, peak-preserving downsampling, gaps preserved, bounded history, coherent resizing).
+- [x] Collapsible sensor groups with persisted state and expand/collapse all.
+- [x] Native directory selection through the XDG file-chooser portal (GPUI `prompt_for_paths`), with destination classification (filesystem, mount, device, capacity, memory/network-backed).
+- [x] GPUI interaction test harness (official `test-support` feature, `TestAppContext`).
+- [ ] Chart crosshair/hover inspection and dedicated metric-inspection panel.
+- [ ] SVG navigation icons (typographic markers remain).
+- [ ] Full text input (selection, clipboard, IME).
+- [ ] Responsive visual audit across window sizes.
 
-## Phase C/D - partial, explicitly documented
+## Phase C - historical analysis and productivity: partial
 
-- [x] Sensor search, sort, favorites, hiding, min/max/avg, per-sensor identity, reset stats.
-- [x] Recording pause/resume, pagination, streaming CSV/JSON export, explicit deletion.
-- [x] Alert rules with threshold/hysteresis/duration/cooldown, enable, delete, bounded history.
-- [ ] Collapsible sensor groups, expand/collapse all, pinned sensors, copy values, per-sensor
-  chart view.
-- [ ] Customizable overview layout and chart hover inspection.
-- [ ] Native file/directory picker (storage benchmarks still require confirming the temporary
-  directory).
-- [ ] SVG navigation icons, richer text input (selection, clipboard), full localization audit.
-- [ ] GPUI render-level interaction tests.
-- [ ] Desktop notifications for alerts.
+- [x] Recording pause/resume, pagination, CSV/JSON streaming exports, explicit deletion.
+- [x] Benchmark results reloaded from SQLite after restart, CSV/JSON export, explicit two-step deletion.
+- [x] Alert rule add/enable/threshold adjustment/delete with bounded history.
+- [ ] Opening a recorded session in interactive charts, session comparison, metric selection before recording.
+- [ ] Alert acknowledgment and optional desktop notifications.
+- [ ] Tray integration and compact monitoring window.
 
-## Verification
+## Phase D - diagnostics and benchmarks: partial
 
-- Automated tests: 178 library + 4 binary = **182**, zero failed, zero ignored.
-- `cargo fmt --check`, `cargo clippy -D warnings`, release build: pass.
-- Native window launch: verified for 10 s without errors.
-- Real hardware: CPU/memory/sensors/battery/disk cross-checked; PCI 45 and USB 11 match
-  `lspci`/`lsusb`; SMART query reports `permission_restricted` without data, as expected
-  without root.
-- CI: run `49439587524` on `41d72cc` passed.
+- [x] Storage activity/inventory hierarchy summary, SMART health table, PCI/USB inventory and report inclusion.
+- [x] SHA-256 and accurately named FNV-1a workloads (from 0.2.0).
+- [ ] CPU idle-state/throttling/vulnerability diagnostics.
+- [ ] Automatic hotplug events (explicit refresh only).
+- [ ] Additional compression and random storage workloads.
+- [ ] Benchmark compatibility-aware comparison UI.
+
+## Phase E - verification
+
+- [x] 209 automated tests: 194 library + 15 binary (11 GPUI interaction tests).
+- [x] Formatting, Clippy with warnings denied, Release build.
+- [x] Native GPUI startup smoke verification.
+- [x] Real-hardware cross-checks (CPU, memory, sensors, battery, PCI, USB; SMART permission limitation).
+- [x] Long-running performance measurement (3 minutes).
+- [ ] Final CI run for the pushed commit.
 
 ## Deferred / blocked, with reasons
 
 | Item | Reason |
 | --- | --- |
-| Elevated SMART data | Requires root; the application never requests elevation. |
+| Real SMART values | Requires root; the application never requests elevation. Permission-restricted path verified. |
 | NVIDIA live telemetry | Discrete GPU runtime-suspended; conservative policy intentionally skips it. |
-| Native file picker | GPUI has no built-in dialog; a validated path entry is the documented fallback. |
-| GPUI render tests | No TestAppContext harness is configured; pure UI-state tests are used instead. |
-| Custom dashboard / chart hover | Remaining Phase C scope, not completed in this milestone. |
+| Chart hover | Requires per-chart pointer state; not completed in this milestone. |
+| Tray / compact window / desktop notifications | Optional platform features not completed; no desktop settings were changed. |
+| GPU benchmark | No defensible workload without extra compute infrastructure. |
 
 ## Key decisions
 
-- One profile owner via `flock`; secondary instances are read-only for recordings.
-- Recording decoupled from the UI through a bounded queue and writer thread.
-- Newest-snapshot slot instead of a lossy multi-entry channel.
-- Sensor IDs use a device-topology hash; legacy favorite keys are migrated on toggle.
-- SMART is manual and per device; no polling and no elevation.
-- No project license was chosen.
+- Reconfigure the existing sampling engine instead of restarting it, to protect recording.
+- One profile owner via `flock`; secondary instances are read-only for persistent state.
+- Directory selection via the platform portal, never a silent temporary-directory substitution.
+- GPUI interaction tests are real entity-level tests with simulated input, not selector-existence checks.
+- Project license remains undecided.
 
 ## Recovery instructions
 

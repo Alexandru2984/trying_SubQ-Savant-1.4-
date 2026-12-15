@@ -10,7 +10,8 @@
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -72,6 +73,7 @@ struct ToolOutput {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     timed_out: bool,
+    cancelled: bool,
 }
 
 fn read_bounded(mut reader: impl Read) -> Vec<u8> {
@@ -93,7 +95,41 @@ fn read_bounded(mut reader: impl Read) -> Vec<u8> {
     output
 }
 
-fn run_tool(tool: &Path, args: &[&str]) -> ToolOutput {
+/// Terminate only the process group created for this child.
+fn kill_child_group(child: &mut Child) {
+    let pid = child.id() as i32;
+    // SAFETY: the child was spawned with `process_group(0)`, so `-pid` names
+    // exactly its own group. No unrelated process is signalled.
+    unsafe {
+        libc::kill(-pid, libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn join_reader(
+    receiver: std::sync::mpsc::Receiver<Vec<u8>>,
+    handle: std::thread::JoinHandle<()>,
+) -> Vec<u8> {
+    match receiver.recv_timeout(Duration::from_millis(500)) {
+        Ok(data) => {
+            let _ = handle.join();
+            data
+        }
+        // A descendant may still hold the inherited pipe. The reader thread
+        // is detached rather than blocking application shutdown forever.
+        Err(_) => Vec::new(),
+    }
+}
+
+fn run_tool(
+    tool: &Path,
+    args: &[&str],
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+) -> ToolOutput {
+    use std::os::unix::process::CommandExt as _;
+
     let child = Command::new(tool)
         .args(args)
         .stdin(Stdio::null())
@@ -101,6 +137,8 @@ fn run_tool(tool: &Path, args: &[&str]) -> ToolOutput {
         .stderr(Stdio::piped())
         .env_clear()
         .env("LC_ALL", "C")
+        // Own process group so a timeout can terminate descendants too.
+        .process_group(0)
         .spawn();
     let mut child = match child {
         Ok(child) => child,
@@ -110,43 +148,57 @@ fn run_tool(tool: &Path, args: &[&str]) -> ToolOutput {
                 stdout: Vec::new(),
                 stderr: error.to_string().into_bytes(),
                 timed_out: false,
+                cancelled: false,
             };
         }
     };
-    let stdout = child
-        .stdout
-        .take()
-        .map(|pipe| std::thread::spawn(move || read_bounded(pipe)));
-    let stderr = child
-        .stderr
-        .take()
-        .map(|pipe| std::thread::spawn(move || read_bounded(pipe)));
-    let deadline = Instant::now() + TOOL_TIMEOUT;
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    let stdout_handle = child.stdout.take().map(|pipe| {
+        std::thread::spawn(move || {
+            let _ = stdout_tx.send(read_bounded(pipe));
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|pipe| {
+        std::thread::spawn(move || {
+            let _ = stderr_tx.send(read_bounded(pipe));
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
     let mut timed_out = false;
+    let mut cancelled = false;
     let status = loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            cancelled = true;
+            kill_child_group(&mut child);
+            break None;
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
                     timed_out = true;
+                    kill_child_group(&mut child);
                     break None;
                 }
-                std::thread::sleep(Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(20));
             }
             Err(_) => break None,
         }
     };
+    let stdout = stdout_handle
+        .map(|handle| join_reader(stdout_rx, handle))
+        .unwrap_or_default();
+    let stderr = stderr_handle
+        .map(|handle| join_reader(stderr_rx, handle))
+        .unwrap_or_default();
     ToolOutput {
         status,
-        stdout: stdout
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default(),
-        stderr: stderr
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default(),
+        stdout,
+        stderr,
         timed_out,
+        cancelled,
     }
 }
 
@@ -473,6 +525,11 @@ pub fn parse_nvme_json(
 
 /// Query one block device. Returns a fully described result in every case.
 pub fn query_smart(device: &str) -> SmartData {
+    query_smart_with_cancel(device, None)
+}
+
+/// Cancellable SMART query used by the application worker.
+pub fn query_smart_with_cancel(device: &str, cancel: Option<&AtomicBool>) -> SmartData {
     let now = unix_millis();
     if let Err(error) = validate_block_device(device) {
         return SmartData {
@@ -484,7 +541,21 @@ pub fn query_smart(device: &str) -> SmartData {
         };
     }
     if let Some(tool) = smartctl_path() {
-        let output = run_tool(&tool, &["-j", "-H", "-A", "-n", "standby,0", device]);
+        let output = run_tool(
+            &tool,
+            &["-j", "-H", "-A", "-n", "standby,0", device],
+            TOOL_TIMEOUT,
+            cancel,
+        );
+        if output.cancelled {
+            return SmartData {
+                device: device.to_string(),
+                queried_at_ms: now,
+                availability: Availability::TemporarilyUnavailable,
+                error: Some("query cancelled".to_string()),
+                ..Default::default()
+            };
+        }
         if output.timed_out {
             return SmartData {
                 device: device.to_string(),
@@ -504,7 +575,21 @@ pub fn query_smart(device: &str) -> SmartData {
         );
     }
     if let Some(tool) = nvme_path() {
-        let output = run_tool(&tool, &["smart-log", "-o", "json", device]);
+        let output = run_tool(
+            &tool,
+            &["smart-log", "-o", "json", device],
+            TOOL_TIMEOUT,
+            cancel,
+        );
+        if output.cancelled {
+            return SmartData {
+                device: device.to_string(),
+                queried_at_ms: now,
+                availability: Availability::TemporarilyUnavailable,
+                error: Some("query cancelled".to_string()),
+                ..Default::default()
+            };
+        }
         if output.timed_out {
             return SmartData {
                 device: device.to_string(),
@@ -683,6 +768,52 @@ mod tests {
                 .iter()
                 .any(|note| note.contains("not an overall health verdict"))
         );
+    }
+
+    #[test]
+    fn bounded_output_discards_the_excess() {
+        let data = vec![b'x'; MAX_TOOL_OUTPUT + 4096];
+        let output = read_bounded(std::io::Cursor::new(data));
+        assert_eq!(output.len(), MAX_TOOL_OUTPUT);
+    }
+
+    #[test]
+    fn tool_timeout_kills_the_owned_process_group() {
+        let started = Instant::now();
+        let output = run_tool(
+            Path::new("/bin/sleep"),
+            &["10"],
+            Duration::from_millis(100),
+            None,
+        );
+        assert!(output.timed_out);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn tool_cancellation_is_honored() {
+        let cancel = AtomicBool::new(true);
+        let started = Instant::now();
+        let output = run_tool(
+            Path::new("/bin/sleep"),
+            &["10"],
+            Duration::from_secs(5),
+            Some(&cancel),
+        );
+        assert!(output.cancelled);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn successful_tool_output_is_captured() {
+        let output = run_tool(
+            Path::new("/bin/echo"),
+            &["hello"],
+            Duration::from_secs(2),
+            None,
+        );
+        assert!(output.status.is_some());
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "hello");
     }
 
     #[test]
