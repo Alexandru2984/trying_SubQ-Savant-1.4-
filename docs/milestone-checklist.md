@@ -89,3 +89,7 @@ profile ownership and recording reliability.
 3. Continue with the first **Not done** mandatory gate, beginning with interactive chart
    inspection or workspace profiles.
 4. Run the full suite before declaring any further milestone complete.
+
+## CI recovery
+
+- `de95a8a` (deterministic recording test): CI run `49553183761` passed.
