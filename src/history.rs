@@ -249,6 +249,7 @@ pub struct BucketAggregator {
     max: Option<SeriesPoint>,
     last: Option<SeriesPoint>,
     any_valid: bool,
+    first_missing: Option<SeriesPoint>,
     first: Option<SeriesPoint>,
     output: Vec<SeriesPoint>,
 }
@@ -262,6 +263,7 @@ impl BucketAggregator {
             max: None,
             last: None,
             any_valid: false,
+            first_missing: None,
             first: None,
             output: Vec::new(),
         }
@@ -277,6 +279,9 @@ impl BucketAggregator {
             self.first = Some(point);
         }
         self.last = Some(point);
+        if point.value.is_none() && self.first_missing.is_none() {
+            self.first_missing = Some(point);
+        }
         if let Some(value) = point.value.filter(|value| value.is_finite()) {
             self.any_valid = true;
             if self
@@ -299,17 +304,19 @@ impl BucketAggregator {
             return;
         }
         if self.any_valid {
+            let mut points = Vec::with_capacity(3);
             if let (Some(min), Some(max)) = (self.min, self.max) {
-                if min.at_ms <= max.at_ms {
-                    self.output.push(min);
-                    if max.at_ms != min.at_ms {
-                        self.output.push(max);
-                    }
-                } else {
-                    self.output.push(max);
-                    self.output.push(min);
+                points.push(min);
+                if max.at_ms != min.at_ms {
+                    points.push(max);
                 }
             }
+            // A mixed bucket keeps an explicit missing marker as well.
+            if let Some(missing) = self.first_missing {
+                points.push(missing);
+            }
+            points.sort_by_key(|point| point.at_ms);
+            self.output.extend(points);
         } else if let Some(last) = self.last {
             self.output.push(SeriesPoint {
                 at_ms: last.at_ms,
@@ -321,6 +328,7 @@ impl BucketAggregator {
         self.max = None;
         self.last = None;
         self.any_valid = false;
+        self.first_missing = None;
     }
 
     /// First and last raw observations seen (not necessarily emitted).
@@ -488,6 +496,21 @@ mod tests {
         assert_eq!(points[2].value, None);
         assert_eq!(points[3].at_ms, 210);
         assert_eq!(points[3].value, Some(3.0));
+        assert!(points.windows(2).all(|pair| pair[0].at_ms <= pair[1].at_ms));
+    }
+
+    #[test]
+    fn mixed_bucket_keeps_a_missing_marker() {
+        let mut aggregator = BucketAggregator::new(100);
+        for (at, value) in [(10u64, Some(1.0)), (40, None), (90, Some(9.0))] {
+            aggregator.push(SeriesPoint { at_ms: at, value });
+        }
+        let points = aggregator.finish();
+        assert_eq!(points.len(), 3, "{points:?}");
+        assert_eq!(points[0].value, Some(1.0));
+        assert_eq!(points[1].value, None);
+        assert_eq!(points[1].at_ms, 40);
+        assert_eq!(points[2].value, Some(9.0));
         assert!(points.windows(2).all(|pair| pair[0].at_ms <= pair[1].at_ms));
     }
 

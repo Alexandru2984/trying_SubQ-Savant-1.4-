@@ -110,6 +110,26 @@ pub enum DeleteOutcome {
     ProtectedActive,
 }
 
+/// Bounded session-list filter.
+#[derive(Debug, Clone, Default)]
+pub struct SessionFilter {
+    pub search: Option<String>,
+    pub status: Option<SessionStatus>,
+}
+
+/// One bounded page of sessions plus the total matching count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionPage {
+    pub sessions: Vec<SessionRow>,
+    pub total: u64,
+}
+
+fn escape_like(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SampleRow {
     pub metric_id: String,
@@ -293,7 +313,13 @@ impl Storage {
         Ok(self.connection.last_insert_rowid())
     }
 
-    /// Insert a batch of samples atomically.
+    /// Insert a batch of observations atomically.
+    ///
+    /// Returns the number of submitted observations, which is not necessarily
+    /// the number of distinct stored rows: a repeated (session, metric,
+    /// timestamp) observation updates the existing row (idempotent retry) and
+    /// is counted once in [`Storage::sample_count`] but once per submission
+    /// here. The two quantities are deliberately distinguished.
     pub fn insert_samples(
         &mut self,
         session_id: i64,
@@ -305,8 +331,10 @@ impl Storage {
         let transaction = self.connection.transaction()?;
         {
             let mut statement = transaction.prepare(
-                "INSERT OR REPLACE INTO samples (session_id, metric_id, timestamp_ms, value)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO samples (session_id, metric_id, timestamp_ms, value)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id, metric_id, timestamp_ms)
+                 DO UPDATE SET value = excluded.value",
             )?;
             for sample in samples {
                 statement.execute(params![
@@ -352,6 +380,57 @@ impl Storage {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Bounded, stable session listing with optional search and status filter.
+    ///
+    /// Ordered by start time (newest first) with the id as a tie-breaker so
+    /// pagination cannot skip or repeat rows.
+    pub fn sessions_page(
+        &self,
+        limit: u32,
+        offset: u32,
+        filter: &SessionFilter,
+    ) -> Result<SessionPage, StorageError> {
+        let limit = limit.clamp(1, 100);
+        let search = filter
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(escape_like);
+        let status = filter.status.map(|status| status.as_str().to_string());
+        let total: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM sessions
+             WHERE (?1 IS NULL OR label LIKE '%' || ?1 || '%' ESCAPE '\\')
+               AND (?2 IS NULL OR status = ?2)",
+            params![search, status],
+            |row| row.get(0),
+        )?;
+        let mut statement = self.connection.prepare(
+            "SELECT s.id, s.label, s.started_at_ms, s.ended_at_ms, s.status, s.interval_ms,
+                    (SELECT COUNT(*) FROM samples WHERE session_id = s.id)
+             FROM sessions s
+             WHERE (?1 IS NULL OR s.label LIKE '%' || ?1 || '%' ESCAPE '\\')
+               AND (?2 IS NULL OR s.status = ?2)
+             ORDER BY s.started_at_ms DESC, s.id DESC
+             LIMIT ?3 OFFSET ?4",
+        )?;
+        let rows = statement.query_map(params![search, status, limit, offset], |row| {
+            Ok(SessionRow {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                started_at_ms: row.get::<_, i64>(2)? as u64,
+                ended_at_ms: row.get::<_, Option<i64>>(3)?.map(|value| value as u64),
+                status: SessionStatus::from_str(&row.get::<_, String>(4)?),
+                interval_ms: row.get::<_, i64>(5)? as u64,
+                sample_count: row.get::<_, i64>(6)? as u64,
+            })
+        })?;
+        Ok(SessionPage {
+            sessions: rows.collect::<Result<Vec<_>, _>>()?,
+            total: total as u64,
+        })
     }
 
     pub fn session_samples(&self, session_id: i64) -> Result<Vec<SampleRow>, StorageError> {
@@ -519,8 +598,8 @@ impl Storage {
             }
             return Ok(points);
         }
-        // At most two points per bucket, so half the budget is the bucket count.
-        let bucket_count = (max_points / 2) as u64;
+        // At most three points per bucket (minimum, maximum, gap marker).
+        let bucket_count = (max_points / 3).max(1) as u64;
         let bucket_ms = span.div_ceil(bucket_count).max(1);
         let mut aggregator = crate::history::BucketAggregator::new(bucket_ms);
         let mut statement = self.connection.prepare(
@@ -863,6 +942,8 @@ pub struct RecordingStatus {
     pub samples_written: u64,
     /// Batches discarded because the writer could not keep up.
     pub batches_dropped: u64,
+    /// Distinct rows actually stored, known after the writer closes.
+    pub stored_rows: Option<u64>,
     pub error: Option<String>,
 }
 
@@ -1072,8 +1153,10 @@ fn recording_worker(
             }
         }
     }
+    let stored_rows = writer.storage.sample_count(writer.session_id).ok();
     if failure.is_none() {
         let mut status = lock_status(&status);
+        status.stored_rows = stored_rows;
         match close_result {
             Ok(()) => status.state = RecordingState::Completed,
             Err(error) => {
@@ -1534,6 +1617,126 @@ mod tests {
         assert_eq!(empty.average, None);
         assert!(storage.metric_summary_range(id, "m", 2_000, 1_000).is_err());
         assert!(storage.metric_summary_range(id, "m", 0, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn session_listing_is_bounded_searchable_and_stable() {
+        let mut storage = Storage::in_memory().unwrap();
+        for index in 0..25u64 {
+            let label = if index % 5 == 0 {
+                format!("special 100% {index}")
+            } else {
+                format!("session {index}")
+            };
+            let id = storage.start_session(&label, index * 1000, 1000).unwrap();
+            storage
+                .insert_samples(id, &[sample("m", index, Some(index as f64))])
+                .unwrap();
+            if index % 2 == 0 {
+                storage
+                    .finish_session(id, SessionStatus::Completed, index * 1000 + 1)
+                    .unwrap();
+            }
+        }
+        let first = storage
+            .sessions_page(10, 0, &SessionFilter::default())
+            .unwrap();
+        assert_eq!(first.total, 25);
+        assert_eq!(first.sessions.len(), 10);
+        assert!(first.sessions[0].id > first.sessions[9].id, "newest first");
+        let second = storage
+            .sessions_page(10, 10, &SessionFilter::default())
+            .unwrap();
+        assert_eq!(second.sessions.len(), 10);
+        assert!(
+            first
+                .sessions
+                .iter()
+                .all(|row| !second.sessions.iter().any(|other| other.id == row.id))
+        );
+        let last = storage
+            .sessions_page(10, 20, &SessionFilter::default())
+            .unwrap();
+        assert_eq!(last.sessions.len(), 5);
+
+        let search = storage
+            .sessions_page(
+                100,
+                0,
+                &SessionFilter {
+                    search: Some("session 1".to_string()),
+                    status: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            search.total > 0
+                && search
+                    .sessions
+                    .iter()
+                    .all(|row| row.label.contains("session 1"))
+        );
+        // A literal % is escaped rather than acting as a wildcard.
+        let percent = storage
+            .sessions_page(
+                100,
+                0,
+                &SessionFilter {
+                    search: Some("100%".to_string()),
+                    status: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(percent.total, 5);
+
+        let completed = storage
+            .sessions_page(
+                100,
+                0,
+                &SessionFilter {
+                    search: None,
+                    status: Some(SessionStatus::Completed),
+                },
+            )
+            .unwrap();
+        assert_eq!(completed.total, 13);
+        // Limits are clamped.
+        assert_eq!(
+            storage
+                .sessions_page(0, 0, &SessionFilter::default())
+                .unwrap()
+                .sessions
+                .len(),
+            1
+        );
+        assert!(
+            storage
+                .sessions_page(10_000, 0, &SessionFilter::default())
+                .unwrap()
+                .sessions
+                .len()
+                <= 100
+        );
+    }
+
+    #[test]
+    fn duplicate_observations_are_idempotent_but_counted_separately() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage.start_session("dup", 1, 1000).unwrap();
+        let accepted = storage
+            .insert_samples(
+                id,
+                &[
+                    sample("m", 1, Some(1.0)),
+                    sample("m", 1, Some(2.0)),
+                    sample("m", 2, Some(3.0)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(accepted, 3, "submitted observations");
+        assert_eq!(storage.sample_count(id).unwrap(), 2, "distinct stored rows");
+        let rows = storage.session_samples(id).unwrap();
+        assert_eq!(rows[0].value, Some(2.0), "retry keeps the latest value");
     }
 
     #[test]

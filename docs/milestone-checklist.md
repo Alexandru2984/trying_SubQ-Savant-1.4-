@@ -109,3 +109,10 @@ profile ownership and recording reliability.
   historical range queries; migration v3 drops the duplicate index atomically. Version 1
   databases migrate to v3 with data preserved.
 - Latest local suite: 247 tests (223 library + 24 binary), all passing.
+
+## 0.5.0 continuation - second batch
+
+- **HS-18 gap fidelity**: mixed buckets now emit an explicit missing marker in addition to real min/max; bucket count derives from a strict three-point budget. Tests for mixed buckets and gaps.
+- **HS-21 session listing**: bounded `sessions_page` with escaped search, status filter, stable newest-first ordering and total count; tests for pagination, literal `%`, filters and clamped limits.
+- **HS-22 duplicate observations**: explicit `ON CONFLICT ... DO UPDATE` upsert (no delete/reinsert); submitted observations are distinguished from distinct stored rows and `RecordingStatus::stored_rows` records the latter after close. Regression test.
+- Latest local suite: 254 tests (230 library + 24 binary), all passing.
