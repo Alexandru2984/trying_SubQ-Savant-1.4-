@@ -38,8 +38,11 @@ or `/sys` directly.
 
 ## Concurrency and lifecycle
 
-- Commands (`Pause`, `Resume`, `SetGpuPolicy`, recording controls, `Shutdown`) travel on a
-  separate channel.
+- Collector cadences are independent: fast telemetry every tick; GPU and processes every
+  second tick; idle-state, throttle and powercap diagnostics every fifth tick. Cached values
+  carry a timestamp and a freshness flag and are never recorded as new observations.
+- Commands (`Pause`, `Resume`, `SetGpuPolicy`, `SetConfig`, recording controls, `Shutdown`)
+  travel on a separate channel.
 - `SamplingEngine::drop` sends `Shutdown` and joins the worker, so no collector outlives the
   application.
 - A `flock`-based profile lock makes exactly one process the owner of startup recovery and

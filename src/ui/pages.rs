@@ -3642,6 +3642,22 @@ impl HardwareScopeApp {
                 ),
                 ("benchmarks.operations", result.operations.to_string(), true),
                 (
+                    "benchmarks.compression_ratio",
+                    result
+                        .compression_ratio
+                        .map(|value| format!("{value:.3}"))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "benchmarks.decompression",
+                    result
+                        .decompression_bytes_per_sec
+                        .map(|value| Unit::BytesPerSecond.format(value))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
                     "benchmarks.latency",
                     result
                         .latency_ns

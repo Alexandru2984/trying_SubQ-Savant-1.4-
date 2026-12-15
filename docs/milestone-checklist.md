@@ -1,95 +1,89 @@
 # Milestone checklist
 
-Recovery point for the 0.4.0 development effort. Resume from this file and the working tree.
+Recovery point for the 0.5.0 development effort. **0.5.0 is a partial milestone**: the matrix
+below records exactly what is implemented and what remains.
 
 ## Project state
 
-- Application: HardwareScope **0.4.0**
+- Application: HardwareScope **0.5.0** (partial milestone)
 - Branch: `main`
 - Repository: `Alexandru2984/trying_SubQ-Savant-1.4-`
-- Toolchain: Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0)
-- GUI: GPUI 0.3.0 + gpui_platform 0.3.0
-- Actual starting HEAD for 0.4.0: `f918359`
-- Previously verified code commit: `9e84f76` (CI run `49445729366`, passed)
+- Toolchain: Rust 1.100.0 (pinned, matching upstream GPUI 0.3.0)
+- Starting commit: `1b459b8`
+- Previous verified code commit: `bee5ffd` (CI `49450725825`, passed)
 
-## Phase A - residual correctness: verified, no new defects
+## Completion matrix
 
-- [x] Recording continuity across sampling changes (`SetConfig` reconfigures in place).
-- [x] Background inventory refresh with single-flight handling.
-- [x] SMART subprocess lifecycle (timeout, cancellation, process group, bounded output).
-- [x] Profile ownership: one `flock` owner; secondary instances read-only for persistent state.
-- [x] Multi-GPU selection with remembered PCI-based choice.
-- Existing regression tests for all of the above were preserved and pass.
+Status values: **Done**, **Partial**, **Not done**, **Blocked** (with a concrete blocker).
 
-## Phase B - diagnostics and hardware depth
+| Requirement | Status | Implementation / evidence | Remaining or blocker |
+| --- | --- | --- | --- |
+| Collector scheduling investigation | **Done** | `SamplingConfig::diagnostic_every`, cached idle/throttle/powercap state in `inventory.rs`, freshness flags, stale values not flattened (`metrics.rs`); cadence test; 3-minute measurement | - |
+| Compression benchmarks | **Done** | `run_compression`, deterministic synthetic datasets, Zstandard round-trip verification, ratio and decompression throughput, bounded memory (`benchmark.rs`); tests | Only Zstd; LZ4/DEFLATE not added |
+| Interactive chart inspection (crosshair, hover, nearest sample) | **Not done** | Time-correct charts and gap handling exist in `ui/components.rs` | No pointer inspection state or tooltip |
+| Chart zoom / pan / freeze | **Not done** | - | - |
+| Metric inspector | **Done** (0.4.0) | `sensor_inspector` in `ui/pages.rs`; GPUI test | Chart hover integration missing |
+| Workspace profiles | **Not done** | - | - |
+| SVG navigation icons | **Not done** | Typographic markers remain | No icon assets |
+| Complete native text input | **Not done** | Search supports typing/backspace through `on_key_down` | No selection, clipboard, IME |
+| Command palette | **Not done** | - | - |
+| Historical recording visualization | **Not done** | Browser lists/export/delete sessions | No chart view of a recording |
+| Historical recording comparison | **Not done** | - | - |
+| Recording storage management | **Partial** | Database size, retention setting, explicit delete, streaming exports | No cleanup preview or export-before-delete flow |
+| Hardware snapshots + comparison | **Not done** | - | - |
+| Profile backup/restore | **Not done** | - | - |
+| Diagnostic center | **Not done** | Threshold alerts and CPU diagnostics exist | No evidence-based observation center |
+| Diagnostic rule engine | **Not done** | - | - |
+| System pressure workspace | **Partial** | PSI memory pressure, CPU/I/O counters, load average are collected | No dedicated workspace or sustained-observation rules |
+| Automatic hardware rediscovery | **Not done** | Explicit background inventory refresh exists | No udev event source or debouncing |
+| Advanced alert configuration | **Partial** | Rules with threshold/hysteresis/duration/cooldown, enable/disable/delete, acknowledgment, opt-in notifications | No per-rule device/metric editor or active/resolved state |
+| System tray | **Not done** | - | Optional; GNOME StatusNotifier support varies |
+| Compact monitoring window | **Not done** | - | - |
+| Process tree / details / pinned history | **Not done** | Flat virtualized read-only process list | - |
+| Benchmark suites | **Not done** | - | - |
+| Benchmark result explorer / comparison | **Partial** | Results reload after restart, CSV/JSON export, two-step delete | No compatibility-aware comparison UI |
+| CPU multithread scaling suite | **Not done** | Multi-thread CPU workloads exist | No scaling analysis |
+| Memory bandwidth / cache-latency curve | **Partial** | Copy and pointer-chase latency exist with aggregate memory limits | No working-set sweep or curve chart |
+| Separate random read/write/mixed storage | **Partial** | Random 4 KiB mixed workload with latency percentiles | No separate read/write/mixed variants |
+| Direct I/O | **Not done** | - | Requires alignment handling; no unsafe code added without need |
+| Benchmark telemetry correlation | **Not done** | - | - |
+| GPU compute backend | **Not done** | - | No compatible compute backend was added; GPUI's renderer is not a benchmark API. No GPU performance claimed |
+| Restart-and-reopen acceptance | **Not done** | Settings/SQLite round-trip tests exist | No process-restart workflow test |
+| End-to-end recording workflow | **Partial** | Storage/export tests with 1200 synthetic rows | No chart inspection in the automated workflow |
+| End-to-end benchmark workflow | **Partial** | Benchmark correctness/cancellation and persistence tests | No suite or restart comparison workflow |
+| Accessibility review | **Not done** | Basic focus and keyboard search only | No audit; no compliance claimed |
 
-- [x] CPU topology from sysfs (packages, cores, siblings, NUMA, offline CPUs, explicit core classes).
-- [x] Interactive CPU topology view with selection and live per-CPU usage/frequency.
-- [x] CPU idle-state collection with delta-based residency, hotplug/reset handling.
-- [x] Thermal-throttle counters (kernel-exposed only; never inferred from frequency).
-- [x] CPU vulnerability-mitigation status, preserved verbatim and classified for display.
-- [x] Reported thermal trip points.
-- [x] Memory diagnostics: anonymous, slab, huge pages, page-fault rates, zram, zswap, per-NUMA memory.
-- [x] PCI parent-bridge hierarchy and tree rendering.
-- [x] USB topology tree rendering.
-- [x] Sensor metric inspector (details, chart, stats, favorite/hide, reset, clipboard, alert creation).
+## Already completed before 0.5.0 (carried over)
 
-## Phase C - performance laboratory
+CPU topology/idle/throttle/vulnerability diagnostics, expanded memory diagnostics, PCI/USB
+hierarchies, metric inspector, random storage workload with latency percentiles, alert
+notifications and acknowledgment, source split (`ui/cpu_views.rs`, `ui/device_tree.rs`),
+native directory selection, configurable dashboard, sensor groups, multi-GPU selection,
+profile ownership and recording reliability.
 
-- [x] Random 4 KiB storage workload on an owned file with synchronized writes.
-- [x] Latency min/mean/p50/p95/p99/max with nearest-rank methodology.
-- [x] Existing CPU (integer, float, FNV-1a, SHA-256), memory (copy, latency) and sequential storage workloads preserved.
-- [ ] Compression/decompression workloads.
-- [ ] Direct I/O storage evaluation.
-- [ ] Multi-thread scaling suite.
-- [ ] GPU compute backend.
+## Verification in this milestone
 
-## Phase D - productivity and interface
-
-- [x] Desktop notifications for alerts (opt-in, local, tested).
-- [x] Alert acknowledgment.
-- [x] Native directory selection for benchmarks, reports and exports.
-- [x] Destination classification (memory/network-backed warnings).
-- [x] Source split: `ui/cpu_views.rs`, `ui/device_tree.rs`.
-- [ ] Chart crosshair/hover inspection.
-- [ ] Workspace profiles.
-- [ ] Hardware snapshots and comparison.
-- [ ] Diagnostic center with rule engine.
-- [ ] Recorded-session charts and comparison.
-- [ ] Command palette, tray, compact window, SVG icons, full IME text input.
-- [ ] Accessibility audit.
-
-## Phase E - verification
-
-- [x] 229 automated tests: 209 library + 20 binary (14 GPUI interaction tests).
-- [x] Formatting, Clippy with warnings denied.
-- [x] Release build.
-- [x] Native GPUI startup smoke verification.
-- [x] Real-hardware verification (CPU, memory, sensors, PCI, USB, battery, storage).
-- [x] Long-running performance measurement.
-- [x] Final CI run for the pushed commit (run `49450725825`, passed).
-
-## Deferred / blocked, with reasons
-
-| Item | Reason |
-| --- | --- |
-| Real SMART values | Requires root; never requested. Permission-restricted path verified. |
-| NVIDIA live telemetry | Discrete GPU runtime-suspended; conservative policy intentionally skips it. |
-| GPU compute benchmark | No compatible compute backend was added; GPUI's renderer is not a benchmark API. Documented as deferred. |
-| Chart hover / workspace profiles / snapshots / diagnostic center | Not completed in this milestone; listed for the next one. |
-| Automatic hotplug | Explicit inventory refresh is used instead of a udev watcher. |
+- 232 automated tests: 212 library + 20 binary (14 GPUI interaction tests), zero failed,
+  zero ignored.
+- Formatting, Clippy with warnings denied, release build, native startup: verified.
+- Real hardware: CPU topology, idle states, memory, AMD iGPU, sensors, battery, storage,
+  network, PCI (45 = `lspci` 45), USB (11 = `lsusb` 11). SMART is permission-restricted without
+  root; the suspended NVIDIA GPU is not queried.
+- Performance: recorded in `docs/implementation-report.md`.
 
 ## Key decisions
 
-- Keep the existing architecture and extend it rather than introducing a diagnostic service.
-- Diagnostics are evidence-based: counters and kernel status are shown verbatim; frequency drops are not labeled throttling.
-- Idle-state residency is averaged over processors with valid deltas to avoid double counting SMT siblings.
-- PCI hierarchy is derived from canonical sysfs paths, not guessed from address arithmetic.
-- Notifications are opt-in and local; no notification daemon is installed.
+- Slow diagnostics (idle states, throttle counters, powercap) now use an independent cadence
+  (every 5 ticks) with cached values marked **not fresh** and excluded from new recordings.
+- Compression uses one maintained library (Zstandard) with verified round trips rather than
+  custom codecs.
+- No GPU compute backend was added merely to claim a feature; no GPU performance is claimed.
 - Project licensing remains undecided.
 
 ## Recovery instructions
 
-1. Read this file and `AGENTS.md`.
+1. Read this matrix and `AGENTS.md`.
 2. Check `git status`; never discard uncommitted work.
-3. Continue with the unchecked Phase D items or verify the final CI run.
+3. Continue with the first **Not done** mandatory gate, beginning with interactive chart
+   inspection or workspace profiles.
+4. Run the full suite before declaring any further milestone complete.

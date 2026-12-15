@@ -75,6 +75,8 @@ pub struct SamplingConfig {
     pub process_every: u32,
     /// Sample GPU telemetry every N ticks.
     pub gpu_every: u32,
+    /// Sample idle-state, throttle and powercap diagnostics every N ticks.
+    pub diagnostic_every: u32,
 }
 
 impl Default for SamplingConfig {
@@ -83,6 +85,7 @@ impl Default for SamplingConfig {
             interval: Duration::from_secs(1),
             process_every: 2,
             gpu_every: 2,
+            diagnostic_every: 5,
         }
     }
 }
@@ -94,6 +97,7 @@ impl SamplingConfig {
             interval: Duration::from_millis(interval_ms.clamp(250, 10_000)),
             process_every: process_every.clamp(1, 30),
             gpu_every: gpu_every.clamp(1, 30),
+            diagnostic_every: 5,
         }
     }
 }
@@ -127,6 +131,10 @@ pub struct Sampler {
     last_processes: Vec<crate::model::snapshot::ProcessSample>,
     last_gpu_ms: Option<u64>,
     last_process_ms: Option<u64>,
+    last_diagnostics_ms: Option<u64>,
+    last_idle: crate::model::snapshot::CpuIdleSample,
+    last_throttle: crate::model::snapshot::ThrottleSample,
+    last_power: Vec<crate::model::snapshot::PowerDomainSample>,
     tick: u32,
 }
 
@@ -152,6 +160,10 @@ impl Sampler {
                 last_processes: Vec::new(),
                 last_gpu_ms: None,
                 last_process_ms: None,
+                last_diagnostics_ms: None,
+                last_idle: Default::default(),
+                last_throttle: Default::default(),
+                last_power: Default::default(),
                 tick: 0,
             }
         }
@@ -165,6 +177,10 @@ impl Sampler {
                 last_processes: Vec::new(),
                 last_gpu_ms: None,
                 last_process_ms: None,
+                last_diagnostics_ms: None,
+                last_idle: Default::default(),
+                last_throttle: Default::default(),
+                last_power: Default::default(),
                 tick: 0,
             }
         }
@@ -230,9 +246,28 @@ impl Sampler {
                 process_fresh = false;
                 self.last_processes.clone()
             };
-            let power_domains = self.powercap.sample(now);
-            let cpu_idle = self.idle.sample(monotonic_elapsed);
-            let throttling = self.throttle.sample();
+            let diagnostics_due = self.tick.is_multiple_of(config.diagnostic_every)
+                || self.last_diagnostics_ms.is_none();
+            let diagnostics_fresh;
+            let (power_domains, cpu_idle, throttling) = if diagnostics_due {
+                self.last_diagnostics_ms = Some(timestamp);
+                self.last_power = self.powercap.sample(now);
+                self.last_idle = self.idle.sample(monotonic_elapsed);
+                self.last_throttle = self.throttle.sample();
+                diagnostics_fresh = true;
+                (
+                    self.last_power.clone(),
+                    self.last_idle.clone(),
+                    self.last_throttle.clone(),
+                )
+            } else {
+                diagnostics_fresh = false;
+                (
+                    self.last_power.clone(),
+                    self.last_idle.clone(),
+                    self.last_throttle.clone(),
+                )
+            };
             Snapshot {
                 sampled_at_ms: timestamp,
                 interval_ms,
@@ -251,6 +286,8 @@ impl Sampler {
                 process_sampled_at_ms: self.last_process_ms,
                 power_domains,
                 cpu_idle,
+                diagnostics_fresh,
+                diagnostics_sampled_at_ms: self.last_diagnostics_ms,
                 throttling,
                 errors: Vec::new(),
             }
@@ -316,6 +353,30 @@ mod tests {
         assert!(third.process_fresh);
         assert_eq!(third.gpus.len(), second.gpus.len());
         assert!(third.process_sampled_at_ms >= second.process_sampled_at_ms);
+    }
+
+    #[test]
+    fn slow_diagnostics_are_cached_but_flagged_not_fresh() {
+        let mut sampler = Sampler::new();
+        let config = SamplingConfig {
+            diagnostic_every: 3,
+            ..SamplingConfig::validated(250, 1, 1)
+        };
+        let samples: Vec<_> = (0..6).map(|_| sampler.sample(&config)).collect();
+        let fresh: Vec<bool> = samples
+            .iter()
+            .map(|sample| sample.diagnostics_fresh)
+            .collect();
+        assert_eq!(fresh, [true, false, true, false, false, true]);
+        assert_eq!(
+            samples[1].diagnostics_sampled_at_ms,
+            samples[0].diagnostics_sampled_at_ms
+        );
+        assert_eq!(
+            samples[1].cpu_idle.states.len(),
+            samples[0].cpu_idle.states.len()
+        );
+        assert!(samples[5].diagnostics_sampled_at_ms >= samples[2].diagnostics_sampled_at_ms);
     }
 
     #[test]

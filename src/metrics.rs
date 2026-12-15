@@ -157,7 +157,12 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
         ),
     );
 
-    for state in &snapshot.cpu_idle.states {
+    for state in snapshot
+        .cpu_idle
+        .states
+        .iter()
+        .filter(|_| snapshot.diagnostics_fresh)
+    {
         let mut metric = Metric::new(
             format!("cpu.idle.{}.residency", state.index),
             format!("CPU idle {} residency", state.name),
@@ -172,30 +177,32 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
         }
         push(&mut metrics, metric);
     }
-    push(
-        &mut metrics,
-        Metric::new(
-            "cpu.throttle.package.total",
-            "Package thermal throttle count",
-            Unit::Count,
-            MetricKind::Cumulative,
-            "/sys/devices/system/cpu/cpu0/thermal_throttle",
-            snapshot.throttling.package_count.map(|value| value as f64),
-            timestamp_ms,
-        ),
-    );
-    push(
-        &mut metrics,
-        Metric::new(
-            "cpu.throttle.package.delta",
-            "Package thermal throttle events in the last interval",
-            Unit::Count,
-            MetricKind::DerivedRate,
-            "/sys/devices/system/cpu/cpu0/thermal_throttle",
-            snapshot.throttling.package_delta.map(|value| value as f64),
-            timestamp_ms,
-        ),
-    );
+    if snapshot.diagnostics_fresh {
+        push(
+            &mut metrics,
+            Metric::new(
+                "cpu.throttle.package.total",
+                "Package thermal throttle count",
+                Unit::Count,
+                MetricKind::Cumulative,
+                "/sys/devices/system/cpu/cpu0/thermal_throttle",
+                snapshot.throttling.package_count.map(|value| value as f64),
+                timestamp_ms,
+            ),
+        );
+        push(
+            &mut metrics,
+            Metric::new(
+                "cpu.throttle.package.delta",
+                "Package thermal throttle events in the last interval",
+                Unit::Count,
+                MetricKind::DerivedRate,
+                "/sys/devices/system/cpu/cpu0/thermal_throttle",
+                snapshot.throttling.package_delta.map(|value| value as f64),
+                timestamp_ms,
+            ),
+        );
+    }
 
     for disk in &snapshot.disks {
         for (suffix, label, unit, value) in [
@@ -349,7 +356,11 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
         );
     }
 
-    for domain in &snapshot.power_domains {
+    for domain in snapshot
+        .power_domains
+        .iter()
+        .filter(|_| snapshot.diagnostics_fresh)
+    {
         push(
             &mut metrics,
             Metric::new(

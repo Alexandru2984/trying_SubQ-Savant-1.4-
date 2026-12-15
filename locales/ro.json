@@ -548,5 +548,8 @@
   "benchmarks.storage_random": "Stocare aleatoriu 4 KiB",
   "alert.acknowledged": "Istoricul alertelor a fost recunoscut",
   "settings.notifications": "Notificări desktop",
-  "alert.acknowledge": "Recunoaște"
+  "alert.acknowledge": "Recunoaște",
+  "benchmarks.compression": "Compresie (Zstandard)",
+  "benchmarks.compression_ratio": "Raport de compresie (ieșire/intrare)",
+  "benchmarks.decompression": "Debit decomprimare"
 }

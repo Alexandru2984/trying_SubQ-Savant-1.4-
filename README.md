@@ -18,7 +18,7 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.4.0
+## Implemented in 0.5.0
 
 | Area | What is implemented |
 | --- | --- |
@@ -35,13 +35,18 @@ and privacy-conscious diagnostic reports.
 | Devices | PCI inventory (class, driver, NUMA, IOMMU group, PCIe link) and USB inventory (topology, class, speed, power); manual refresh for hotplug |
 | Power | Battery/AC state, estimates clearly labeled, RAPL domains with wraparound-safe average power |
 | Processes | Read-only `/proc` monitor, searchable/sortable, virtualized rows, per-core CPU scale |
-| Sampling | Central worker, monotonic timing, newest-snapshot slot with replacement counters, per-collector freshness, pause/resume, configurable interval |
+| Sampling | Central worker, monotonic timing, newest-snapshot slot with replacement counters, per-collector freshness and independent cadences (fast telemetry vs slow diagnostics), pause/resume, configurable interval |
 | Charts | Live multi-series line/area charts drawn with GPUI canvas; gaps are not interpolated |
 | History | Bounded in-memory ring buffers with time-windowed charts; optional SQLite recording through a dedicated writer thread, profile ownership lock, versioned schema, batching, interrupted-session recovery, streaming exports and collision-safe file publication |
-| Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, sequential and random 4 KiB storage with latency percentiles (p50/p95/p99); explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
+| Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, sequential and random 4 KiB storage with latency percentiles (p50/p95/p99), Zstandard compression/decompression with round-trip verification; explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 229 automated tests (209 library + 20 binary), including 14 real GPUI interaction tests through the official TestAppContext harness, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, UI state and localization |
+| Tests | 232 automated tests (212 library + 20 binary), including 14 real GPUI interaction tests through the official TestAppContext harness, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, UI state and localization |
+
+> **0.5.0 status:** this is a partial milestone. The completion matrix in
+> [docs/milestone-checklist.md](docs/milestone-checklist.md) lists every gate as done, partial or
+> not done. Interactive chart inspection, workspace profiles, hardware snapshots, the diagnostic
+> center, benchmark suites and restart acceptance are **not** implemented yet.
 
 ## Not implemented / explicitly deferred
 
@@ -105,7 +110,7 @@ Every metric carries one of these states. Only `available` has a numeric value.
 - `rusqlite` (bundled SQLite) for opt-in local history.
 - `nvml-wrapper` for documented NVIDIA telemetry.
 - `sysinfo` only for mounted-filesystem capacity enumeration.
-- `serde`, `thiserror`, `tracing`, `clap`, `csv`, `directories`.
+- `serde`, `thiserror`, `tracing`, `clap`, `csv`, `directories`, `zstd` (compression benchmark).
 
 ## Architecture
 

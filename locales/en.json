@@ -548,5 +548,8 @@
   "benchmarks.storage_random": "Storage random 4 KiB",
   "alert.acknowledged": "Alert history acknowledged",
   "settings.notifications": "Desktop notifications",
-  "alert.acknowledge": "Acknowledge"
+  "alert.acknowledge": "Acknowledge",
+  "benchmarks.compression": "Compression (Zstandard)",
+  "benchmarks.compression_ratio": "Compression ratio (output/input)",
+  "benchmarks.decompression": "Decompression throughput"
 }

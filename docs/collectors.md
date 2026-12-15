@@ -50,7 +50,9 @@ Context-switch and interrupt rates are derived from the cumulative `ctxt` and `i
 | `/sys/class/thermal/thermal_zone*/trip_point_*` | trip type and temperature | Device-reported limits, not recommendations |
 
 A lower clock frequency alone is never interpreted as thermal throttling. Idle states and
-mitigations are never enabled, disabled or modified.
+mitigations are never enabled, disabled or modified. Idle-state, throttle and powercap
+diagnostics are collected every fifth sampling tick by default; between collections their last
+values are kept for display but flagged not fresh and excluded from new metric records.
 
 ## Memory
 

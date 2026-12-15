@@ -43,8 +43,13 @@ is removed (after verifying its inode).
 | Memory latency | Deterministic shuffled pointer chase over a bounded working set | accesses, average ns/access |
 | Storage sequential | Unique file, synchronized writes, then buffered reads | bytes, write B/s (primary), read note |
 | Storage random 4 KiB | Unique initialized file, aligned positioned reads with every fourth operation a synchronized write | IOPS, B/s, latency min/mean/p50/p95/p99/max |
+| Compression (Zstandard) | Deterministic synthetic dataset, level 3, decompressed output verified against input | Input bytes, ratio, compression B/s, decompression B/s |
 
 Multi-threaded CPU runs sum operations across worker threads and report the thread count.
+
+Compression datasets come in three profiles (structured records, highly compressible,
+pseudorandom). No personal file is ever read, and all codec buffers are included in the memory
+budget.
 
 ## Interpretation
 

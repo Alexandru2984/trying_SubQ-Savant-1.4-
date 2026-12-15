@@ -497,6 +497,9 @@ pub struct Snapshot {
     pub process_sampled_at_ms: Option<u64>,
     pub power_domains: Vec<PowerDomainSample>,
     pub cpu_idle: CpuIdleSample,
+    /// Whether idle/throttle/power diagnostics were collected on this tick.
+    pub diagnostics_fresh: bool,
+    pub diagnostics_sampled_at_ms: Option<u64>,
     pub throttling: ThrottleSample,
     pub errors: Vec<CollectorError>,
 }

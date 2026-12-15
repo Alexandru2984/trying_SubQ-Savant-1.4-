@@ -35,10 +35,12 @@ pub enum Workload {
     StorageSequential,
     /// 4 KiB random access inside the owned benchmark file.
     StorageRandom,
+    /// Zstandard compression and decompression of a synthetic dataset.
+    CompressionZstd,
 }
 
 impl Workload {
-    pub fn all() -> [Self; 8] {
+    pub fn all() -> [Self; 9] {
         [
             Self::CpuInteger,
             Self::CpuFloat,
@@ -48,6 +50,7 @@ impl Workload {
             Self::MemoryLatency,
             Self::StorageSequential,
             Self::StorageRandom,
+            Self::CompressionZstd,
         ]
     }
 
@@ -61,6 +64,7 @@ impl Workload {
             Self::MemoryLatency => "benchmarks.memory_latency",
             Self::StorageSequential => "benchmarks.storage_sequential",
             Self::StorageRandom => "benchmarks.storage_random",
+            Self::CompressionZstd => "benchmarks.compression",
         }
     }
 
@@ -78,6 +82,7 @@ impl Workload {
             Self::MemoryLatency => "memory_latency",
             Self::StorageSequential => "storage_sequential",
             Self::StorageRandom => "storage_random",
+            Self::CompressionZstd => "compression_zstd",
         }
     }
 }
@@ -148,6 +153,12 @@ pub struct BenchmarkResult {
     pub latency_max_ns: Option<f64>,
     #[serde(default)]
     pub latency_samples: Option<u64>,
+    #[serde(default)]
+    pub compression_ratio: Option<f64>,
+    #[serde(default)]
+    pub decompression_bytes_per_sec: Option<f64>,
+    #[serde(default)]
+    pub workload_version: u32,
     pub cancelled: bool,
     pub error: Option<String>,
     pub notes: Vec<String>,
@@ -174,6 +185,9 @@ impl BenchmarkResult {
             latency_p99_ns: None,
             latency_max_ns: None,
             latency_samples: None,
+            compression_ratio: None,
+            decompression_bytes_per_sec: None,
+            workload_version: 1,
             cancelled: false,
             error: None,
             notes: Vec::new(),
@@ -232,6 +246,7 @@ pub fn run_benchmark(
         Workload::MemoryLatency => run_memory_latency(&config, limits, &cancel, &progress),
         Workload::StorageSequential => run_storage(&config, limits, &cancel, &progress),
         Workload::StorageRandom => run_storage_random(&config, limits, &cancel, &progress),
+        Workload::CompressionZstd => run_compression(&config, limits, &cancel, &progress),
     };
     result.duration_ms = started.elapsed().as_millis() as u64;
     result.cancelled = cancel.load(Ordering::Relaxed);
@@ -560,6 +575,154 @@ fn allocate_usize(size: usize) -> Result<Vec<usize>, String> {
         .map_err(|_| "memory allocation failed".to_string())?;
     buffer.resize(size, 0);
     Ok(buffer)
+}
+
+/// Deterministic synthetic input for compression benchmarks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompressionProfile {
+    /// Repetitive structured records.
+    Structured,
+    /// Almost entirely repeating text.
+    HighlyCompressible,
+    /// Incompressible pseudorandom bytes.
+    Pseudorandom,
+}
+
+impl CompressionProfile {
+    pub const ALL: [Self; 3] = [
+        Self::Structured,
+        Self::HighlyCompressible,
+        Self::Pseudorandom,
+    ];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Structured => "structured",
+            Self::HighlyCompressible => "highly_compressible",
+            Self::Pseudorandom => "pseudorandom",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Structured => "Structured records",
+            Self::HighlyCompressible => "Highly compressible",
+            Self::Pseudorandom => "Pseudorandom",
+        }
+    }
+}
+
+/// Build a deterministic synthetic dataset. Never reads user files.
+pub fn synthetic_dataset(size: usize, profile: CompressionProfile) -> Vec<u8> {
+    let mut data = Vec::with_capacity(size);
+    let mut state = 0x243f_6a88_85a3_08d3u64;
+    let mut record = 0u64;
+    while data.len() < size {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        match profile {
+            CompressionProfile::Structured => {
+                let line = format!(
+                    "{{\"record\":{record},\"state\":{state:016x},\"kind\":\"synthetic\",\"payload\":[1,2,3,4,5]}}\n"
+                );
+                data.extend_from_slice(line.as_bytes());
+            }
+            CompressionProfile::HighlyCompressible => {
+                data.extend_from_slice(b"HardwareScope synthetic compression input; ");
+            }
+            CompressionProfile::Pseudorandom => {
+                data.extend_from_slice(&state.to_le_bytes());
+            }
+        }
+        record += 1;
+    }
+    data.truncate(size);
+    data
+}
+
+const COMPRESSION_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
+fn run_compression(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::CompressionZstd, 1);
+    let profile = CompressionProfile::Structured;
+    // input + compressed (worst case slightly larger) + decompressed copy,
+    // with a small fixed overhead for the codec.
+    let size = (((limits.max_memory_bytes.saturating_sub(128 * 1024)) / 3)
+        .min(COMPRESSION_INPUT_BYTES as u64) as usize)
+        .max(64 * 1024);
+    let required = size as u64 * 3 + 128 * 1024;
+    if let Err(error) = ensure_memory_budget(required, limits) {
+        result.error = Some(error);
+        return result;
+    }
+    let input = synthetic_dataset(size, profile);
+    let level = 3;
+    let deadline = Instant::now() + config.duration;
+    let mut input_bytes = 0u64;
+    let mut compressed_bytes = 0u64;
+    let mut decompressed_bytes = 0u64;
+    let mut decompression_seconds = 0.0f64;
+    let mut iterations = 0u64;
+    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+        let compressed = match zstd::bulk::compress(&input, level) {
+            Ok(value) => value,
+            Err(error) => {
+                result.error = Some(format!("compression failed: {error}"));
+                return result;
+            }
+        };
+        let started = Instant::now();
+        let decompressed = match zstd::bulk::decompress(&compressed, input.len()) {
+            Ok(value) => value,
+            Err(error) => {
+                result.error = Some(format!("decompression failed: {error}"));
+                return result;
+            }
+        };
+        decompression_seconds += started.elapsed().as_secs_f64();
+        if decompressed != input {
+            result.error = Some("decompressed data does not match the input".to_string());
+            return result;
+        }
+        input_bytes += input.len() as u64;
+        compressed_bytes += compressed.len() as u64;
+        decompressed_bytes += decompressed.len() as u64;
+        iterations += 1;
+        set_progress(
+            progress,
+            (deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64()
+                / config.duration.as_secs_f64()
+                * 100.0) as u8,
+        );
+    }
+    let elapsed = config.duration.as_secs_f64().max(0.001);
+    result.operations = iterations;
+    result.operation_unit = "iterations".to_string();
+    result.bytes = Some(input_bytes);
+    result.throughput_bytes_per_sec = Some(input_bytes as f64 / elapsed);
+    result.decompression_bytes_per_sec =
+        (decompression_seconds > 0.0).then_some(decompressed_bytes as f64 / decompression_seconds);
+    result.compression_ratio =
+        (input_bytes > 0).then_some(compressed_bytes as f64 / input_bytes as f64);
+    result.workload_version = 1;
+    result.notes.push(format!(
+        "Zstandard level {level}, {} input, profile {}; decompressed output is compared with the input every iteration.",
+        crate::model::Unit::Bytes.format(size as f64),
+        profile.slug()
+    ));
+    result.notes.push(
+        "Synthetic data only; ratios and throughput depend on the dataset profile.".to_string(),
+    );
+    set_progress(progress, 100);
+    result
 }
 
 /// Latency summary in nanoseconds from raw per-operation samples.
@@ -1015,6 +1178,41 @@ mod tests {
         assert!(result.cancelled);
         let leftovers = std::fs::read_dir(dir.path()).unwrap().flatten().count();
         assert_eq!(leftovers, 0, "cancelled benchmark left files behind");
+    }
+
+    #[test]
+    fn synthetic_compression_datasets_are_deterministic_and_distinct() {
+        let first = synthetic_dataset(4096, CompressionProfile::Structured);
+        let again = synthetic_dataset(4096, CompressionProfile::Structured);
+        assert_eq!(first, again);
+        assert_eq!(first.len(), 4096);
+        let compressible = synthetic_dataset(4096, CompressionProfile::HighlyCompressible);
+        let random = synthetic_dataset(4096, CompressionProfile::Pseudorandom);
+        // Compressibility differs in the expected direction.
+        assert!(
+            zstd::bulk::compress(&compressible, 3).unwrap().len()
+                < zstd::bulk::compress(&random, 3).unwrap().len()
+        );
+        assert_ne!(first, random);
+        assert_eq!(CompressionProfile::ALL.len(), 3);
+    }
+
+    #[test]
+    fn compression_workload_round_trips_and_reports_units() {
+        let result = run(
+            BenchmarkConfig {
+                workload: Workload::CompressionZstd,
+                duration: Duration::from_millis(25),
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert!(result.bytes.unwrap() > 0);
+        assert!(result.compression_ratio.unwrap() > 0.0);
+        assert!(result.decompression_bytes_per_sec.unwrap() > 0.0);
+        assert!(result.throughput_bytes_per_sec.unwrap() > 0.0);
+        assert_eq!(result.workload_version, 1);
     }
 
     #[test]
