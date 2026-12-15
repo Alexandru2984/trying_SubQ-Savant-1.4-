@@ -274,6 +274,7 @@ pub struct HardwareScopeApp {
     pub(crate) pending_message: Option<Receiver<String>>,
     pub(crate) export_progress: Option<Arc<AtomicU64>>,
     pub(crate) export_total: u64,
+    pub(crate) gpu_transfer_result: Option<String>,
     export_cancel: Option<Arc<AtomicBool>>,
     export_handle: Option<JoinHandle<()>>,
     started_at: std::time::Instant,
@@ -422,6 +423,7 @@ impl HardwareScopeApp {
             pending_message: None,
             export_progress: None,
             export_total: 0,
+            gpu_transfer_result: None,
             export_cancel: None,
             export_handle: None,
             started_at: std::time::Instant::now(),
@@ -581,6 +583,9 @@ impl HardwareScopeApp {
             }
             match message {
                 Some(value) => {
+                    if let Some(result) = value.strip_prefix("GPU transfer: ") {
+                        self.gpu_transfer_result = Some(result.to_string());
+                    }
                     self.status_message = value;
                     self.reload_sessions();
                 }
@@ -2101,6 +2106,40 @@ impl HardwareScopeApp {
         }
     }
 
+    /// Run bounded GPU transfer measurements on a worker thread.
+    #[cfg(feature = "gpu-compute")]
+    pub(crate) fn run_gpu_transfer(&mut self) {
+        if self.pending_message.is_some() {
+            self.status_message = self.tr("history.export_in_progress").to_string();
+            return;
+        }
+        let (sender, receiver) = channel();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-gpu-transfer".to_string())
+            .spawn(move || {
+                let message = match hardwarescope::gpu_compute::transfer_fixture(8 * 1024 * 1024) {
+                    Ok(outcome) => format!(
+                        "GPU transfer: {} · H2D {:.1} GiB/s · D2H {:.1} GiB/s · copy {:.1} GiB/s",
+                        outcome.adapter,
+                        outcome.host_to_device / (1024.0 * 1024.0 * 1024.0),
+                        outcome.device_to_host / (1024.0 * 1024.0 * 1024.0),
+                        outcome.device_copy / (1024.0 * 1024.0 * 1024.0)
+                    ),
+                    Err(error) => format!("GPU transfer unavailable: {error}"),
+                };
+                let _ = sender.send(message);
+            })
+            .ok();
+        self.pending_message = Some(receiver);
+        self.export_handle = handle;
+    }
+
+    /// Fallback when the optional compute feature is not compiled in.
+    #[cfg(not(feature = "gpu-compute"))]
+    pub(crate) fn run_gpu_transfer(&mut self) {
+        self.status_message = self.tr("gpu.feature_disabled").to_string();
+    }
+
     /// Export the current two-session comparison on a background worker.
     pub(crate) fn export_comparison(&mut self, format: ReportFormat) {
         let (Some(session), Some(other), Some(metric), Some(directory)) = (
@@ -3173,6 +3212,7 @@ mod gpui_tests {
             pending_message: None,
             export_progress: None,
             export_total: 0,
+            gpu_transfer_result: None,
             export_cancel: None,
             export_handle: None,
             started_at: std::time::Instant::now(),

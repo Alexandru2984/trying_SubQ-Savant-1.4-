@@ -196,6 +196,134 @@ fn vector_add_with(
     })
 }
 
+/// Bounded transfer measurements. These are wall-clock observations of the
+/// API path, not a PCIe specification test: an integrated GPU shares memory
+/// with the CPU.
+pub struct TransferOutcome {
+    pub adapter: String,
+    pub backend: String,
+    pub bytes: u64,
+    pub host_to_device: f64,
+    pub device_to_host: f64,
+    pub device_copy: f64,
+}
+
+fn physical_adapter(instance: &wgpu::Instance) -> Option<wgpu::Adapter> {
+    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
+        .into_iter()
+        .find(|adapter| {
+            let info = adapter.get_info();
+            let name = info.name.to_ascii_lowercase();
+            info.device_type != wgpu::DeviceType::Cpu
+                && !name.contains("nvidia")
+                && !name.contains("llvmpipe")
+                && !name.contains("lavapipe")
+        })
+}
+
+/// Measure host-to-device, device-to-host and device-buffer copy throughput on
+/// the active physical non-NVIDIA adapter with a bounded allocation.
+pub fn transfer_fixture(size: usize) -> Result<TransferOutcome, String> {
+    let bytes = ((size.clamp(4096, 64 * 1024 * 1024)) & !3) as u64;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        flags: wgpu::InstanceFlags::default(),
+        memory_budget_thresholds: Default::default(),
+        backend_options: Default::default(),
+        display: None,
+    });
+    let adapter = physical_adapter(&instance)
+        .ok_or_else(|| "no physical non-NVIDIA Vulkan adapter is available".to_string())?;
+    let info = adapter.get_info();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("hardwarescope-transfer-fixture"),
+        required_features: wgpu::Features::empty(),
+        required_limits: wgpu::Limits::downlevel_defaults(),
+        ..Default::default()
+    }))
+    .map_err(|error| format!("device creation failed: {error}"))?;
+
+    let host = vec![0x5au8; bytes as usize];
+    let source = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("source"),
+        size: bytes,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let destination = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("destination"),
+        size: bytes,
+        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("staging"),
+        size: bytes,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let wait = |device: &wgpu::Device| {
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .map_err(|error| format!("poll failed: {error}"))
+    };
+
+    let mut host_to_device = 0.0;
+    let mut device_copy = 0.0;
+    let mut device_to_host = 0.0;
+    const ROUNDS: usize = 3;
+    for _ in 0..ROUNDS {
+        let started = std::time::Instant::now();
+        queue.write_buffer(&source, 0, &host);
+        wait(&device)?;
+        host_to_device += bytes as f64 / started.elapsed().as_secs_f64().max(1e-9);
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("copy"),
+        });
+        encoder.copy_buffer_to_buffer(&source, 0, &destination, 0, bytes);
+        let started = std::time::Instant::now();
+        queue.submit(Some(encoder.finish()));
+        wait(&device)?;
+        device_copy += bytes as f64 / started.elapsed().as_secs_f64().max(1e-9);
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("readback"),
+        });
+        encoder.copy_buffer_to_buffer(&destination, 0, &staging, 0, bytes);
+        let started = std::time::Instant::now();
+        queue.submit(Some(encoder.finish()));
+        let slice = staging.slice(..);
+        let (sender, receiver) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        wait(&device)?;
+        receiver
+            .recv()
+            .map_err(|error| format!("map result lost: {error}"))?
+            .map_err(|error| format!("map failed: {error}"))?;
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|error| format!("mapped range unavailable: {error}"))?;
+        std::hint::black_box(&mapped[..8]);
+        drop(mapped);
+        staging.unmap();
+        device_to_host += bytes as f64 / started.elapsed().as_secs_f64().max(1e-9);
+    }
+    Ok(TransferOutcome {
+        adapter: info.name,
+        backend: format!("{:?}", info.backend),
+        bytes,
+        host_to_device: host_to_device / ROUNDS as f64,
+        device_to_host: device_to_host / ROUNDS as f64,
+        device_copy: device_copy / ROUNDS as f64,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +361,29 @@ mod tests {
                 );
             }
             Err(error) => eprintln!("physical GPU fixture unavailable: {error}"),
+        }
+    }
+
+    #[test]
+    fn transfer_measurements_are_bounded_and_positive() {
+        match transfer_fixture(8 * 1024 * 1024) {
+            Ok(outcome) => {
+                assert!(!outcome.adapter.to_ascii_lowercase().contains("nvidia"));
+                assert!(outcome.bytes >= 4096);
+                assert!(outcome.host_to_device > 0.0);
+                assert!(outcome.device_to_host > 0.0);
+                assert!(outcome.device_copy > 0.0);
+                eprintln!(
+                    "transfer fixture: {} ({}) {} bytes: H2D {:.1} GiB/s, D2H {:.1} GiB/s, copy {:.1} GiB/s",
+                    outcome.adapter,
+                    outcome.backend,
+                    outcome.bytes,
+                    outcome.host_to_device / (1024.0 * 1024.0 * 1024.0),
+                    outcome.device_to_host / (1024.0 * 1024.0 * 1024.0),
+                    outcome.device_copy / (1024.0 * 1024.0 * 1024.0)
+                );
+            }
+            Err(error) => eprintln!("transfer fixture unavailable: {error}"),
         }
     }
 

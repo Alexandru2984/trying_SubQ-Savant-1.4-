@@ -626,5 +626,6 @@
   "processes.history_privacy": "Process history is session-only and is never included in default exports.",
   "tray.enable": "Enable tray",
   "tray.enabled": "Tray enabled",
-  "tray.unavailable": "Tray unavailable"
+  "tray.unavailable": "Tray unavailable",
+  "gpu.feature_disabled": "GPU workload unavailable: this build was compiled without the gpu-compute feature"
 }

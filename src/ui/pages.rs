@@ -4792,6 +4792,16 @@ impl HardwareScopeApp {
                             .child(thread_chips),
                     )
                     .when_some(storage_controls, |this, controls| this.child(controls))
+                    .child(tagged_chip(
+                        theme,
+                        "GPU TRANSFER",
+                        "gpu-transfer",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.run_gpu_transfer();
+                            cx.notify();
+                        }),
+                    ))
                     .when(workload.is_storage(), |this| {
                         this.child(
                             div()
@@ -5016,6 +5026,15 @@ impl HardwareScopeApp {
                     .text_color(theme.text_faint)
                     .child(summary),
             )
+            .when_some(self.gpu_transfer_result.clone(), |this, result| {
+                this.child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_family(theme.mono_font.clone())
+                        .text_color(theme.text_muted)
+                        .child(result),
+                )
+            })
             .child({
                 let mut table = div().flex().flex_col().gap_1();
                 for (workload, points) in self.scaling_summary() {
