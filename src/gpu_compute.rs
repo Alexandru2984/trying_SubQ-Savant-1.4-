@@ -20,6 +20,30 @@ const WORKGROUP: u32 = 64;
 
 /// Run vector addition on a software Vulkan adapter and compare with the CPU.
 pub fn vector_add_fixture(size: usize) -> Result<ComputeOutcome, String> {
+    vector_add_with(size, |info| {
+        info.device_type == wgpu::DeviceType::Cpu
+            || info.name.to_ascii_lowercase().contains("llvmpipe")
+            || info.name.to_ascii_lowercase().contains("lavapipe")
+    })
+}
+
+/// Run on a real physical Vulkan adapter, explicitly excluding NVIDIA so a
+/// runtime-suspended discrete GPU is never initialized. Correctness only; this
+/// is not a performance score.
+pub fn vector_add_physical_fixture(size: usize) -> Result<ComputeOutcome, String> {
+    vector_add_with(size, |info| {
+        let name = info.name.to_ascii_lowercase();
+        info.device_type != wgpu::DeviceType::Cpu
+            && !name.contains("nvidia")
+            && !name.contains("llvmpipe")
+            && !name.contains("lavapipe")
+    })
+}
+
+fn vector_add_with(
+    size: usize,
+    select: impl Fn(&wgpu::AdapterInfo) -> bool,
+) -> Result<ComputeOutcome, String> {
     if size == 0 || size > 1 << 20 {
         return Err("vector size must be between 1 and 1048576".to_string());
     }
@@ -35,13 +59,8 @@ pub fn vector_add_fixture(size: usize) -> Result<ComputeOutcome, String> {
     // created exclusively on the selected software adapter below.
     let adapter = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
         .into_iter()
-        .find(|adapter| {
-            let info = adapter.get_info();
-            info.device_type == wgpu::DeviceType::Cpu
-                || info.name.to_ascii_lowercase().contains("llvmpipe")
-                || info.name.to_ascii_lowercase().contains("lavapipe")
-        })
-        .ok_or_else(|| "no software Vulkan adapter (lavapipe/llvmpipe) is available".to_string())?;
+        .find(|adapter| select(&adapter.get_info()))
+        .ok_or_else(|| "no matching Vulkan adapter is available".to_string())?;
     let info = adapter.get_info();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("hardwarescope-gpu-fixture"),
@@ -198,6 +217,22 @@ mod tests {
                 // instead of pretending the fixture ran.
                 eprintln!("GPU compute fixture unavailable: {error}");
             }
+        }
+    }
+
+    #[test]
+    fn vector_add_matches_cpu_on_a_physical_non_nvidia_adapter() {
+        match vector_add_physical_fixture(4096) {
+            Ok(outcome) => {
+                assert!(!outcome.software, "a physical adapter was requested");
+                assert!(!outcome.adapter.to_ascii_lowercase().contains("nvidia"));
+                assert!(outcome.max_error <= 1e-4);
+                eprintln!(
+                    "physical GPU fixture: {} ({}) max_error={} elapsed={:.1} ms",
+                    outcome.adapter, outcome.backend, outcome.max_error, outcome.elapsed_ms
+                );
+            }
+            Err(error) => eprintln!("physical GPU fixture unavailable: {error}"),
         }
     }
 
