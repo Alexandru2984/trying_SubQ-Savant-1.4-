@@ -627,5 +627,6 @@
   "tray.enable": "Activează tray",
   "tray.enabled": "Tray activat",
   "tray.unavailable": "Tray indisponibil",
-  "gpu.feature_disabled": "Sarcina GPU indisponibilă: acest build a fost compilat fără feature-ul gpu-compute"
+  "gpu.feature_disabled": "Sarcina GPU indisponibilă: acest build a fost compilat fără feature-ul gpu-compute",
+  "history.incompatible_metric": "Înregistrarea comparată nu are date pentru această metrică; seriile nu sunt direct comparabile."
 }

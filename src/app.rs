@@ -92,6 +92,8 @@ pub(crate) struct RecordingAnalysis {
     pub compare_series: Vec<hardwarescope::history::SeriesPoint>,
     pub summary: Option<hardwarescope::storage::MetricSummary>,
     pub compare_summary: Option<hardwarescope::storage::MetricSummary>,
+    /// The compared recording has no data for the selected metric.
+    pub compare_incompatible: bool,
     pub loading: bool,
     pub error: Option<String>,
     generation: u64,
@@ -115,6 +117,9 @@ impl RecordingAnalysis {
             self.summary = result.summary;
         }
         if let Some(series) = result.compare_series {
+            // Same metric identity is required; an empty comparison series
+            // while the primary has data means incompatible or absent data.
+            self.compare_incompatible = series.is_empty() && !self.series.is_empty();
             self.compare_series = series;
             self.compare_summary = result.compare_summary;
         }
@@ -3049,6 +3054,41 @@ mod tests {
             "DejaVu Sans"
         );
         assert_eq!(pick_font(&[], &["Missing"], "Fallback"), "Fallback");
+    }
+
+    #[test]
+    fn comparison_incompatibility_is_explicit() {
+        let mut analysis = RecordingAnalysis {
+            generation: 3,
+            session_id: Some(1),
+            ..RecordingAnalysis::default()
+        };
+        let point = hardwarescope::history::SeriesPoint {
+            at_ms: 1,
+            value: Some(1.0),
+        };
+        analysis.accept(HistoryQuery {
+            generation: 3,
+            session_id: 1,
+            metrics: Some(vec!["m".to_string()]),
+            series: Some(vec![point]),
+            summary: None,
+            compare_series: Some(Vec::new()),
+            compare_summary: None,
+            error: None,
+        });
+        assert!(analysis.compare_incompatible);
+        analysis.accept(HistoryQuery {
+            generation: 3,
+            session_id: 1,
+            metrics: Some(vec!["m".to_string()]),
+            series: Some(vec![point]),
+            summary: None,
+            compare_series: Some(vec![point]),
+            compare_summary: None,
+            error: None,
+        });
+        assert!(!analysis.compare_incompatible);
     }
 
     #[test]
