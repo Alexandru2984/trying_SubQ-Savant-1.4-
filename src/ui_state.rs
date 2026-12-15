@@ -254,6 +254,7 @@ pub enum Page {
     Network,
     Processes,
     System,
+    Diagnostics,
     Benchmarks,
     History,
     Reports,
@@ -261,7 +262,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 15] = [
+    pub const ALL: [Page; 16] = [
         Page::Overview,
         Page::Processor,
         Page::Graphics,
@@ -273,6 +274,7 @@ impl Page {
         Page::Network,
         Page::Processes,
         Page::System,
+        Page::Diagnostics,
         Page::Benchmarks,
         Page::History,
         Page::Reports,
@@ -292,6 +294,7 @@ impl Page {
             Self::Network => "nav.network",
             Self::Processes => "nav.processes",
             Self::System => "nav.system",
+            Self::Diagnostics => "nav.diagnostics",
             Self::Benchmarks => "nav.benchmarks",
             Self::History => "nav.history",
             Self::Reports => "nav.reports",
@@ -314,6 +317,7 @@ impl Page {
             Self::Network => "icons/network.svg",
             Self::Processes => "icons/processes.svg",
             Self::System => "icons/system.svg",
+            Self::Diagnostics => "icons/diagnostics.svg",
             Self::Benchmarks => "icons/benchmarks.svg",
             Self::History => "icons/history.svg",
             Self::Reports => "icons/reports.svg",
@@ -334,6 +338,7 @@ impl Page {
             Self::Network => "NET",
             Self::Processes => "PS",
             Self::System => "OS",
+            Self::Diagnostics => "DIA",
             Self::Benchmarks => "BEN",
             Self::History => "HIS",
             Self::Reports => "RPT",
@@ -457,6 +462,8 @@ pub struct ViewState {
     pub command_index: usize,
     /// Logical processor selected in the topology view.
     pub selected_cpu: Option<u32>,
+    /// Optional Diagnostics category filter.
+    pub diagnostic_filter: Option<crate::diagnostics::DiagnosticCategory>,
     /// Sensor whose detailed inspector is open.
     pub selected_sensor: Option<String>,
     /// Interactive chart state keyed by a stable chart identifier.
@@ -488,6 +495,7 @@ impl Default for ViewState {
             command_query: String::new(),
             command_index: 0,
             selected_cpu: None,
+            diagnostic_filter: None,
             selected_sensor: None,
             charts: HashMap::new(),
         }
@@ -723,7 +731,7 @@ mod tests {
     fn navigation_wraps_both_ways() {
         assert_eq!(Page::Settings.next(), Page::Overview);
         assert_eq!(Page::Overview.previous(), Page::Settings);
-        assert_eq!(Page::ALL.len(), 15);
+        assert_eq!(Page::ALL.len(), 16);
     }
 
     #[test]

@@ -67,6 +67,7 @@ impl HardwareScopeApp {
             Page::Processes => self.page_processes(theme, cx).into_any_element(),
             Page::System => self.page_system(theme, cx).into_any_element(),
             Page::Benchmarks => self.page_benchmarks(theme, cx).into_any_element(),
+            Page::Diagnostics => self.page_diagnostics(theme, cx).into_any_element(),
             Page::History => self.page_history(theme, cx).into_any_element(),
             Page::Reports => self.page_reports(theme, cx).into_any_element(),
             Page::Settings => self.page_settings(theme, cx).into_any_element(),
@@ -4147,6 +4148,186 @@ impl HardwareScopeApp {
                     .child(summary),
             )
             .child(changes)
+    }
+
+    fn page_diagnostics(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        use hardwarescope::diagnostics::{
+            DiagnosticAvailability, DiagnosticCategory, ObservationState, count_by_severity,
+        };
+
+        let filter = self.view.diagnostic_filter;
+        let history = &self.diagnostics.history;
+        let (info, warning, critical) = count_by_severity(history);
+
+        let mut filters = div().flex().flex_wrap().gap_2().child(tagged_chip(
+            theme,
+            "ALL",
+            "diag-filter-all",
+            filter.is_none(),
+            cx.listener(|app, _, _, cx| {
+                app.view.diagnostic_filter = None;
+                cx.notify();
+            }),
+        ));
+        for category in DiagnosticCategory::ALL {
+            filters = filters.child(tagged_chip(
+                theme,
+                self.tr(category.label_key()),
+                format!("diag-filter-{}", category.slug()),
+                filter == Some(category),
+                cx.listener(move |app, _, _, cx| {
+                    app.view.diagnostic_filter = Some(category);
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let mut list = div().flex().flex_col().gap_2();
+        let filtered: Vec<_> = history
+            .iter()
+            .filter(|observation| filter.is_none_or(|value| observation.category == value))
+            .rev()
+            .take(80)
+            .collect();
+        if filtered.is_empty() {
+            list = list.child(empty_state(theme, self.tr("diagnostics.none")));
+        }
+        for observation in filtered {
+            let color = match observation.severity {
+                hardwarescope::diagnostics::DiagnosticSeverity::Critical => theme.danger,
+                hardwarescope::diagnostics::DiagnosticSeverity::Warning => theme.warning,
+                hardwarescope::diagnostics::DiagnosticSeverity::Info => theme.accent,
+            };
+            let availability = match observation.availability {
+                DiagnosticAvailability::Available => Availability::Available,
+                DiagnosticAvailability::Stale => Availability::Stale,
+                DiagnosticAvailability::Unavailable => Availability::TemporarilyUnavailable,
+                DiagnosticAvailability::Unsupported => Availability::Unsupported,
+            };
+            let rule_id = observation.rule_id.clone();
+            list = list.child(
+                panel(theme)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(badge(
+                                theme,
+                                self.tr(observation.severity.label_key()),
+                                color,
+                            ))
+                            .child(badge(
+                                theme,
+                                self.tr(observation.category.label_key()),
+                                theme.text_muted,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(self.tr(observation.title_key)),
+                            )
+                            .child(div().flex_1())
+                            .child(availability_badge(theme, availability))
+                            .when(observation.state == ObservationState::Active, |this| {
+                                this.child(tagged_chip(
+                                    theme,
+                                    "ACK",
+                                    format!("diag-ack-{}", observation.rule_id),
+                                    false,
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.acknowledge_diagnostic(&rule_id);
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .when(observation.state != ObservationState::Active, |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(theme.text_faint)
+                                        .child(format!("{:?}", observation.state)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .when_some(observation.device.clone(), |this, device| {
+                                this.child(device)
+                            })
+                            .child(observation.source.clone())
+                            .when_some(observation.evidence.clone(), |this, evidence| {
+                                this.child(evidence)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(self.tr(observation.explanation_key)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(self.tr(observation.limitations_key)),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.0))
+                            .text_color(theme.text_faint)
+                            .child(format!(
+                                "{} · {} · {}",
+                                observation.timestamp_ms,
+                                self.tr(observation.evidence_kind.label_key()),
+                                observation.rule_id
+                            )),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.diagnostics"),
+                self.tr("diagnostics.subtitle"),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_4()
+                    .child(filters)
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(format!("INFO {info}"))
+                            .child(format!("WARN {warning}"))
+                            .child(format!("CRIT {critical}")),
+                    ),
+            )
+            .child(list)
     }
 
     // --------------------------------------------------------------- Benchmarks

@@ -9,6 +9,7 @@ pub struct Assets;
 
 const ICON_FILES: &[&str] = &[
     "benchmarks.svg",
+    "diagnostics.svg",
     "graphics.svg",
     "history.svg",
     "memory.svg",
@@ -29,6 +30,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
             "icons/benchmarks.svg" => Some(include_bytes!("../../assets/icons/benchmarks.svg")),
+            "icons/diagnostics.svg" => Some(include_bytes!("../../assets/icons/diagnostics.svg")),
             "icons/graphics.svg" => Some(include_bytes!("../../assets/icons/graphics.svg")),
             "icons/history.svg" => Some(include_bytes!("../../assets/icons/history.svg")),
             "icons/memory.svg" => Some(include_bytes!("../../assets/icons/memory.svg")),

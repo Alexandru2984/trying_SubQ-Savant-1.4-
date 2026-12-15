@@ -23,6 +23,7 @@ use hardwarescope::benchmark::{
 use hardwarescope::config::{
     Language, Settings, ThemePreference, database_path, profile_lock_path, settings_path,
 };
+use hardwarescope::diagnostics::{DiagnosticEngine, DiagnosticInput};
 use hardwarescope::export;
 use hardwarescope::history::{MetricHistory, Stats};
 use hardwarescope::i18n::t;
@@ -225,6 +226,7 @@ pub struct HardwareScopeApp {
     pub(crate) histories: HashMap<String, MetricHistory>,
     pub(crate) sensor_stats: HashMap<String, Stats>,
     pub(crate) alert_engine: AlertEngine,
+    pub(crate) diagnostics: DiagnosticEngine,
     pub(crate) alert_events: Vec<AlertEvent>,
     pub(crate) storage: Option<Storage>,
     pub(crate) sessions: Vec<SessionRow>,
@@ -365,6 +367,7 @@ impl HardwareScopeApp {
             histories: HashMap::new(),
             sensor_stats: HashMap::new(),
             alert_engine: AlertEngine::new(),
+            diagnostics: DiagnosticEngine::new(),
             alert_events: Vec::new(),
             storage,
             sessions,
@@ -613,6 +616,12 @@ impl HardwareScopeApp {
         }
     }
 
+    pub(crate) fn acknowledge_diagnostic(&mut self, rule_id: &str) {
+        if self.diagnostics.acknowledge(rule_id) {
+            self.status_message = self.tr("diagnostics.acknowledged").to_string();
+        }
+    }
+
     pub(crate) fn acknowledge_alerts(&mut self) {
         self.alert_events.clear();
         self.status_message = self.tr("alert.acknowledged").to_string();
@@ -660,6 +669,19 @@ impl HardwareScopeApp {
             self.alert_engine
                 .evaluate(&rules, &values, std::time::Instant::now(), timestamp);
         self.alert_events.extend(events.iter().cloned());
+
+        // Evidence-based diagnostics over the same coherent snapshot.
+        let smart_values: Vec<SmartData> = self.smart.values().cloned().collect();
+        let stale = unix_millis().saturating_sub(timestamp) > 3000;
+        let _ = self.diagnostics.evaluate(
+            &DiagnosticInput {
+                snapshot: &snapshot,
+                smart: &smart_values,
+                stale,
+                now_ms: timestamp,
+            },
+            std::time::Instant::now(),
+        );
 
         self.snapshot = snapshot;
         events
@@ -2810,6 +2832,7 @@ mod gpui_tests {
             histories: HashMap::new(),
             sensor_stats: HashMap::new(),
             alert_engine: AlertEngine::new(),
+            diagnostics: DiagnosticEngine::new(),
             alert_events: Vec::new(),
             storage: None,
             sessions: Vec::new(),
@@ -3398,6 +3421,47 @@ mod gpui_tests {
         click(cx, "snap-delete-0");
         click(cx, "snap-delete-0");
         assert_eq!(app.read_with(cx, |app, _| app.saved_snapshots.len()), 1);
+    }
+
+    #[gpui::test]
+    async fn diagnostics_workspace_filters_and_acknowledges(cx: &mut TestAppContext) {
+        use hardwarescope::diagnostics::{
+            DiagnosticAvailability, DiagnosticCategory, DiagnosticObservation, DiagnosticSeverity,
+            EvidenceKind, ObservationState,
+        };
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        app.update(cx, |app, _| {
+            app.diagnostics.history.push(DiagnosticObservation {
+                rule_id: "test.rule".to_string(),
+                category: DiagnosticCategory::Storage,
+                severity: DiagnosticSeverity::Warning,
+                title_key: "diagnostics.rule.smart_health_failed",
+                device: None,
+                source: "fixture".to_string(),
+                evidence: Some("synthetic".to_string()),
+                explanation_key: "diagnostics.explain.generic",
+                limitations_key: "diagnostics.limit.read_only",
+                evidence_kind: EvidenceKind::Informational,
+                availability: DiagnosticAvailability::Available,
+                timestamp_ms: 1,
+                state: ObservationState::Active,
+            });
+        });
+        click(cx, "nav-DIA");
+        click(cx, "diag-filter-storage");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.view.diagnostic_filter),
+            Some(DiagnosticCategory::Storage)
+        );
+        click(cx, "diag-ack-test.rule");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.diagnostics.history[0].state),
+            ObservationState::Acknowledged
+        );
     }
 
     #[gpui::test]

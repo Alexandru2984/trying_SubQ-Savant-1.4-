@@ -5,6 +5,7 @@ pub mod alerts;
 pub mod benchmark;
 pub mod config;
 pub mod destination;
+pub mod diagnostics;
 pub mod export;
 pub mod history;
 pub mod i18n;
