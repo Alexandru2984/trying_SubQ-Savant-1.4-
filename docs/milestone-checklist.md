@@ -71,7 +71,7 @@ profile ownership and recording reliability.
   root; the suspended NVIDIA GPU is not queried.
 - Performance: recorded in `docs/implementation-report.md`; the figures predate the
   interactive chart addition, whose interaction overhead was not separately measured.
-- CI: run `49536790580` on `eb8a84a` passed.
+- CI: run `49536790580` on `eb8a84a` passed; run `49548820697` on `b58d51c` passed.
 
 ## Key decisions
 
