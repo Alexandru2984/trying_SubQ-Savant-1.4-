@@ -633,5 +633,7 @@
   "benchmarks.gpu_transfer": "GPU transfer measurements",
   "benchmarks.memory_read": "Memory sequential read",
   "benchmarks.memory_write": "Memory sequential write",
-  "benchmarks.memory_latency_sweep": "Memory latency sweep"
+  "benchmarks.memory_latency_sweep": "Memory latency sweep",
+  "benchmarks.storage_random_read": "Storage random read 4 KiB",
+  "benchmarks.storage_random_write": "Storage random write 4 KiB"
 }

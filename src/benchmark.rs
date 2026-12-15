@@ -37,6 +37,10 @@ pub enum Workload {
     StorageSequential,
     /// 4 KiB random access inside the owned benchmark file.
     StorageRandom,
+    /// 4 KiB random reads only.
+    StorageRandomRead,
+    /// 4 KiB random writes only, with a bounded write budget.
+    StorageRandomWrite,
     /// Zstandard compression and decompression of a synthetic dataset.
     CompressionZstd,
     /// Sequential memory read.
@@ -52,7 +56,7 @@ pub enum Workload {
 }
 
 impl Workload {
-    pub fn all() -> [Self; 14] {
+    pub fn all() -> [Self; 16] {
         [
             Self::CpuInteger,
             Self::CpuFloat,
@@ -62,6 +66,8 @@ impl Workload {
             Self::MemoryLatency,
             Self::StorageSequential,
             Self::StorageRandom,
+            Self::StorageRandomRead,
+            Self::StorageRandomWrite,
             Self::CompressionZstd,
             Self::MemoryRead,
             Self::MemoryWrite,
@@ -81,6 +87,8 @@ impl Workload {
             Self::MemoryLatency => "benchmarks.memory_latency",
             Self::StorageSequential => "benchmarks.storage_sequential",
             Self::StorageRandom => "benchmarks.storage_random",
+            Self::StorageRandomRead => "benchmarks.storage_random_read",
+            Self::StorageRandomWrite => "benchmarks.storage_random_write",
             Self::CompressionZstd => "benchmarks.compression",
             Self::MemoryRead => "benchmarks.memory_read",
             Self::MemoryWrite => "benchmarks.memory_write",
@@ -91,7 +99,13 @@ impl Workload {
     }
 
     pub fn is_storage(self) -> bool {
-        matches!(self, Self::StorageSequential | Self::StorageRandom)
+        matches!(
+            self,
+            Self::StorageSequential
+                | Self::StorageRandom
+                | Self::StorageRandomRead
+                | Self::StorageRandomWrite
+        )
     }
 
     pub fn is_gpu(self) -> bool {
@@ -108,6 +122,8 @@ impl Workload {
             Self::MemoryLatency => "memory_latency",
             Self::StorageSequential => "storage_sequential",
             Self::StorageRandom => "storage_random",
+            Self::StorageRandomRead => "storage_random_read",
+            Self::StorageRandomWrite => "storage_random_write",
             Self::CompressionZstd => "compression_zstd",
             Self::MemoryRead => "memory_read",
             Self::MemoryWrite => "memory_write",
@@ -290,6 +306,10 @@ pub fn run_benchmark(
         Workload::MemoryLatency => run_memory_latency(&config, limits, &cancel, &progress),
         Workload::StorageSequential => run_storage(&config, limits, &cancel, &progress),
         Workload::StorageRandom => run_storage_random(&config, limits, &cancel, &progress),
+        Workload::StorageRandomRead => run_storage_random_read(&config, limits, &cancel, &progress),
+        Workload::StorageRandomWrite => {
+            run_storage_random_write(&config, limits, &cancel, &progress)
+        }
         Workload::CompressionZstd => run_compression(&config, limits, &cancel, &progress),
         Workload::MemoryRead => run_memory_read(&config, limits, &cancel, &progress),
         Workload::MemoryWrite => run_memory_write(&config, limits, &cancel, &progress),
@@ -1167,15 +1187,55 @@ pub fn summarize_latencies(samples: &mut [u64]) -> Option<LatencySummary> {
 const RANDOM_BLOCK_BYTES: usize = 4096;
 const MAX_LATENCY_SAMPLES: usize = 100_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RandomMode {
+    Read,
+    Write,
+    Mixed,
+}
+
 fn run_storage_random(
     config: &BenchmarkConfig,
     limits: &BenchmarkLimits,
     cancel: &AtomicBool,
     progress: &AtomicU8,
 ) -> BenchmarkResult {
+    run_storage_random_mode(config, limits, cancel, progress, RandomMode::Mixed)
+}
+
+fn run_storage_random_read(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    run_storage_random_mode(config, limits, cancel, progress, RandomMode::Read)
+}
+
+fn run_storage_random_write(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    run_storage_random_mode(config, limits, cancel, progress, RandomMode::Write)
+}
+
+fn run_storage_random_mode(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+    mode: RandomMode,
+) -> BenchmarkResult {
     use std::os::unix::fs::FileExt as _;
 
-    let mut result = BenchmarkResult::empty(Workload::StorageRandom, 1);
+    let workload = match mode {
+        RandomMode::Read => Workload::StorageRandomRead,
+        RandomMode::Write => Workload::StorageRandomWrite,
+        RandomMode::Mixed => Workload::StorageRandom,
+    };
+    let mut result = BenchmarkResult::empty(workload, 1);
     let Some(directory) = config.storage_dir.as_deref() else {
         result.error = Some("no destination directory selected".to_string());
         return result;
@@ -1192,7 +1252,6 @@ fn run_storage_random(
         }
     };
     let file = guard.file();
-    // Initialize the file with bounded sequential writes so reads see real data.
     let fill = vec![0x3cu8; 1024 * 1024];
     let mut written = 0u64;
     while written < size {
@@ -1232,15 +1291,34 @@ fn run_storage_random(
     let mut latencies = Vec::with_capacity(4096);
     let mut operations = 0u64;
     let mut bytes = 0u64;
+    // A write-only run may rewrite the owned file at most once.
+    let write_budget = if mode == RandomMode::Write {
+        size
+    } else {
+        u64::MAX
+    };
+    let mut written_volume = 0u64;
     let deadline = Instant::now() + config.duration;
     while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
         let offset = (state % blocks) * RANDOM_BLOCK_BYTES as u64;
+        // Offsets provably stay inside the file this run owns.
+        if offset + RANDOM_BLOCK_BYTES as u64 > size {
+            result.error = Some("computed offset outside the owned file".to_string());
+            return result;
+        }
+        let is_write = match mode {
+            RandomMode::Read => false,
+            RandomMode::Write => true,
+            RandomMode::Mixed => operations % 4 == 3,
+        };
+        if is_write && written_volume + RANDOM_BLOCK_BYTES as u64 > write_budget {
+            break;
+        }
         let started = Instant::now();
-        // Alternate reads and writes, synchronizing every write batch.
-        let outcome = if operations % 4 == 3 {
+        let outcome = if is_write {
             file.write_all_at(buffer, offset)
                 .and_then(|()| file.sync_data())
         } else {
@@ -1250,6 +1328,9 @@ fn run_storage_random(
         if let Err(error) = outcome {
             result.error = Some(format!("random I/O failed: {error}"));
             return result;
+        }
+        if is_write {
+            written_volume += RANDOM_BLOCK_BYTES as u64;
         }
         operations += 1;
         bytes += RANDOM_BLOCK_BYTES as u64;
@@ -1261,10 +1342,21 @@ fn run_storage_random(
             (started.elapsed().as_secs_f64() / config.duration.as_secs_f64() * 100.0) as u8,
         );
     }
+    // The workload must never change the owned file's size.
+    if let Ok(metadata) = file.metadata()
+        && metadata.len() != size
+    {
+        result.error = Some("random workload changed the owned file size".to_string());
+        return result;
+    }
     let elapsed = config.duration.as_secs_f64().max(0.001);
     result.operations = operations;
     result.operation_unit = "ops".to_string();
-    result.bytes = Some(bytes);
+    result.bytes = Some(if mode == RandomMode::Write {
+        written_volume
+    } else {
+        bytes
+    });
     result.throughput_ops_per_sec = Some(operations as f64 / elapsed);
     result.throughput_bytes_per_sec = Some(bytes as f64 / elapsed);
     if let Some(summary) = summarize_latencies(&mut latencies) {
@@ -1277,8 +1369,22 @@ fn run_storage_random(
         result.latency_samples = Some(summary.samples);
     }
     result.notes.push(format!(
-        "4 KiB random read/write with synchronized writes every fourth operation; {} file; queue depth 1.",
-        crate::model::Unit::Bytes.format(size as f64)
+        "{} 4 KiB operations on a {} owned file, queue depth 1; {}.",
+        match mode {
+            RandomMode::Read => "Random read",
+            RandomMode::Write => "Random write",
+            RandomMode::Mixed => "Mixed read/write",
+        },
+        crate::model::Unit::Bytes.format(size as f64),
+        if mode == RandomMode::Write {
+            format!(
+                "write budget {} (actual {})",
+                crate::model::Unit::Bytes.format(write_budget as f64),
+                crate::model::Unit::Bytes.format(written_volume as f64)
+            )
+        } else {
+            "writes are synchronized in the mixed mode".to_string()
+        }
     ));
     result.notes.push(
         "Latency includes system-call and filesystem overhead; not every operation reaches the physical device."
@@ -1781,6 +1887,34 @@ mod tests {
         assert!(result.latency_p95_ns.unwrap() > 0.0);
         assert!(result.latency_p99_ns.unwrap() >= result.latency_p95_ns.unwrap());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn separated_random_read_and_write_are_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        for workload in [Workload::StorageRandomRead, Workload::StorageRandomWrite] {
+            let result = run(
+                BenchmarkConfig {
+                    workload,
+                    duration: Duration::from_millis(40),
+                    storage_dir: Some(dir.path().to_path_buf()),
+                    storage_file_bytes: 256 * 1024,
+                    ..Default::default()
+                },
+                fast_limits(),
+            );
+            assert!(result.error.is_none(), "{workload:?}: {:?}", result.error);
+            assert!(result.operations > 0);
+            assert!(result.latency_p95_ns.unwrap() > 0.0);
+            assert!(result.latency_p99_ns.unwrap() >= result.latency_p95_ns.unwrap());
+            if workload == Workload::StorageRandomWrite {
+                assert!(
+                    result.bytes.unwrap() <= 256 * 1024,
+                    "write volume must stay within the owned file budget"
+                );
+            }
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
     }
 
     #[test]

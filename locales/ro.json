@@ -633,5 +633,7 @@
   "benchmarks.gpu_transfer": "Măsurători de transfer GPU",
   "benchmarks.memory_read": "Citire secvențială memorie",
   "benchmarks.memory_write": "Scriere secvențială memorie",
-  "benchmarks.memory_latency_sweep": "Sweep de latență memorie"
+  "benchmarks.memory_latency_sweep": "Sweep de latență memorie",
+  "benchmarks.storage_random_read": "Stocare citire aleatorie 4 KiB",
+  "benchmarks.storage_random_write": "Stocare scriere aleatorie 4 KiB"
 }
