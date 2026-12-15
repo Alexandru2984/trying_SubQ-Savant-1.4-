@@ -155,6 +155,26 @@ pub(crate) struct PaletteCommand {
     pub action: PaletteAction,
 }
 
+/// Window operation requested by a tray action. Kept separate from GPUI so
+/// the dispatch can be asserted without a platform window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowCommand {
+    Activate,
+    Minimize,
+    Quit,
+    None,
+}
+
+pub(crate) fn window_command(effect: hardwarescope::tray::TrayEffect) -> WindowCommand {
+    use hardwarescope::tray::TrayEffect;
+    match effect {
+        TrayEffect::Activate => WindowCommand::Activate,
+        TrayEffect::Minimize => WindowCommand::Minimize,
+        TrayEffect::Quit => WindowCommand::Quit,
+        TrayEffect::SetPaused(_) | TrayEffect::None => WindowCommand::None,
+    }
+}
+
 /// Directory that a native file prompt can select.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DestinationKind {
@@ -1316,20 +1336,19 @@ impl HardwareScopeApp {
         effect: hardwarescope::tray::TrayEffect,
         cx: &mut Context<Self>,
     ) {
-        use hardwarescope::tray::TrayEffect;
-        match effect {
-            TrayEffect::Activate => {
+        match window_command(effect) {
+            WindowCommand::Activate => {
                 for handle in cx.windows() {
                     let _ = handle.update(cx, |_, window, _| window.activate_window());
                 }
             }
-            TrayEffect::Minimize => {
+            WindowCommand::Minimize => {
                 for handle in cx.windows() {
                     let _ = handle.update(cx, |_, window, _| window.minimize_window());
                 }
             }
-            TrayEffect::Quit => cx.quit(),
-            _ => {}
+            WindowCommand::Quit => cx.quit(),
+            WindowCommand::None => {}
         }
     }
 
@@ -3373,6 +3392,25 @@ mod tests {
         assert_eq!(analysis.metrics, vec!["m".to_string()]);
         assert_eq!(analysis.series[0].value, Some(3.0));
         assert_eq!(follow, Some((1, "m".to_string())));
+    }
+
+    #[test]
+    fn tray_effects_map_to_window_commands() {
+        use hardwarescope::tray::TrayEffect;
+        assert_eq!(
+            window_command(TrayEffect::Activate),
+            WindowCommand::Activate
+        );
+        assert_eq!(
+            window_command(TrayEffect::Minimize),
+            WindowCommand::Minimize
+        );
+        assert_eq!(window_command(TrayEffect::Quit), WindowCommand::Quit);
+        assert_eq!(
+            window_command(TrayEffect::SetPaused(true)),
+            WindowCommand::None
+        );
+        assert_eq!(window_command(TrayEffect::None), WindowCommand::None);
     }
 
     #[test]
