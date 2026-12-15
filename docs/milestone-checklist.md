@@ -200,3 +200,21 @@ Remaining or explicitly limited:
 - Screen-reader and real input-method-engine verification remain impossible in this
   environment without desktop automation; documented, not claimed.
 - CI: `b5f3e89` run `49642255768` passed (A/B recording statistics table; 341 local tests).
+
+## Final reconciliation
+
+- Latest verified code commit: `9063aa1`, CI run `49644945802` passed. Local suite: 343 tests
+  (289 library + 51 binary + 2 integration), zero failures.
+- Module sizes: `ui/pages.rs` 1131 lines, with monitoring, memory/storage/sensors, benchmarks,
+  diagnostics and history/settings in separate submodules; `app.rs` 3487 with GPUI tests in
+  `app/gpui_tests.rs`.
+- Tray: registration is runtime-verified (`org.kde.StatusNotifierItem-<pid>-1` owned), menu
+  callbacks are unit-tested (Open/Pause/MinimizeToTray/Exit, Resume after pause), and the action
+  channel is GPUI-tested. Actual D-Bus click delivery from the tray host is not simulated.
+- `MinimizeToTray` uses `Window::minimize_window`, which the GPUI TestPlatform does not
+  implement (it panics); the decision is covered through `TrayEffect` instead.
+- Screen-reader output and real input-method-engine IME behavior cannot be exercised without
+  desktop automation, which is prohibited; accesskit roles/labels and the
+  `EntityInputHandler` path are implemented and documented as not externally verified.
+- GPU compute: correctness fixtures on software (llvmpipe) and physical (AMD iGPU) adapters;
+  the suspended NVIDIA GPU is never initialized. No gaming-FPS or universal score is claimed.
