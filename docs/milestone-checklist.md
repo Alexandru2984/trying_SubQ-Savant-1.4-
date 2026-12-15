@@ -11,9 +11,9 @@ marked with its actual status and the evidence that supports it. Version remains
 | Branch | `main` |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
-| Latest verified code commit | `6fa023e` |
-| Latest verified CI run | `49662352061` (passed) |
-| Local suite at that commit | 346 tests: 289 library + 55 binary + 2 integration, zero failures |
+| Latest verified code commit | `b2a938d` |
+| Latest verified CI run | `49665081942` (passed) |
+| Local suite at that commit | 347 tests: 289 library + 56 binary + 2 integration, zero failures |
 
 ## Gate matrix
 
@@ -88,3 +88,12 @@ implementation work recorded in this matrix.
 - `54a8a89`: analysis panel and command palette split into `ui/pages/analysis.rs`;
   `ui/pages.rs` is 794 lines.
 - CI on all three commits passed.
+
+## Latest checkpoint
+
+- `b2a938d`: derived metric values and formatting split into `ui/pages/derived.rs`;
+  `ui/pages.rs` is now 652 lines (from 6276 at the start of the split series). CI passed
+  (run `49665081942`).
+- Remaining documented blockers are unchanged: screen-reader output, real input-method-engine
+  IME behavior, and the `MinimizeToTray` window call in `TestPlatform`. These require new GPUI
+  test infrastructure or desktop automation, both outside the permitted scope.
