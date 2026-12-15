@@ -1100,7 +1100,8 @@ async fn deleting_a_recording_exports_first_when_a_destination_is_set(cx: &mut T
     }
     assert!(
         app.read_with(cx, |app, _| app.sessions.is_empty()),
-        "recording must be deleted after a successful export"
+        "recording must be deleted after a successful export: {}",
+        app.read_with(cx, |app, _| app.status_message.clone())
     );
     assert_eq!(std::fs::read_dir(&exports).unwrap().count(), 1);
 }
