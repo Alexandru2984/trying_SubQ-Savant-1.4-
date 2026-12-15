@@ -1411,3 +1411,54 @@ async fn closing_the_compact_window_keeps_the_application_alive(cx: &mut TestApp
     click(cx, "nav-SNS");
     assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Sensors);
 }
+
+#[gpui::test]
+async fn recorded_sessions_can_be_compared_from_history(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("compare.sqlite3");
+    let (a, b) = {
+        let mut storage = Storage::open(&database).unwrap();
+        let a = storage.start_session("A", 1_000, 1000).unwrap();
+        let b = storage.start_session("B", 2_000, 2000).unwrap();
+        for (session, timestamp) in [(a, 1_500u64), (b, 2_100u64)] {
+            storage
+                .insert_samples(
+                    session,
+                    &[hardwarescope::storage::SampleRow {
+                        metric_id: "cpu".to_string(),
+                        timestamp_ms: timestamp,
+                        value: Some(1.0),
+                    }],
+                )
+                .unwrap();
+        }
+        storage
+            .finish_session(a, hardwarescope::storage::SessionStatus::Completed, 3_000)
+            .unwrap();
+        storage
+            .finish_session(b, hardwarescope::storage::SessionStatus::Completed, 3_000)
+            .unwrap();
+        (a, b)
+    };
+    assert_eq!((a, b), (1, 2));
+
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.database_path = database;
+        app.storage = Some(Storage::open_read_only(&app.database_path).unwrap());
+        app.sessions = app.storage.as_ref().unwrap().sessions().unwrap();
+        app.analysis.session_id = Some(a);
+        app.analysis.selected_metric = Some("cpu".to_string());
+        app.analysis.metrics = vec!["cpu".to_string()];
+    });
+    click(cx, "nav-HIS");
+    click(cx, "cmp-2");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.analysis.compare_session_id),
+        Some(b)
+    );
+}
