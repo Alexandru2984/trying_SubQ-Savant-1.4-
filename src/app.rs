@@ -4099,6 +4099,38 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    async fn ime_text_replacement_uses_utf16_offsets(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "global-search");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.view.search.set_text("abc");
+                // Replace the first two characters with a multi-byte one.
+                app.replace_text_in_range(Some(0..2), "ș", window, cx);
+                assert_eq!(app.view.search.text, "șc");
+                assert_eq!(app.text_length_utf16(window, cx), Some(2));
+                app.set_selected_text_range(0..1, window, cx);
+                let selection = app.selected_text_range(false, window, cx).unwrap();
+                assert_eq!(selection.range, 0..1);
+                assert!(!selection.reversed);
+                // Range text is returned in UTF-16 units.
+                let mut adjusted = None;
+                assert_eq!(
+                    app.text_for_range(1..2, &mut adjusted, window, cx)
+                        .as_deref(),
+                    Some("c")
+                );
+                assert_eq!(adjusted, Some(1..2));
+            });
+        });
+    }
+
+    #[gpui::test]
     async fn secondary_instance_does_not_persist_settings(cx: &mut TestAppContext) {
         let settings = Settings {
             language: Language::English,

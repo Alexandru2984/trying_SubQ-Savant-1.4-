@@ -2,6 +2,7 @@
 
 mod app;
 mod cli;
+mod input_handler;
 mod ui;
 
 use gpui::{
