@@ -4,6 +4,7 @@
 //! Optional numeric fields mean "unavailable", never zero. Static strings are
 //! `Option<String>` because a property may simply not exist on a device.
 
+use super::devices::{PciDevice, UsbDevice};
 use super::{Availability, Unit};
 use serde::{Deserialize, Serialize};
 
@@ -369,8 +370,15 @@ pub struct Snapshot {
     pub networks: Vec<NetworkSample>,
     pub sensors: Vec<SensorReading>,
     pub gpus: Vec<GpuSample>,
+    /// Whether GPU telemetry was collected on this tick. When false, `gpus`
+    /// holds the most recent valid state and must not be recorded again.
+    pub gpu_fresh: bool,
+    pub gpu_sampled_at_ms: Option<u64>,
     pub batteries: Vec<BatterySample>,
     pub processes: Vec<ProcessSample>,
+    /// Whether the process list was collected on this tick.
+    pub process_fresh: bool,
+    pub process_sampled_at_ms: Option<u64>,
     pub power_domains: Vec<PowerDomainSample>,
     pub errors: Vec<CollectorError>,
 }
@@ -450,5 +458,7 @@ pub struct Inventory {
     pub os: OsInfo,
     pub uptime_s: f64,
     pub sensor_chips: Vec<String>,
+    pub pci_devices: Vec<PciDevice>,
+    pub usb_devices: Vec<UsbDevice>,
     pub errors: Vec<CollectorError>,
 }

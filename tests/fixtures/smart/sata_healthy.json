@@ -1,0 +1,19 @@
+{
+  "json_format_version": [1, 0],
+  "device": { "name": "/dev/sda", "type": "ata", "protocol": "ATA" },
+  "smart_status": { "passed": true },
+  "temperature": { "current": 35 },
+  "power_on_time": { "hours": 500 },
+  "power_cycle_count": 10,
+  "ata_smart_attributes": {
+    "table": [
+      { "id": 5, "name": "Reallocated_Sector_Ct", "value": 100, "worst": 100, "thresh": 10, "when_failed": "", "raw": { "value": 0, "string": "0" } },
+      { "id": 9, "name": "Power_On_Hours", "value": 90, "worst": 90, "thresh": 0, "when_failed": "", "raw": { "value": 500, "string": "500" } },
+      { "id": 194, "name": "Temperature_Celsius", "value": 65, "worst": 40, "thresh": 0, "when_failed": "", "raw": { "value": 35, "string": "35 (Min/Max 20/45)" } },
+      { "id": 197, "name": "Current_Pending_Sector", "value": 100, "worst": 100, "thresh": 0, "when_failed": "", "raw": { "value": 0, "string": "0" } },
+      { "id": 198, "name": "Offline_Uncorrectable", "value": 100, "worst": 100, "thresh": 0, "when_failed": "", "raw": { "value": 0, "string": "0" } },
+      { "id": 199, "name": "UDMA_CRC_Error_Count", "value": 200, "worst": 200, "thresh": 0, "when_failed": "", "raw": { "value": 0, "string": "0" } }
+    ]
+  },
+  "ata_smart_error_log": { "summary": { "count": 0 } }
+}

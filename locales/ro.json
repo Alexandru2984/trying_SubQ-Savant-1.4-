@@ -2,7 +2,6 @@
   "app.name": "HardwareScope",
   "app.tagline": "Monitorizare hardware și diagnoză nativă",
   "app.version": "Versiune",
-
   "nav.overview": "Prezentare",
   "nav.processor": "Procesor",
   "nav.graphics": "Grafică",
@@ -18,7 +17,6 @@
   "nav.history": "Istoric",
   "nav.reports": "Rapoarte",
   "nav.settings": "Setări",
-
   "common.pause": "Pauză",
   "common.resume": "Reia",
   "common.refresh": "Reîmprospătează",
@@ -72,7 +70,6 @@
   "common.free": "Liber",
   "common.enabled": "Activat",
   "common.settings": "Setări",
-
   "unit.percent": "Procent",
   "unit.celsius": "Celsius",
   "unit.hertz": "Hertz",
@@ -87,7 +84,6 @@
   "unit.count": "Număr",
   "unit.load": "Încărcare",
   "unit.text": "Text",
-
   "sensor.category.temperature": "Temperatură",
   "sensor.category.fan": "Ventilator",
   "sensor.category.voltage": "Tensiune",
@@ -98,7 +94,6 @@
   "sensor.category.utilization": "Utilizare",
   "sensor.category.humidity": "Umiditate",
   "sensor.category.other": "Altele",
-
   "overview.cpu_usage": "Utilizare CPU",
   "overview.cpu_frequency": "Frecvență CPU",
   "overview.cpu_temperature": "Temperatură CPU",
@@ -124,7 +119,6 @@
   "overview.chart_network": "Istoric trafic de rețea",
   "overview.unavailable_hint": "Valorile pe care platforma nu le expune apar ca indisponibile, niciodată ca zero.",
   "overview.no_gpu": "Nu a fost detectat niciun adaptor grafic",
-
   "cpu.model": "Model",
   "cpu.vendor": "Producător",
   "cpu.architecture": "Arhitectură",
@@ -155,7 +149,6 @@
   "cpu.iowait": "Așteptare I/O",
   "cpu.irq": "IRQ",
   "cpu.average_frequency_note": "Media frecvențelor cerute/raportate de sistemul de operare; nu este o frecvență efectivă măsurată.",
-
   "gpu.adapter": "Adaptor",
   "gpu.driver": "Driver",
   "gpu.driver_version": "Versiune driver",
@@ -177,7 +170,6 @@
   "gpu.discrete": "Discret",
   "gpu.wake_policy_note": "Telemetria NVIDIA este omisă cât timp GPU-ul este suspendat la runtime, dacă nu activați explicit interogarea agresivă.",
   "gpu.no_adapters": "Nu a fost detectat niciun adaptor grafic",
-
   "memory.total": "Total",
   "memory.available": "Disponibil",
   "memory.used": "Folosit",
@@ -193,7 +185,6 @@
   "memory.pressure_full": "Presiune memorie (full)",
   "memory.available_definition": "Disponibil este estimarea MemAvailable a kernelului, nu MemFree.",
   "memory.pressure_definition": "Presiunea este media PSI pe 10 secunde; valori mari înseamnă procese care așteaptă memorie.",
-
   "storage.device": "Dispozitiv",
   "storage.model": "Model",
   "storage.transport": "Transport",
@@ -217,7 +208,6 @@
   "storage.partitions": "Partiții și sisteme de fișiere",
   "storage.no_devices": "Nu a fost detectat niciun dispozitiv de bloc",
   "storage.activity_note": "Sectoarele din diskstats sunt întotdeauna unități de 512 octeți; activitatea exclude partițiile și straturile suprapuse pentru a evita dubla numărare.",
-
   "network.interface": "Interfață",
   "network.type": "Tip",
   "network.state": "Stare",
@@ -241,7 +231,6 @@
   "network.container": "Container",
   "network.bridge": "Bridge",
   "network.unknown": "Altele",
-
   "sensors.sensor": "Senzor",
   "sensors.chip": "Chip",
   "sensors.filter": "Filtrează senzorii",
@@ -254,7 +243,6 @@
   "sensors.pinned": "Fixat",
   "sensors.copy_reading": "Copiază valoarea",
   "sensors.source": "Sursă",
-
   "power.battery": "Baterie",
   "power.status": "Stare",
   "power.charge": "Nivel",
@@ -278,7 +266,6 @@
   "power.unknown_status": "Necunoscut",
   "power.online": "Conectat",
   "power.offline": "Deconectat",
-
   "processes.pid": "PID",
   "processes.process": "Proces",
   "processes.cpu": "CPU",
@@ -293,7 +280,6 @@
   "processes.no_processes": "Niciun proces",
   "processes.search_placeholder": "Filtrează după nume sau PID",
   "processes.sorted_by_cpu": "Sortat după utilizarea CPU",
-
   "system.manufacturer": "Producător sistem",
   "system.model": "Model sistem",
   "system.board": "Placă de bază",
@@ -313,7 +299,6 @@
   "system.architecture": "Arhitectură",
   "system.no_virtualization": "Nedetectat",
   "system.physical_machine": "Mașină fizică",
-
   "benchmarks.cpu_integer": "CPU întregi",
   "benchmarks.cpu_float": "CPU virgulă mobilă",
   "benchmarks.cpu_hash": "CPU hashing",
@@ -348,7 +333,6 @@
   "benchmarks.storage_size": "Dimensiune fișier",
   "benchmarks.storage_note": "Benchmark-ul de stocare creează un fișier unic în directorul ales și șterge doar acel fișier.",
   "benchmarks.results": "Rezultate",
-
   "history.recording": "Înregistrare",
   "history.start_recording": "Începe înregistrarea",
   "history.stop_recording": "Oprește înregistrarea",
@@ -369,7 +353,6 @@
   "history.metrics_count": "Metrici",
   "history.started_at": "Început",
   "history.duration": "Durată",
-
   "reports.scope": "Conținut raport",
   "reports.format": "Format",
   "reports.generate": "Generează previzualizare",
@@ -390,7 +373,6 @@
   "reports.history_summary": "Rezumat istoric",
   "reports.privacy_note": "Numerele de serie, hostname-ul, numele de utilizator, adresele MAC/IP și căile personale sunt omise implicit.",
   "reports.no_preview": "Generați o previzualizare pentru a vedea raportul.",
-
   "settings.appearance": "Aspect",
   "settings.theme": "Temă",
   "settings.language": "Limbă",
@@ -430,7 +412,6 @@
   "settings.enabled": "Activată",
   "settings.disabled_state": "Dezactivată",
   "settings.threshold_note": "Pragurile sunt alese de dumneavoastră, nu sunt limite de siguranță ale hardware-ului.",
-
   "alert.metric.cpu_temperature": "Temperatură CPU",
   "alert.metric.gpu_temperature": "Temperatură GPU",
   "alert.metric.storage_temperature": "Temperatură stocare",
@@ -441,11 +422,54 @@
   "alert.none": "Nu există reguli de alertă",
   "alert.history": "Istoric alerte",
   "alert.fired": "Alertă declanșată",
-
   "status.sampling": "Eșantionare",
   "status.paused": "În pauză",
   "status.interval": "Interval",
   "status.errors": "Erori colectori",
   "status.gpu_nvml": "NVML",
-  "status.ready": "Pregătit"
+  "status.ready": "Pregătit",
+  "history.profile_busy": "O altă instanță HardwareScope deține acest profil; înregistrarea este dezactivată.",
+  "history.recording_started": "Înregistrare pornită",
+  "history.recording_start_failed": "Nu s-a putut porni înregistrarea:",
+  "history.export_in_progress": "Un export este deja în curs",
+  "history.exporting": "Se exportă înregistrarea...",
+  "history.idle": "Inactiv",
+  "history.paused": "În pauză",
+  "history.failed": "Eșuat",
+  "history.dropped": "pierdute",
+  "smart.title": "Sănătate SMART / NVMe",
+  "smart.query": "Interoghează sănătatea",
+  "smart.last_query": "Ultima interogare",
+  "smart.health": "Sănătate generală",
+  "smart.passed": "Trecut",
+  "smart.failed": "Eșuat",
+  "smart.temperature": "Temperatură",
+  "smart.power_on_hours": "Ore de funcționare",
+  "smart.power_cycles": "Cicluri de pornire",
+  "smart.unsafe_shutdowns": "Opriri nesigure",
+  "smart.media_errors": "Erori media",
+  "smart.error_log": "Intrări în jurnalul de erori",
+  "smart.critical_warning": "Avertisment critic",
+  "smart.available_spare": "Rezervă disponibilă",
+  "smart.spare_threshold": "Prag rezervă",
+  "smart.percentage_used": "Procent utilizat",
+  "smart.host_read": "Citit de la host",
+  "smart.host_written": "Scris de la host",
+  "smart.reallocated": "Sectoare realocate",
+  "smart.pending": "Sectoare în așteptare",
+  "smart.uncorrectable": "Sectoare necorectabile",
+  "smart.crc_errors": "Erori CRC interfață",
+  "smart.attributes": "Atribute",
+  "smart.no_data": "Nu au fost interogate încă date de sănătate",
+  "smart.note": "Interogările de sănătate sunt manuale și doar citesc; pot necesita permisiuni. Nu se rulează autotest și discurile în standby nu sunt trezite.",
+  "smart.query_started": "Se interoghează sănătatea stocării...",
+  "smart.query_busy": "O interogare de sănătate este deja în curs",
+  "smart.query_done": "Date de sănătate primite pentru",
+  "pci.title": "Dispozitive PCI",
+  "pci.none": "Nu au fost detectate dispozitive PCI",
+  "usb.title": "Dispozitive USB",
+  "usb.none": "Nu au fost detectate dispozitive USB",
+  "system.inventory_refreshed": "Inventarul dispozitivelor a fost reîmprospătat",
+  "benchmarks.cpu_fnv1a": "CPU FNV-1a (non-criptografic)",
+  "benchmarks.cpu_sha256": "CPU SHA-256 (criptografic)"
 }

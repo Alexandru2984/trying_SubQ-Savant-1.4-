@@ -8,6 +8,7 @@
 use serde::Serialize;
 
 use crate::metrics::flatten_snapshot;
+use crate::model::devices::SmartData;
 use crate::model::snapshot::{Inventory, Snapshot};
 use crate::model::{Availability, Metric, Unit};
 
@@ -105,6 +106,7 @@ pub struct ReportData<'a> {
     pub snapshot: Option<&'a Snapshot>,
     pub metrics: &'a [Metric],
     pub benchmarks: &'a [ReportBenchmark],
+    pub smart: &'a [SmartData],
     pub history: Option<&'a HistorySummary>,
 }
 
@@ -359,6 +361,52 @@ fn build_document(data: &ReportData, options: &ReportOptions) -> Document {
                 .into_iter()
                 .map(|(key, value)| (key, sanitize(&value, redact)))
                 .collect(),
+        });
+    }
+
+    if options.scope.inventory && !data.smart.is_empty() {
+        let entries = data
+            .smart
+            .iter()
+            .map(|smart| {
+                let detail = format!(
+                    "{} · health {} · {} · {} · spare {} · used {} · media errors {} · host written {}",
+                    smart.availability.as_str(),
+                    smart
+                        .health_passed
+                        .map(|passed| if passed { "passed" } else { "failed" })
+                        .unwrap_or("unavailable"),
+                    smart
+                        .temperature_c
+                        .map(|value| Unit::Celsius.format(value))
+                        .unwrap_or_else(|| "temperature unavailable".to_string()),
+                    smart
+                        .power_on_hours
+                        .map(|hours| format!("{hours} power-on hours"))
+                        .unwrap_or_else(|| "power-on hours unavailable".to_string()),
+                    smart
+                        .available_spare_percent
+                        .map(|value| format!("{value:.0} %"))
+                        .unwrap_or_else(|| "n/a".to_string()),
+                    smart
+                        .percentage_used
+                        .map(|value| format!("{value:.0} %"))
+                        .unwrap_or_else(|| "n/a".to_string()),
+                    smart
+                        .media_errors
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "n/a".to_string()),
+                    smart
+                        .host_written_bytes
+                        .map(|value| Unit::Bytes.format(value as f64))
+                        .unwrap_or_else(|| "n/a".to_string()),
+                );
+                (sanitize(&smart.device, redact), sanitize(&detail, redact))
+            })
+            .collect();
+        sections.push(Section {
+            title: "Storage health".to_string(),
+            entries,
         });
     }
 
@@ -808,6 +856,7 @@ mod tests {
             snapshot: Some(&snap),
             metrics: &metrics,
             benchmarks: &[],
+            smart: &[],
             history: None,
         };
         let html = render_report(&data, &options(ReportFormat::Html));
@@ -839,6 +888,7 @@ mod tests {
             snapshot: Some(&snap),
             metrics: &metrics,
             benchmarks: &[],
+            smart: &[],
             history: None,
         };
         let csv = render_report(&data, &options(ReportFormat::Csv));
@@ -881,6 +931,7 @@ mod tests {
             snapshot: Some(&snap),
             metrics: &metrics,
             benchmarks: &[],
+            smart: &[],
             history: None,
         };
         let json = render_report(&data, &options(ReportFormat::Json));
@@ -900,6 +951,7 @@ mod tests {
             snapshot: None,
             metrics: &metrics,
             benchmarks: &[],
+            smart: &[],
             history: None,
         };
         let text = render_report(&data, &options(ReportFormat::Text));
@@ -916,6 +968,7 @@ mod tests {
             snapshot: None,
             metrics: &[],
             benchmarks: &[],
+            smart: &[],
             history: None,
         };
         let options = ReportOptions {

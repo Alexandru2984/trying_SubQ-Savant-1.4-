@@ -12,6 +12,7 @@ use hardwarescope::history::SeriesPoint;
 use hardwarescope::model::snapshot::{DiskKind, ProcessSample, SensorCategory, SensorReading};
 use hardwarescope::model::{Availability, Unit};
 use hardwarescope::report::ReportFormat;
+use hardwarescope::storage::RecordingState;
 use hardwarescope::ui_state::{Page, ProcessSort, SensorSort};
 
 use crate::app::HardwareScopeApp;
@@ -55,8 +56,8 @@ impl HardwareScopeApp {
             Page::Processor => self.page_processor(theme).into_any_element(),
             Page::Graphics => self.page_graphics(theme).into_any_element(),
             Page::Memory => self.page_memory(theme).into_any_element(),
-            Page::Motherboard => self.page_motherboard(theme).into_any_element(),
-            Page::Storage => self.page_storage(theme).into_any_element(),
+            Page::Motherboard => self.page_motherboard(theme, cx).into_any_element(),
+            Page::Storage => self.page_storage(theme, cx).into_any_element(),
             Page::Sensors => self.page_sensors(theme, cx).into_any_element(),
             Page::Power => self.page_power(theme).into_any_element(),
             Page::Network => self.page_network(theme).into_any_element(),
@@ -1036,6 +1037,313 @@ impl HardwareScopeApp {
             .child(list)
     }
 
+    fn storage_health_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows = div().flex().flex_col();
+        for disk in self
+            .inventory
+            .disks
+            .iter()
+            .filter(|disk| {
+                matches!(
+                    disk.kind,
+                    DiskKind::Physical | DiskKind::DeviceMapper | DiskKind::SoftwareRaid
+                )
+            })
+            .take(16)
+        {
+            let name = disk.name.clone();
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(11.0))
+                            .text_color(theme.text)
+                            .child(disk.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted)
+                            .text_ellipsis()
+                            .child(disk.model.clone().unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(match self.smart.get(&disk.name) {
+                                Some(data) => {
+                                    format!("{} · {}", data.availability.as_str(), data.source)
+                                }
+                                None => self.tr("smart.no_data").to_string(),
+                            }),
+                    )
+                    .child(action_button(
+                        theme,
+                        self.tr("smart.query"),
+                        cx.listener(move |app, _, _, cx| {
+                            app.query_smart(name.clone());
+                            cx.notify();
+                        }),
+                    )),
+            );
+            if let Some(data) = self.smart.get(&disk.name) {
+                rows = rows.child(self.smart_table(theme, data));
+            }
+        }
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(card_header(
+                theme,
+                "smart.title",
+                Some(self.tr("smart.note").to_string()),
+            ))
+            .child(rows)
+    }
+
+    fn smart_table(
+        &self,
+        theme: &Theme,
+        data: &hardwarescope::model::devices::SmartData,
+    ) -> impl IntoElement {
+        let age = hardwarescope::model::unix_millis().saturating_sub(data.queried_at_ms) / 1000;
+        let rows = vec![
+            (
+                "smart.health",
+                data.health_passed
+                    .map(|passed| {
+                        if passed {
+                            self.tr("smart.passed").to_string()
+                        } else {
+                            self.tr("smart.failed").to_string()
+                        }
+                    })
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "smart.temperature",
+                self.temperature_text(data.temperature_c),
+                true,
+            ),
+            (
+                "smart.power_on_hours",
+                data.power_on_hours
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.power_cycles",
+                data.power_cycles
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.unsafe_shutdowns",
+                data.unsafe_shutdowns
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.media_errors",
+                data.media_errors
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.error_log",
+                data.error_log_entries
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.critical_warning",
+                data.critical_warning
+                    .map(|v| format!("0x{v:02x}"))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.available_spare",
+                data.available_spare_percent
+                    .map(|v| format!("{v:.0} %"))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.spare_threshold",
+                data.available_spare_threshold_percent
+                    .map(|v| format!("{v:.0} %"))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.percentage_used",
+                data.percentage_used
+                    .map(|v| format!("{v:.0} %"))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.host_read",
+                data.host_read_bytes
+                    .map(|v| Unit::Bytes.format(v as f64))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.host_written",
+                data.host_written_bytes
+                    .map(|v| Unit::Bytes.format(v as f64))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.reallocated",
+                data.reallocated_sectors
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.pending",
+                data.pending_sectors
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.uncorrectable",
+                data.uncorrectable_sectors
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "smart.crc_errors",
+                data.interface_crc_errors
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+        ];
+        let mut attributes = div().flex().flex_col();
+        for attribute in data.attributes.iter().take(12) {
+            attributes = attributes.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_0p5()
+                    .child(
+                        div()
+                            .w(px(34.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(attribute.id.to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(200.0))
+                            .min_w_0()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .text_ellipsis()
+                            .child(attribute.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text)
+                            .child(attribute.raw.clone().unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(9.0))
+                            .text_color(if attribute.failing {
+                                theme.danger
+                            } else {
+                                theme.text_faint
+                            })
+                            .child(if attribute.failing {
+                                self.tr("smart.failed").to_string()
+                            } else {
+                                String::new()
+                            }),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_title(theme, self.tr("smart.title")))
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.0))
+                            .text_color(theme.text_faint)
+                            .child(format!(
+                                "{age}s ago · {} · {}",
+                                self.tr("smart.last_query"),
+                                data.source
+                            )),
+                    ),
+            )
+            .child(self.kv_panel_inner(theme, rows))
+            .when(!data.attributes.is_empty(), |this| {
+                this.child(section_title(theme, self.tr("smart.attributes")))
+                    .child(attributes)
+            })
+            .when_some(data.error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.danger)
+                        .child(error),
+                )
+            })
+            .when(!data.notes.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(theme.text_faint)
+                        .child(data.notes.join(" · ")),
+                )
+            })
+    }
+
     fn kv_panel_inner(
         &self,
         theme: &Theme,
@@ -1171,7 +1479,7 @@ impl HardwareScopeApp {
 
     // ------------------------------------------------------------- Motherboard
 
-    fn page_motherboard(&self, theme: &Theme) -> impl IntoElement {
+    fn page_motherboard(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let dmi = &self.inventory.dmi;
         let rows = vec![
             (
@@ -1254,11 +1562,192 @@ impl HardwareScopeApp {
                     list
                 },
             ))
+            .child(self.device_inventory_panel(theme, cx))
+    }
+
+    fn device_inventory_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut pci = div().flex().flex_col();
+        if self.inventory.pci_devices.is_empty() {
+            pci = pci.child(empty_state(theme, self.tr("pci.none")));
+        }
+        for device in self.inventory.pci_devices.iter().take(40) {
+            pci = pci.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.accent)
+                            .child(device.address.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(190.0))
+                            .min_w_0()
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .text_ellipsis()
+                            .child(device.class_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .min_w_0()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .text_ellipsis()
+                            .child(device.driver.clone().unwrap_or_else(|| "no driver".into())),
+                    )
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_muted)
+                            .child(format!("{:04x}:{:04x}", device.vendor_id, device.device_id)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(device.current_link_speed.clone().unwrap_or_default()),
+                    ),
+            );
+        }
+        let mut usb = div().flex().flex_col();
+        if self.inventory.usb_devices.is_empty() {
+            usb = usb.child(empty_state(theme, self.tr("usb.none")));
+        }
+        for device in self.inventory.usb_devices.iter().take(40) {
+            usb = usb.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(80.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.accent)
+                            .child(device.topology.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(190.0))
+                            .min_w_0()
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .text_ellipsis()
+                            .child(
+                                device
+                                    .product
+                                    .clone()
+                                    .unwrap_or_else(|| device.class_name.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.0))
+                            .min_w_0()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .text_ellipsis()
+                            .child(device.manufacturer.clone().unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_muted)
+                            .child(format!(
+                                "{:04x}:{:04x}",
+                                device.vendor_id.unwrap_or(0),
+                                device.product_id.unwrap_or(0)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(
+                                device
+                                    .speed_mbps
+                                    .map(|speed| format!("{speed:.0} Mb/s"))
+                                    .unwrap_or_default(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(
+                                device
+                                    .max_power_ma
+                                    .map(|power| format!("{power} mA"))
+                                    .unwrap_or_default(),
+                            ),
+                    ),
+            );
+        }
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(card_header(
+                        theme,
+                        "pci.title",
+                        Some(format!(
+                            "{} PCI · {} USB",
+                            self.inventory.pci_devices.len(),
+                            self.inventory.usb_devices.len()
+                        )),
+                    ))
+                    .child(action_button(
+                        theme,
+                        self.tr("common.refresh"),
+                        cx.listener(|app, _, _, cx| {
+                            app.refresh_inventory();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(pci)
+            .child(
+                div()
+                    .mt_2()
+                    .child(section_title(theme, self.tr("usb.title"))),
+            )
+            .child(usb)
     }
 
     // ----------------------------------------------------------------- Storage
 
-    fn page_storage(&self, theme: &Theme) -> impl IntoElement {
+    fn page_storage(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut list = div().flex().flex_col().gap_4();
         let physical: Vec<_> = self
             .inventory
@@ -1445,6 +1934,7 @@ impl HardwareScopeApp {
                 self.tr("nav.storage"),
                 self.tr("storage.activity_note"),
             ))
+            .child(self.storage_health_panel(theme, cx))
             .child(list)
     }
 
@@ -1573,10 +2063,10 @@ impl HardwareScopeApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let stats = self.sensor_stats.get(&sensor.id);
-        let favorite = self.view.is_favorite(&sensor.id);
-        let hidden = self.view.is_hidden(&sensor.id);
-        let id_favorite = sensor.id.clone();
-        let id_hidden = sensor.id.clone();
+        let favorite = self.view.sensor_is_favorite(sensor);
+        let hidden = self.view.sensor_is_hidden(sensor);
+        let sensor_favorite = sensor.clone();
+        let sensor_hidden = sensor.clone();
         let format_stat = |value: Option<f64>| {
             value
                 .map(|value| sensor.unit.format(value))
@@ -1603,7 +2093,7 @@ impl HardwareScopeApp {
                     .border_1()
                     .border_color(theme.border_strong)
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.toggle_favorite(&id_favorite);
+                        app.toggle_favorite_sensor(&sensor_favorite);
                         cx.notify();
                     })),
             )
@@ -1670,7 +2160,7 @@ impl HardwareScopeApp {
                         theme.text_faint
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.toggle_hidden(&id_hidden);
+                        app.toggle_hidden_sensor(&sensor_hidden);
                         cx.notify();
                     }))
                     .child(if hidden { "SHOW" } else { "HIDE" }),
@@ -2450,7 +2940,10 @@ impl HardwareScopeApp {
         if self.sessions.is_empty() {
             sessions = sessions.child(empty_state(theme, self.tr("history.no_sessions")));
         }
-        for session in self.sessions.iter().take(20) {
+        let page_size = 20usize;
+        let pages = self.sessions.len().div_ceil(page_size).max(1);
+        let page = self.view.history_page.min(pages - 1);
+        for session in self.sessions.iter().skip(page * page_size).take(page_size) {
             let id = session.id;
             sessions = sessions.child(
                 div()
@@ -2541,60 +3034,160 @@ impl HardwareScopeApp {
                 panel(theme)
                     .p_4()
                     .flex()
-                    .items_center()
-                    .gap_4()
+                    .flex_col()
+                    .gap_3()
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(section_title(theme, self.tr("history.recording")))
+                            .items_center()
+                            .gap_4()
                             .child(
                                 div()
-                                    .font_family(theme.mono_font.clone())
-                                    .text_size(px(10.5))
-                                    .text_color(if recording {
-                                        theme.success
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(section_title(theme, self.tr("history.recording")))
+                                    .child(
+                                        div()
+                                            .font_family(theme.mono_font.clone())
+                                            .text_size(px(10.5))
+                                            .text_color(match self.recording_status.state {
+                                                RecordingState::Recording => theme.success,
+                                                RecordingState::Paused => theme.warning,
+                                                RecordingState::Failed => theme.danger,
+                                                _ => theme.text_faint,
+                                            })
+                                            .child(format!(
+                                                "{} · {} {} · {} {}",
+                                                self.tr(self.recording_status.state.label_key()),
+                                                self.recording_status.samples_written,
+                                                self.tr("history.samples").to_lowercase(),
+                                                self.recording_status.batches_dropped,
+                                                self.tr("history.dropped").to_lowercase()
+                                            )),
+                                    ),
+                            )
+                            .child(primary_button(
+                                theme,
+                                if recording {
+                                    self.tr("history.stop_recording")
+                                } else {
+                                    self.tr("history.start_recording")
+                                },
+                                cx.listener(|app, _, _, cx| {
+                                    app.toggle_recording();
+                                    cx.notify();
+                                }),
+                            ))
+                            .when(recording, |this| {
+                                this.child(action_button(
+                                    theme,
+                                    if self.recording_status.state == RecordingState::Paused {
+                                        self.tr("history.resume_recording")
                                     } else {
-                                        theme.text_faint
-                                    })
-                                    .child(if recording {
-                                        self.tr("history.active")
-                                    } else {
-                                        self.tr("common.stop")
+                                        self.tr("history.pause_recording")
+                                    },
+                                    cx.listener(|app, _, _, cx| {
+                                        app.toggle_recording_pause();
+                                        cx.notify();
                                     }),
-                            ),
+                                ))
+                            })
+                            .child(div().flex_1())
+                            .child(kv_value(
+                                theme,
+                                self.tr("history.database_size"),
+                                Unit::Bytes.format(database_size as f64),
+                            ))
+                            .child(kv_value(
+                                theme,
+                                self.tr("history.retention"),
+                                format!("{} days", self.settings.recording_retention_days),
+                            )),
                     )
-                    .child(primary_button(
-                        theme,
-                        if recording {
-                            self.tr("history.stop_recording")
-                        } else {
-                            self.tr("history.start_recording")
-                        },
-                        cx.listener(|app, _, _, cx| {
-                            app.toggle_recording();
-                            cx.notify();
+                    .when_some(self.recording_status.error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme.danger)
+                                .child(error),
+                        )
+                    })
+                    .when_some(
+                        self.export_progress.as_ref().map(|progress| {
+                            (
+                                progress.load(std::sync::atomic::Ordering::Relaxed),
+                                self.export_total,
+                            )
                         }),
-                    ))
-                    .child(div().flex_1())
-                    .child(kv_value(
-                        theme,
-                        self.tr("history.database_size"),
-                        Unit::Bytes.format(database_size as f64),
-                    ))
-                    .child(kv_value(
-                        theme,
-                        self.tr("history.retention"),
-                        format!("{} days", self.settings.recording_retention_days),
-                    )),
+                        |this, (written, total)| {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .font_family(theme.mono_font.clone())
+                                            .text_size(px(10.0))
+                                            .text_color(theme.text_muted)
+                                            .child(format!(
+                                                "{} {written}/{total}",
+                                                self.tr("history.exporting")
+                                            )),
+                                    )
+                                    .child(div().flex_1().child(bar(
+                                        theme,
+                                        (total > 0).then_some(written as f64 / total as f64),
+                                        theme.accent,
+                                    ))),
+                            )
+                        },
+                    )
+                    .when(!self.profile_owned, |this| {
+                        this.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme.warning)
+                                .child(self.tr("history.profile_busy")),
+                        )
+                    }),
             )
-            .child(self.panel_with(
-                theme,
-                "history.sessions",
-                Some(format!("{} total", self.sessions.len())),
-                sessions,
-            ))
+            .child(
+                self.panel_with(
+                    theme,
+                    "history.sessions",
+                    Some(format!(
+                        "{} total · page {}/{}",
+                        self.sessions.len(),
+                        page + 1,
+                        pages
+                    )),
+                    div().flex().flex_col().gap_2().child(sessions).child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(chip(
+                                theme,
+                                "PREV",
+                                false,
+                                cx.listener(|app, _, _, cx| {
+                                    app.view.history_page = app.view.history_page.saturating_sub(1);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(chip(
+                                theme,
+                                "NEXT",
+                                false,
+                                cx.listener(|app, _, _, cx| {
+                                    app.view.history_page = app.view.history_page.saturating_add(1);
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+                ),
+            )
     }
 
     // ------------------------------------------------------------------ Reports

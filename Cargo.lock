@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "hardwarescope"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "csv",
@@ -2322,6 +2322,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "sysinfo 0.40.5",
  "tempfile",
  "thiserror 2.0.21",

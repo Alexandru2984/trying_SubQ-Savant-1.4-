@@ -25,7 +25,8 @@ Ethernet interfaces, one battery. Other machines may expose different interfaces
 `/proc/<pid>/stat`, `/proc/<pid>/io`, `/proc/sys/kernel/osrelease`, `/etc/os-release`,
 `/sys/devices/system/cpu/*`, `/sys/class/hwmon/*`, `/sys/class/thermal/*`, `/sys/class/drm/*`,
 `/sys/class/power_supply/*`, `/sys/class/powercap/*`, `/sys/class/block/*`, `/sys/class/net/*`,
-`/sys/class/dmi/id/*`, `/sys/bus/pci/devices/*`, plus NVML through `libnvidia-ml.so`.
+`/sys/class/dmi/id/*`, `/sys/bus/pci/devices/*`, `/sys/bus/usb/devices/*`, plus NVML through
+`libnvidia-ml.so` and, for manual health queries, `smartctl`/`nvme` when installed.
 
 Missing files are handled as `unsupported`; permission errors as `permission_restricted`;
 devices that disappear are reported as disconnected rather than crashing the sampler.
@@ -39,8 +40,8 @@ devices that disappear are reported as disconnected rather than crashing the sam
 | AMD GPU | Yes | Yes (`amdgpu` hwmon/sysfs) | Real hardware |
 | Intel GPU | Yes | `i915`/`xe` hwmon where exposed | Not verified on hardware |
 | NVIDIA GPU | Yes | NVML when awake | Real hardware (conservative policy) |
-| NVMe | Yes | diskstats | Real hardware |
-| SATA/USB/HDD | Yes | diskstats | Fixture/generic |
+| NVMe | Yes | diskstats, SMART (manual) | Real hardware |
+| SATA/USB storage | Yes | diskstats, SMART (manual) | Fixture/generic |
 | Battery/AC | Yes | Yes | Real hardware |
 | Virtual machines | Detected via DMI/CPU flag | Generic | Fixture only |
 

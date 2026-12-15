@@ -26,8 +26,11 @@ or `/sys` directly.
    `Inventory` data.
 2. `SamplingEngine::start()` spawns one named worker thread that owns a `Sampler`.
 3. Every interval the worker gathers a `Snapshot`, each collector isolated from the others.
-4. Snapshots go through a bounded `sync_channel(4)`. If the consumer falls behind, the sample
-   is dropped and counted rather than buffered indefinitely.
+4. Snapshots go into a single latest-slot: a newer snapshot replaces an unconsumed older one,
+   and replacements are counted. The dashboard therefore always has the newest coherent data,
+   and memory cannot grow with consumer lag.
+   Recording does not depend on the UI: the sampling worker forwards flattened samples to a
+   bounded recording queue drained by a dedicated writer thread.
 5. The GPUI ticker (foreground, 400 ms) drains the channel, keeps the latest snapshot, updates
    bounded histories, sensor statistics, alert evaluation and optional recording, then
    requests a redraw.
@@ -35,11 +38,17 @@ or `/sys` directly.
 
 ## Concurrency and lifecycle
 
-- Commands (`Pause`, `Resume`, `SetGpuPolicy`, `Shutdown`) travel on a separate channel.
+- Commands (`Pause`, `Resume`, `SetGpuPolicy`, recording controls, `Shutdown`) travel on a
+  separate channel.
 - `SamplingEngine::drop` sends `Shutdown` and joins the worker, so no collector outlives the
   application.
-- Recording writers are finished on application shutdown; a session interrupted by a crash is
-  recovered as `interrupted` by the next database open.
+- A `flock`-based profile lock makes exactly one process the owner of startup recovery and
+  recording. Other instances open the database read-only. Opening a database never changes a
+  recording's lifecycle.
+- Recording sessions are flushed and closed on shutdown; the next owner recovers crash-left
+  sessions as `interrupted`.
+- Exports are streamed in bounded batches and published through a no-clobber hard link, so a
+  partial or cancelled export is never visible under a final name.
 - Benchmarks run on a dedicated thread with `AtomicBool` cancellation and `AtomicU8` progress.
   Results return through a channel polled by the UI ticker.
 - Exports run on a short-lived thread so a large session cannot freeze rendering.
@@ -55,7 +64,8 @@ or `/sys` directly.
 
 | Resource | Bound |
 | --- | --- |
-| Snapshot queue | 4 entries, oldest dropped |
+| Snapshot slot | One snapshot; an unconsumed older one is replaced and counted |
+| Recording queue | 8 batches plus the writer's current batch |
 | Metric histories | 512 tracked metrics, 60-86,400 points each |
 | Alert history | 200 events |
 | Process rows rendered | Virtualized list over at most 1000 rows |

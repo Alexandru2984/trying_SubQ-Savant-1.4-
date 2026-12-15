@@ -134,6 +134,8 @@ pub struct ViewState {
     pub sidebar_collapsed: bool,
     pub paused: bool,
     pub search_focused: bool,
+    /// Zero-based page of the recording browser.
+    pub history_page: usize,
 }
 
 impl Default for ViewState {
@@ -153,6 +155,7 @@ impl Default for ViewState {
             sidebar_collapsed: false,
             paused: false,
             search_focused: false,
+            history_page: 0,
         }
     }
 }
@@ -173,6 +176,49 @@ impl ViewState {
 
     pub fn is_favorite(&self, id: &str) -> bool {
         self.favorite_sensors.contains(id)
+    }
+
+    /// The identifier used before device-topology discriminators were added.
+    /// Existing favorites keep working through this compatibility key.
+    pub fn legacy_sensor_id(sensor: &SensorReading) -> String {
+        format!(
+            "{}:{}:{}",
+            sensor.chip,
+            sensor.category.label_key(),
+            sensor.label
+        )
+    }
+
+    pub fn sensor_is_favorite(&self, sensor: &SensorReading) -> bool {
+        self.is_favorite(&sensor.id) || self.is_favorite(&Self::legacy_sensor_id(sensor))
+    }
+
+    pub fn sensor_is_hidden(&self, sensor: &SensorReading) -> bool {
+        self.is_hidden(&sensor.id) || self.is_hidden(&Self::legacy_sensor_id(sensor))
+    }
+
+    /// Toggle a sensor favorite, migrating a legacy key when present.
+    pub fn toggle_sensor_favorite(&mut self, sensor: &SensorReading) -> bool {
+        let legacy = Self::legacy_sensor_id(sensor);
+        let was_favorite = self.sensor_is_favorite(sensor);
+        self.favorite_sensors.remove(&sensor.id);
+        self.favorite_sensors.remove(&legacy);
+        if !was_favorite {
+            self.favorite_sensors.insert(sensor.id.clone());
+        }
+        !was_favorite
+    }
+
+    /// Toggle sensor visibility, migrating a legacy key when present.
+    pub fn toggle_sensor_hidden(&mut self, sensor: &SensorReading) -> bool {
+        let legacy = Self::legacy_sensor_id(sensor);
+        let was_hidden = self.sensor_is_hidden(sensor);
+        self.hidden_sensors.remove(&sensor.id);
+        self.hidden_sensors.remove(&legacy);
+        if !was_hidden {
+            self.hidden_sensors.insert(sensor.id.clone());
+        }
+        !was_hidden
     }
 
     /// Toggle a favorite; returns its new state.
@@ -335,6 +381,27 @@ mod tests {
         assert_eq!(visible[0].id, "b");
         assert!(!state.toggle_hidden("a"));
         assert!(!state.is_hidden("a"));
+    }
+
+    #[test]
+    fn legacy_favorites_survive_identity_upgrade() {
+        let mut sensor = sensor(
+            "spd5118@abc:temp:Temperature 1",
+            "spd5118",
+            "Temperature 1",
+            Some(40.0),
+        );
+        sensor.category = SensorCategory::Temperature;
+        let legacy = ViewState::legacy_sensor_id(&sensor);
+        let mut state = ViewState::default();
+        state.favorite_sensors.insert(legacy.clone());
+        assert!(state.sensor_is_favorite(&sensor));
+        // Toggling migrates the entry to the stable identifier.
+        assert!(!state.toggle_sensor_favorite(&sensor));
+        assert!(!state.favorite_sensors.contains(&legacy));
+        assert!(!state.sensor_is_favorite(&sensor));
+        assert!(state.toggle_sensor_favorite(&sensor));
+        assert!(state.favorite_sensors.contains(&sensor.id));
     }
 
     #[test]

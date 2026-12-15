@@ -1,76 +1,84 @@
 //! Background sampling engine.
 //!
-//! One worker thread owns the collectors. Snapshots travel through a bounded
-//! channel; when the UI cannot keep up the oldest samples are dropped and
-//! counted instead of growing memory without limit. Commands (pause, resume,
-//! GPU policy, shutdown) share a separate channel.
+//! One worker thread owns the collectors. Live snapshots go into a single
+//! shared "latest" slot: a new snapshot replaces an unconsumed older one, so
+//! the dashboard always shows the newest coherent telemetry and the oldest
+//! data is the data that is discarded. Replacements are counted.
+//!
+//! Recording is independent of the UI: the worker feeds a bounded recording
+//! queue owned by a dedicated writer thread. A slow or blocked dashboard can
+//! therefore never lose recorded samples; only the bounded recording queue can
+//! overflow, and that is counted and reported.
 
-use std::sync::mpsc::{Receiver, Sender, channel, sync_channel};
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::inventory::{Sampler, SamplingConfig};
 use crate::model::snapshot::Snapshot;
-
-/// Capacity of the pending-snapshot queue.
-pub const SNAPSHOT_QUEUE_CAPACITY: usize = 4;
+use crate::platform::linux::gpu::GpuPollingPolicy;
+use crate::storage::{RecordingFeed, sample_rows_from_snapshot};
 
 /// Commands accepted by the sampling worker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum SamplingCommand {
     Pause,
     Resume,
-    SetGpuPolicy(crate::platform::linux::gpu::GpuPollingPolicy),
+    SetGpuPolicy(GpuPollingPolicy),
+    StartRecording(RecordingFeed),
+    StopRecording,
+    SetRecordingPaused(bool),
     Shutdown,
 }
 
 /// Handle to the background sampler.
 pub struct SamplingEngine {
-    snapshots: Receiver<Snapshot>,
+    latest: Arc<Mutex<Option<Snapshot>>>,
     commands: Sender<SamplingCommand>,
     handle: Option<JoinHandle<()>>,
-    dropped: Arc<AtomicU64>,
+    replaced: Arc<AtomicU64>,
     paused: bool,
 }
 
 impl SamplingEngine {
     /// Start sampling with the given cadence and GPU policy.
-    pub fn start(
-        config: SamplingConfig,
-        gpu_policy: crate::platform::linux::gpu::GpuPollingPolicy,
-    ) -> Self {
-        let (snapshot_tx, snapshots) = sync_channel(SNAPSHOT_QUEUE_CAPACITY);
+    pub fn start(config: SamplingConfig, gpu_policy: GpuPollingPolicy) -> Self {
+        let latest = Arc::new(Mutex::new(None));
+        let replaced = Arc::new(AtomicU64::new(0));
         let (commands, command_rx) = channel();
-        let dropped = Arc::new(AtomicU64::new(0));
-        let worker_dropped = Arc::clone(&dropped);
+        let worker_latest = Arc::clone(&latest);
+        let worker_replaced = Arc::clone(&replaced);
         let handle = std::thread::Builder::new()
             .name("hardwarescope-sampler".to_string())
             .spawn(move || {
                 let mut sampler = Sampler::new();
                 sampler.set_gpu_policy(gpu_policy);
-                run_worker(sampler, config, snapshot_tx, command_rx, worker_dropped);
+                run_worker(sampler, config, worker_latest, command_rx, worker_replaced);
             })
             .ok();
         Self {
-            snapshots,
+            latest,
             commands,
             handle,
-            dropped,
+            replaced,
             paused: false,
         }
     }
 
-    /// Drain pending snapshots and return the most recent one.
+    /// Take the newest snapshot, if one arrived since the last call.
     pub fn try_latest(&mut self) -> Option<Snapshot> {
-        let mut latest = None;
-        while let Ok(snapshot) = self.snapshots.try_recv() {
-            latest = Some(snapshot);
-        }
-        latest
+        let mut slot = self
+            .latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        slot.take()
+    }
+
+    /// Number of unconsumed snapshots replaced by newer ones.
+    pub fn replaced_snapshots(&self) -> u64 {
+        self.replaced.load(Ordering::Relaxed)
     }
 
     pub fn pause(&mut self) {
@@ -91,13 +99,25 @@ impl SamplingEngine {
         self.paused
     }
 
-    pub fn set_gpu_policy(&mut self, policy: crate::platform::linux::gpu::GpuPollingPolicy) {
+    pub fn set_gpu_policy(&mut self, policy: GpuPollingPolicy) {
         let _ = self.commands.send(SamplingCommand::SetGpuPolicy(policy));
     }
 
-    /// Number of snapshots discarded because the consumer was too slow.
-    pub fn dropped_snapshots(&self) -> u64 {
-        self.dropped.load(Ordering::Relaxed)
+    /// Begin forwarding snapshots to a recording writer.
+    pub fn start_recording(&mut self, feed: RecordingFeed) {
+        let _ = self.commands.send(SamplingCommand::StartRecording(feed));
+    }
+
+    /// Stop forwarding snapshots. The recording session itself is stopped
+    /// separately by its owner.
+    pub fn stop_recording(&mut self) {
+        let _ = self.commands.send(SamplingCommand::StopRecording);
+    }
+
+    pub fn set_recording_paused(&mut self, paused: bool) {
+        let _ = self
+            .commands
+            .send(SamplingCommand::SetRecordingPaused(paused));
     }
 
     /// Stop the worker and wait for it to exit.
@@ -115,17 +135,38 @@ impl Drop for SamplingEngine {
     }
 }
 
+/// Publish one snapshot: feed recording first (it must not depend on UI
+/// consumption), then replace the live slot.
+fn publish(
+    latest: &Mutex<Option<Snapshot>>,
+    replaced: &AtomicU64,
+    recording: Option<&RecordingFeed>,
+    snapshot: Snapshot,
+) {
+    if let Some(feed) = recording {
+        feed.submit(sample_rows_from_snapshot(&snapshot));
+    }
+    let mut slot = latest
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if slot.replace(snapshot).is_some() {
+        replaced.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 fn run_worker(
     mut sampler: Sampler,
     config: SamplingConfig,
-    snapshots: std::sync::mpsc::SyncSender<Snapshot>,
+    latest: Arc<Mutex<Option<Snapshot>>>,
     commands: Receiver<SamplingCommand>,
-    dropped: Arc<AtomicU64>,
+    replaced: Arc<AtomicU64>,
 ) {
     // Warm up immediately so the dashboard is populated without waiting a
     // full interval for the first snapshot.
-    let _ = snapshots.try_send(sampler.sample(&config));
+    publish(&latest, &replaced, None, sampler.sample(&config));
     let mut paused = false;
+    let mut recording: Option<RecordingFeed> = None;
+    let mut recording_paused = false;
     loop {
         let wait = if paused {
             Duration::from_millis(500)
@@ -138,14 +179,28 @@ fn run_worker(
             Ok(SamplingCommand::Pause) => paused = true,
             Ok(SamplingCommand::Resume) => paused = false,
             Ok(SamplingCommand::SetGpuPolicy(policy)) => sampler.set_gpu_policy(policy),
+            Ok(SamplingCommand::StartRecording(feed)) => {
+                recording = Some(feed);
+                recording_paused = false;
+            }
+            Ok(SamplingCommand::StopRecording) => recording = None,
+            Ok(SamplingCommand::SetRecordingPaused(value)) => {
+                recording_paused = value;
+                if let Some(feed) = &recording {
+                    feed.set_paused(value);
+                }
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if paused {
                     continue;
                 }
                 let snapshot = sampler.sample(&config);
-                if snapshots.try_send(snapshot).is_err() {
-                    dropped.fetch_add(1, Ordering::Relaxed);
-                }
+                let sink = if recording_paused {
+                    None
+                } else {
+                    recording.as_ref()
+                };
+                publish(&latest, &replaced, sink, snapshot);
             }
         }
     }
@@ -154,17 +209,47 @@ fn run_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::linux::gpu::GpuPollingPolicy;
+    use crate::profile_lock::ProfileLock;
+    use crate::storage::RecordingSession;
+    use std::time::{Duration, Instant};
 
     fn wait_for_snapshot(engine: &mut SamplingEngine, timeout: Duration) -> Option<Snapshot> {
-        let deadline = std::time::Instant::now() + timeout;
-        while std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
             if let Some(snapshot) = engine.try_latest() {
                 return Some(snapshot);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
         None
+    }
+
+    #[test]
+    fn live_slot_keeps_the_newest_snapshot() {
+        let latest = Mutex::new(None);
+        let replaced = AtomicU64::new(0);
+        for at in 1..=3u64 {
+            publish(
+                &latest,
+                &replaced,
+                None,
+                Snapshot {
+                    sampled_at_ms: at,
+                    ..Default::default()
+                },
+            );
+        }
+        let slot = latest.lock().unwrap();
+        assert_eq!(
+            slot.as_ref().unwrap().sampled_at_ms,
+            3,
+            "newest sample must win"
+        );
+        assert_eq!(
+            replaced.load(Ordering::Relaxed),
+            2,
+            "two older samples were evicted"
+        );
     }
 
     #[test]
@@ -183,6 +268,46 @@ mod tests {
         engine.resume();
         assert!(wait_for_snapshot(&mut engine, Duration::from_secs(5)).is_some());
         engine.shutdown();
-        assert_eq!(engine.dropped_snapshots(), 0);
+    }
+
+    #[test]
+    fn recording_continues_when_the_ui_never_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("rec.sqlite3");
+        let mut engine = SamplingEngine::start(
+            SamplingConfig::validated(250, 1, 1),
+            GpuPollingPolicy::Conservative,
+        );
+        // Wait for the warm-up sample so counters are primed.
+        assert!(wait_for_snapshot(&mut engine, Duration::from_secs(5)).is_some());
+        let session =
+            RecordingSession::start(&database, "engine", 250, Duration::from_millis(500)).unwrap();
+        engine.start_recording(session.feed());
+        // Deliberately never call try_latest: recording must not depend on it.
+        std::thread::sleep(Duration::from_millis(1200));
+        engine.stop_recording();
+        let status = session.stop();
+        engine.shutdown();
+        assert_eq!(
+            status.state,
+            crate::storage::RecordingState::Completed,
+            "{status:?}"
+        );
+        assert!(
+            status.samples_written > 0,
+            "no samples recorded: {status:?}"
+        );
+        assert_eq!(status.batches_dropped, 0);
+        let storage = crate::storage::Storage::open_read_only(&database).unwrap();
+        assert!(storage.sample_count(status.session_id).unwrap() > 0);
+    }
+
+    #[test]
+    fn isolated_profiles_are_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = ProfileLock::acquire(&dir.path().join("a.lock")).unwrap();
+        let second = ProfileLock::acquire(&dir.path().join("b.lock")).unwrap();
+        assert!(first.is_some());
+        assert!(second.is_some());
     }
 }

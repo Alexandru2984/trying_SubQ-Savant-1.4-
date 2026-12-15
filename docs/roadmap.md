@@ -3,13 +3,15 @@
 The 0.1.0 release prioritizes monitoring correctness, a coherent native interface and honest
 availability reporting. The following items are deliberately deferred.
 
+## Completed in 0.2.0
+
+- SMART/NVMe health through explicit read-only `smartctl`/`nvme` queries.
+- PCI and USB device inventory.
+- Stable topology-based sensor identity with legacy favorite compatibility.
+- Recording ownership, failure handling, streaming exports and collision-safe publication.
+
 ## Near term
 
-- **SMART/NVMe health**: read-only `smartctl -j`/`nvme smart-log` integration behind an explicit
-  action, with timeout, bounded output, conservative polling and no elevation. Health fields
-  (percentage used, spare, media errors, power-on hours) would appear on the Storage page.
-- **PCI and USB inventory**: targeted `/sys/bus/pci/devices` and `/sys/bus/usb/devices` listing
-  with class names, drivers and no serial numbers.
 - **Native directory picker** for storage benchmarks and report/export destinations.
 - **Per-partition activity view** with an explicit warning about overlapping layers.
 - **Sensor groups** that collapse/expand per chip, plus pinning of individual sensors.

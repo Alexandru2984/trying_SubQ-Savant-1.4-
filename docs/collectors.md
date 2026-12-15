@@ -108,7 +108,7 @@ resets and zero intervals yield unavailable rates.
 | Property | Detail |
 | --- | --- |
 | Interfaces | `/sys/class/hwmon/hwmon*/`, `/sys/class/thermal/thermal_zone*/` |
-| Identity | chip name + category + label (+ occurrence suffix) |
+| Identity | chip name + device-topology discriminator + category + label (+ occurrence suffix); hwmon numbers are never used |
 | Permissions | Usually world-readable; restricted attributes are marked `permission_restricted` |
 
 | Attribute | Normalization | Unit | Plausibility range |
@@ -151,6 +151,42 @@ disabled or modified.
 
 NVML is initialized lazily and only if the policy permits. Missing libraries produce
 unavailable metrics, never a crash.
+
+## SMART / NVMe health
+
+| Property | Detail |
+| --- | --- |
+| Interfaces | `smartctl -j -H -A -n standby,0 <device>`, fallback `nvme smart-log -o json <device>` |
+| Trigger | Explicit user action per drive; never polled automatically |
+| Permissions | Usually root; results are `permission_restricted` otherwise (no `sudo`) |
+| Safety | Read-only query, absolute trusted tool path, explicit argv, cleared environment, 5 s timeout, 1 MiB output cap, child killed on timeout, `-n standby,0` avoids waking a sleeping drive |
+
+smartctl's exit status is a bitmask (command-line error, open failure, SMART command
+failure, failing disk, pre-fail attribute, failed health assessment, error log, self-test
+log). A non-zero status is interpreted, not treated as a plain execution failure; valid JSON
+still yields data.
+
+NVMe data units are converted as `units × 512000` bytes. These are **host** read/written
+counters, not internal NAND writes. ATA attributes are mapped only for established IDs
+(5 reallocated, 197 pending, 198 uncorrectable, 199 CRC), and all attributes are shown
+verbatim for the health table. No SSD lifetime prediction is computed, and `nvme-cli` output
+never invents an overall health verdict. Its Kelvin temperature is converted only when the
+value is clearly in the Kelvin range.
+
+## PCI inventory
+
+Targeted `/sys/bus/pci/devices/*` reads: vendor/device/subsystem IDs, 24-bit class, kernel
+driver, NUMA node, IOMMU group, current/max PCIe speed and width. Configuration space is never
+opened or written. Class names describe the PCI class only; no marketing device names are
+invented from numeric IDs.
+
+## USB inventory
+
+Targeted `/sys/bus/usb/devices/*` reads for devices and hubs (interfaces are skipped):
+manufacturer, product, vendor/product IDs, base class, USB version, negotiated speed,
+topology name, parent, driver and declared maximum power. Serial numbers are never read,
+endpoints are not accessed and no USB traffic is captured. Hotplug is reflected by an explicit
+inventory refresh.
 
 ## Power and battery
 

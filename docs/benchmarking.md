@@ -9,12 +9,15 @@ marketing score. Every run is explicitly initiated, bounded, cancellable and rec
 - `BenchmarkLimits` are applied regardless of the requested configuration:
   duration ≤ configured maximum (UI maximum 120 s), threads ≤ available parallelism (≤ 8),
   memory ≤ 64 MiB, storage file ≤ configured maximum.
-- Memory allocation is checked against `MemAvailable` before use; the benchmark never tries to
-  exhaust RAM or force swapping.
+- Memory allocation is checked against `MemAvailable` before use, counting **all** vectors a
+  workload allocates (the latency workload holds both an order vector and a pointer-chase
+  vector). Fallible allocation is used; if available memory cannot be determined the workload
+  refuses to run instead of guessing.
 - Storage benchmarks only create a **new unique file** (`create_new`) inside a directory the
   user confirmed. Raw block devices (`/dev`) and non-directories are rejected. Free space is
   checked before creation. The file is removed by an owning guard on success, error or
-  cancellation. No other file is ever touched.
+  cancellation, and only if the pathname still refers to the same inode: a moved or substituted
+  file is never deleted. No other file is ever touched.
 - Benchmarks are not a thermal guarantee. Short, bounded workloads are used by default.
 - No system power setting, governor or clock configuration is changed to improve results.
 
@@ -24,7 +27,8 @@ marketing score. Every run is explicitly initiated, bounded, cancellable and rec
 | --- | --- | --- |
 | CPU integer | xorshift/shift/multiply chain per thread, `black_box`-protected | operations, ops/s |
 | CPU floating point | dependent `sqrt` and multiply-add chain | operations, ops/s |
-| CPU hashing | FNV-1a over a 64-byte block | blocks, blocks/s, bytes/s |
+| CPU FNV-1a | Non-cryptographic FNV-1a over a 64-byte block | blocks, blocks/s, bytes/s |
+| CPU SHA-256 | Cryptographic SHA-256 over a 64-byte block | blocks, blocks/s, bytes/s |
 | Memory copy | Two explicitly allocated buffers, repeated `copy_from_slice` | bytes copied, B/s |
 | Memory latency | Deterministic shuffled pointer chase over a bounded working set | accesses, average ns/access |
 | Storage sequential | Unique file, synchronized writes, then buffered reads | bytes, write B/s (primary), read note |

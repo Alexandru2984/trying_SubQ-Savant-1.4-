@@ -53,6 +53,8 @@ pub fn collect_inventory() -> Inventory {
                         .map(|name| name.trim().to_string())
                 })
                 .collect(),
+            pci_devices: crate::platform::linux::pci::collect_pci_devices(),
+            usb_devices: crate::platform::linux::usb::collect_usb_devices(),
             errors: Vec::new(),
         }
     }
@@ -114,6 +116,10 @@ pub struct Sampler {
     last_sample: Option<Instant>,
     last_process: Option<Instant>,
     last_gpu: Option<Instant>,
+    last_gpus: Vec<crate::model::snapshot::GpuSample>,
+    last_processes: Vec<crate::model::snapshot::ProcessSample>,
+    last_gpu_ms: Option<u64>,
+    last_process_ms: Option<u64>,
     tick: u32,
 }
 
@@ -133,6 +139,10 @@ impl Sampler {
                 last_sample: None,
                 last_process: None,
                 last_gpu: None,
+                last_gpus: Vec::new(),
+                last_processes: Vec::new(),
+                last_gpu_ms: None,
+                last_process_ms: None,
                 tick: 0,
             }
         }
@@ -142,6 +152,10 @@ impl Sampler {
                 last_sample: None,
                 last_process: None,
                 last_gpu: None,
+                last_gpus: Vec::new(),
+                last_processes: Vec::new(),
+                last_gpu_ms: None,
+                last_process_ms: None,
                 tick: 0,
             }
         }
@@ -177,26 +191,39 @@ impl Sampler {
             let disks = self.disks.sample(monotonic_elapsed);
             let networks = self.network.sample(monotonic_elapsed);
             let sensors = self.sensors.sample(unix_millis());
-            let gpus = if self.tick.is_multiple_of(config.gpu_every) || self.last_gpu.is_none() {
+            let timestamp = unix_millis();
+            let gpu_due = self.tick.is_multiple_of(config.gpu_every) || self.last_gpu.is_none();
+            let gpu_fresh;
+            let gpus = if gpu_due {
                 self.last_gpu = Some(now);
-                self.gpu.sample(unix_millis())
+                self.last_gpu_ms = Some(timestamp);
+                self.last_gpus = self.gpu.sample(timestamp);
+                gpu_fresh = true;
+                self.last_gpus.clone()
             } else {
-                Vec::new()
+                gpu_fresh = false;
+                self.last_gpus.clone()
             };
-            let processes =
-                if self.tick.is_multiple_of(config.process_every) || self.last_process.is_none() {
-                    let elapsed = self
-                        .last_process
-                        .map(|previous| now.duration_since(previous))
-                        .unwrap_or(monotonic_elapsed);
-                    self.last_process = Some(now);
-                    self.processes.sample(now, elapsed)
-                } else {
-                    Vec::new()
-                };
+            let process_due =
+                self.tick.is_multiple_of(config.process_every) || self.last_process.is_none();
+            let process_fresh;
+            let processes = if process_due {
+                let elapsed = self
+                    .last_process
+                    .map(|previous| now.duration_since(previous))
+                    .unwrap_or(monotonic_elapsed);
+                self.last_process = Some(now);
+                self.last_process_ms = Some(timestamp);
+                self.last_processes = self.processes.sample(now, elapsed);
+                process_fresh = true;
+                self.last_processes.clone()
+            } else {
+                process_fresh = false;
+                self.last_processes.clone()
+            };
             let power_domains = self.powercap.sample(now);
             Snapshot {
-                sampled_at_ms: unix_millis(),
+                sampled_at_ms: timestamp,
                 interval_ms,
                 collection_ms: collection_started.elapsed().as_secs_f64() * 1000.0,
                 cpu,
@@ -205,8 +232,12 @@ impl Sampler {
                 networks,
                 sensors,
                 gpus,
+                gpu_fresh,
+                gpu_sampled_at_ms: self.last_gpu_ms,
                 batteries: collect_batteries(),
                 processes,
+                process_fresh,
+                process_sampled_at_ms: self.last_process_ms,
                 power_domains,
                 errors: Vec::new(),
             }
@@ -219,7 +250,7 @@ impl Sampler {
                 message: "no collectors for this platform".to_string(),
             });
             Snapshot {
-                sampled_at_ms: unix_millis(),
+                sampled_at_ms: timestamp,
                 interval_ms,
                 collection_ms: collection_started.elapsed().as_secs_f64() * 1000.0,
                 errors,
@@ -251,6 +282,27 @@ mod tests {
         );
         assert_eq!(SamplingConfig::validated(1000, 0, 99).process_every, 1);
         assert_eq!(SamplingConfig::validated(1000, 5, 99).gpu_every, 30);
+    }
+
+    #[test]
+    fn slower_collectors_preserve_state_and_report_freshness() {
+        let mut sampler = Sampler::new();
+        let config = SamplingConfig::validated(250, 3, 2);
+        let first = sampler.sample(&config);
+        assert!(first.gpu_fresh && first.process_fresh);
+        assert!(!first.processes.is_empty());
+
+        let second = sampler.sample(&config); // GPU due, processes not
+        assert!(second.gpu_fresh);
+        assert!(!second.process_fresh);
+        assert_eq!(second.processes.len(), first.processes.len());
+        assert_eq!(second.process_sampled_at_ms, first.process_sampled_at_ms);
+
+        let third = sampler.sample(&config); // processes due, GPU not
+        assert!(!third.gpu_fresh);
+        assert!(third.process_fresh);
+        assert_eq!(third.gpus.len(), second.gpus.len());
+        assert!(third.process_sampled_at_ms >= second.process_sampled_at_ms);
     }
 
     #[test]

@@ -1,0 +1,369 @@
+//! Collision-safe local file publication.
+//!
+//! Exports are written to a unique task-owned staging file in the destination
+//! directory and then published with an atomic hard link that never
+//! overwrites an existing file. The staging file is always removed, including
+//! after cancellation or failure. No unrelated file is ever touched.
+
+use std::fs::{File, OpenOptions, create_dir_all, hard_link, remove_file};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use crate::report::{ReportFormat, csv_safe};
+use crate::storage::{Storage, StorageError};
+
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// A process-unique token for staging and final names.
+pub fn unique_token() -> String {
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        crate::model::unix_millis(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Publish in-memory bytes without overwriting an existing file.
+pub fn publish_bytes(
+    directory: &Path,
+    stem: &str,
+    extension: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    publish_with(directory, stem, extension, |file| file.write_all(bytes)).map(|(path, ())| path)
+}
+
+/// Write through a callback into a staging file, then publish atomically.
+///
+/// The callback may stream large data. If it fails, or the process is
+/// cancelled by returning an error, nothing is published.
+pub fn publish_with<T>(
+    directory: &Path,
+    stem: &str,
+    extension: &str,
+    write: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<(PathBuf, T)> {
+    create_dir_all(directory)?;
+    if !directory.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("{} is not a directory", directory.display()),
+        ));
+    }
+    let extension = extension.trim_start_matches('.');
+    let token = unique_token();
+    let staging = directory.join(format!(".{stem}-{token}.part"));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)?;
+    let value = match write(&mut file).and_then(|value| file.sync_all().map(|()| value)) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = remove_file(&staging);
+            return Err(error);
+        }
+    };
+    drop(file);
+    // The staging name is ours. Publish with a no-clobber hard link; a
+    // collision only repeats the link step, never the data write.
+    let mut last_error = None;
+    for attempt in 0..100 {
+        let final_path = directory.join(format!("{stem}-{token}-{attempt}.{extension}"));
+        match hard_link(&staging, &final_path) {
+            Ok(()) => {
+                let _ = remove_file(&staging);
+                return Ok((final_path, value));
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last_error = Some(error),
+            Err(error) => {
+                let _ = remove_file(&staging);
+                return Err(error);
+            }
+        }
+    }
+    let _ = remove_file(&staging);
+    Err(last_error.unwrap_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a unique export filename",
+        )
+    }))
+}
+
+/// Stream one recorded session to a collision-safe CSV or JSON export.
+///
+/// Rows are read from SQLite in bounded batches, so memory use does not grow
+/// with the length of the recording. `progress` receives the number of rows
+/// actually written, and `cancel` stops the export without publishing a
+/// partial file.
+pub fn export_session(
+    database: &Path,
+    directory: &Path,
+    session_id: i64,
+    format: ReportFormat,
+    cancel: &AtomicBool,
+    progress: &AtomicU64,
+) -> Result<String, String> {
+    let storage = Storage::open_read_only(database).map_err(|error| error.to_string())?;
+    let total = storage
+        .sample_count(session_id)
+        .map_err(|error| error.to_string())?;
+    let extension = if format == ReportFormat::Json {
+        "json"
+    } else {
+        "csv"
+    };
+    let interrupted = || std::io::Error::new(std::io::ErrorKind::Interrupted, "export cancelled");
+    let (path, ()) = publish_with(
+        directory,
+        &format!("session-{session_id}"),
+        extension,
+        |file| {
+            let mut written = 0u64;
+            match format {
+                ReportFormat::Json => {
+                    file.write_all(b"[\n")?;
+                    let mut first = true;
+                    storage
+                        .for_each_sample(session_id, 512, |rows| {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(StorageError::Io(interrupted()));
+                            }
+                            for row in rows {
+                                if !first {
+                                    file.write_all(b",\n")?;
+                                }
+                                first = false;
+                                serde_json::to_writer(
+                                    &mut *file,
+                                    &serde_json::json!({
+                                        "metric": row.metric_id,
+                                        "timestamp_ms": row.timestamp_ms,
+                                        "value": row.value,
+                                    }),
+                                )
+                                .map_err(std::io::Error::other)?;
+                            }
+                            written += rows.len() as u64;
+                            progress.store(written, Ordering::Relaxed);
+                            Ok(true)
+                        })
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    file.write_all(b"\n]\n")?;
+                }
+                _ => {
+                    let mut writer = csv::Writer::from_writer(&mut *file);
+                    writer
+                        .write_record(["metric", "timestamp_ms", "value"])
+                        .map_err(std::io::Error::other)?;
+                    storage
+                        .for_each_sample(session_id, 512, |rows| {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(StorageError::Io(interrupted()));
+                            }
+                            for row in rows {
+                                writer
+                                    .write_record([
+                                        csv_safe(&row.metric_id),
+                                        row.timestamp_ms.to_string(),
+                                        row.value
+                                            .map(|value| value.to_string())
+                                            .unwrap_or_default(),
+                                    ])
+                                    .map_err(|error| {
+                                        StorageError::Io(std::io::Error::other(error.to_string()))
+                                    })?;
+                            }
+                            written += rows.len() as u64;
+                            progress.store(written, Ordering::Relaxed);
+                            Ok(true)
+                        })
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    writer.flush()?;
+                }
+            }
+            Ok(())
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(format!("Exported {total} samples to {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_exports_never_overwrite_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = publish_bytes(dir.path(), "report", "txt", b"first").unwrap();
+        let second = publish_bytes(dir.path(), "report", "txt", b"second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"second");
+    }
+
+    #[test]
+    fn concurrent_publication_produces_unique_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let path = dir.path().to_path_buf();
+            handles.push(std::thread::spawn(move || {
+                publish_bytes(&path, "concurrent", "json", format!("{index}").as_bytes()).unwrap()
+            }));
+        }
+        let mut paths: Vec<PathBuf> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), 8);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 8);
+    }
+
+    #[test]
+    fn failed_writer_leaves_no_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("keep-me");
+        std::fs::write(&sentinel, b"precious").unwrap();
+        let result: io::Result<(PathBuf, ())> = publish_with(dir.path(), "broken", "csv", |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("simulated failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"precious");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name() != "keep-me")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "staging file was not removed: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn destination_must_be_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(publish_bytes(&file, "a", "txt", b"x").is_err());
+    }
+
+    fn recording_database(dir: &Path, rows: u64) -> (std::path::PathBuf, i64) {
+        let database = dir.join("rec.sqlite3");
+        let mut storage = Storage::open(&database).unwrap();
+        let id = storage.start_session("export-test", 1, 1000).unwrap();
+        let batch: Vec<crate::storage::SampleRow> = (0..rows)
+            .map(|index| crate::storage::SampleRow {
+                metric_id: format!("metric.{}", index % 7),
+                timestamp_ms: index,
+                value: Some(index as f64 / 10.0),
+            })
+            .collect();
+        for chunk in batch.chunks(256) {
+            storage.insert_samples(id, chunk).unwrap();
+        }
+        storage
+            .finish_session(id, crate::storage::SessionStatus::Completed, rows + 1)
+            .unwrap();
+        (database, id)
+    }
+
+    #[test]
+    fn session_export_streams_all_rows_in_both_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let (database, session_id) = recording_database(dir.path(), 1200);
+        for format in [ReportFormat::Csv, ReportFormat::Json] {
+            let progress = AtomicU64::new(0);
+            let message = export_session(
+                &database,
+                &dir.path().join("exports"),
+                session_id,
+                format,
+                &AtomicBool::new(false),
+                &progress,
+            )
+            .unwrap();
+            assert!(message.contains("1200"));
+            assert_eq!(progress.load(Ordering::Relaxed), 1200);
+        }
+        let exports = dir.path().join("exports");
+        let files: Vec<_> = std::fs::read_dir(&exports).unwrap().flatten().collect();
+        assert_eq!(files.len(), 2, "one CSV and one JSON, never overwritten");
+        for entry in files {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".csv") {
+                let mut reader = csv::Reader::from_path(entry.path()).unwrap();
+                assert_eq!(reader.records().count(), 1200);
+            } else {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
+                assert_eq!(parsed.as_array().unwrap().len(), 1200);
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_session_export_publishes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (database, session_id) = recording_database(dir.path(), 300);
+        let exports = dir.path().join("exports");
+        let result = export_session(
+            &database,
+            &exports,
+            session_id,
+            ReportFormat::Csv,
+            &AtomicBool::new(true),
+            &AtomicU64::new(0),
+        );
+        assert!(result.is_err());
+        let remaining = std::fs::read_dir(&exports)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(remaining, 0, "cancelled export must leave no partial file");
+    }
+
+    #[test]
+    fn repeated_session_exports_are_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let (database, session_id) = recording_database(dir.path(), 50);
+        let exports = dir.path().join("exports");
+        for _ in 0..3 {
+            export_session(
+                &database,
+                &exports,
+                session_id,
+                ReportFormat::Csv,
+                &AtomicBool::new(false),
+                &AtomicU64::new(0),
+            )
+            .unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&exports).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn unicode_stems_are_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = publish_bytes(
+            dir.path(),
+            "raport-șț",
+            "txt",
+            "diacritice: ă â î ș ț".as_bytes(),
+        )
+        .unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("raport-șț-"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "diacritice: ă â î ș ț"
+        );
+    }
+}

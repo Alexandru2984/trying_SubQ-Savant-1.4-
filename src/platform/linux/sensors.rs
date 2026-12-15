@@ -93,6 +93,25 @@ fn availability_for(error: &std::io::Error) -> Availability {
     }
 }
 
+/// Stable discriminator for a hwmon chip derived from its device topology
+/// (for example a PCI address or an i2c address), never from the hwmon number.
+fn device_discriminator(dir: &Path) -> Option<String> {
+    let link = std::fs::read_link(dir.join("device")).ok()?;
+    let target = if link.is_absolute() {
+        link
+    } else {
+        dir.join(link)
+    };
+    let canonical = std::fs::canonicalize(&target).unwrap_or(target);
+    let text = canonical.to_string_lossy();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    Some(format!("{hash:016x}"))
+}
+
 /// Parse a hwmon attribute file name into `(prefix, index, suffix)`.
 fn split_attribute(name: &str) -> Option<(&str, u32, &str)> {
     let digit_index = name.find(|c: char| c.is_ascii_digit())?;
@@ -112,6 +131,10 @@ pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> Vec<SensorReading> {
         .ok()
         .flatten()
         .unwrap_or_else(|| "hwmon".to_string());
+    let chip_key = match device_discriminator(dir) {
+        Some(discriminator) => format!("{chip}@{discriminator}"),
+        None => chip.clone(),
+    };
     let mut entries = list_dir(dir);
     entries.sort();
 
@@ -165,7 +188,7 @@ pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> Vec<SensorReading> {
             ),
             Err(error) => (availability_for(&error), None, unit_for(category)),
         };
-        let base_id = format!("{chip}:{}:{label}", category.label_key());
+        let base_id = format!("{chip_key}:{}:{label}", category.label_key());
         let count = seen.entry(base_id.clone()).or_insert(0);
         *count += 1;
         let id = if *count == 1 {
@@ -205,7 +228,7 @@ pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> Vec<SensorReading> {
             Err(error) => (availability_for(&error), None),
         };
         readings.push(SensorReading {
-            id: format!("{chip}:utilization:{label}"),
+            id: format!("{chip_key}:utilization:{label}"),
             chip: chip.clone(),
             device: Some(chip.clone()),
             label: label.to_string(),
@@ -434,6 +457,28 @@ mod tests {
         let readings = collect_hwmon_chip(dir.path(), 1);
         assert_eq!(readings.len(), 2);
         assert_ne!(readings[0].id, readings[1].id);
+    }
+
+    #[test]
+    fn device_topology_disambiguates_identical_chips() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        for (dir, target) in [(&left, "i2c-1/1-0050"), (&right, "i2c-1/1-0051")] {
+            std::fs::write(dir.path().join("name"), "spd5118\n").unwrap();
+            std::fs::write(dir.path().join("temp1_input"), "40000\n").unwrap();
+            let target_dir = dir.path().join("device-target");
+            std::fs::create_dir_all(&target_dir).unwrap();
+            std::fs::write(target_dir.join("marker"), target).unwrap();
+            std::os::unix::fs::symlink("device-target", dir.path().join("device")).unwrap();
+        }
+        let first = collect_hwmon_chip(left.path(), 1);
+        let second = collect_hwmon_chip(right.path(), 1);
+        assert_ne!(first[0].id, second[0].id);
+        assert!(first[0].id.contains('@'));
+        assert!(!first[0].id.contains("hwmon"));
+        // Stable across repeated scans in a different order.
+        let again = collect_hwmon_chip(left.path(), 2);
+        assert_eq!(first[0].id, again[0].id);
     }
 
     #[test]

@@ -26,18 +26,22 @@ use crate::model::unix_millis;
 pub enum Workload {
     CpuInteger,
     CpuFloat,
-    CpuHash,
+    /// Non-cryptographic FNV-1a hashing.
+    CpuFnv1a,
+    /// Cryptographic SHA-256 hashing.
+    CpuSha256,
     MemoryCopy,
     MemoryLatency,
     StorageSequential,
 }
 
 impl Workload {
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 7] {
         [
             Self::CpuInteger,
             Self::CpuFloat,
-            Self::CpuHash,
+            Self::CpuFnv1a,
+            Self::CpuSha256,
             Self::MemoryCopy,
             Self::MemoryLatency,
             Self::StorageSequential,
@@ -48,7 +52,8 @@ impl Workload {
         match self {
             Self::CpuInteger => "benchmarks.cpu_integer",
             Self::CpuFloat => "benchmarks.cpu_float",
-            Self::CpuHash => "benchmarks.cpu_hash",
+            Self::CpuFnv1a => "benchmarks.cpu_fnv1a",
+            Self::CpuSha256 => "benchmarks.cpu_sha256",
             Self::MemoryCopy => "benchmarks.memory_copy",
             Self::MemoryLatency => "benchmarks.memory_latency",
             Self::StorageSequential => "benchmarks.storage_sequential",
@@ -63,7 +68,8 @@ impl Workload {
         match self {
             Self::CpuInteger => "cpu_integer",
             Self::CpuFloat => "cpu_float",
-            Self::CpuHash => "cpu_hash",
+            Self::CpuFnv1a => "cpu_fnv1a",
+            Self::CpuSha256 => "cpu_sha256",
             Self::MemoryCopy => "memory_copy",
             Self::MemoryLatency => "memory_latency",
             Self::StorageSequential => "storage_sequential",
@@ -196,7 +202,7 @@ pub fn run_benchmark(
     let config = bounded_config(config, limits);
     let started = Instant::now();
     let mut result = match config.workload {
-        Workload::CpuInteger | Workload::CpuFloat | Workload::CpuHash => {
+        Workload::CpuInteger | Workload::CpuFloat | Workload::CpuFnv1a | Workload::CpuSha256 => {
             run_cpu(&config, &cancel, &progress)
         }
         Workload::MemoryCopy => run_memory_copy(&config, limits, &cancel, &progress),
@@ -210,10 +216,13 @@ pub fn run_benchmark(
 }
 
 fn cpu_work(workload: Workload, deadline: Instant, cancel: &AtomicBool, seed: u64) -> u64 {
+    use sha2::{Digest, Sha256};
+
     let mut operations = 0u64;
     let mut x = seed | 1;
     let mut float = 1.0f64;
     let hash_buffer = [0x5au8; 64];
+    let mut sha = Sha256::new();
     while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
         for _ in 0..2048 {
             match workload {
@@ -226,13 +235,18 @@ fn cpu_work(workload: Workload, deadline: Instant, cancel: &AtomicBool, seed: u6
                 Workload::CpuFloat => {
                     float = (float * 1.000_000_1 + 0.5).sqrt();
                 }
-                Workload::CpuHash => {
+                Workload::CpuFnv1a => {
+                    // FNV-1a is a fast non-cryptographic hash, not a
+                    // cryptographic digest.
                     let mut hash = 0xcbf2_9ce4_8422_2325u64;
                     for byte in hash_buffer {
                         hash ^= byte as u64;
                         hash = hash.wrapping_mul(0x100_0000_01b3);
                     }
                     x ^= hash;
+                }
+                Workload::CpuSha256 => {
+                    sha.update(hash_buffer);
                 }
                 _ => break,
             }
@@ -241,6 +255,7 @@ fn cpu_work(workload: Workload, deadline: Instant, cancel: &AtomicBool, seed: u6
     }
     black_box(x);
     black_box(float);
+    black_box(sha.finalize());
     operations
 }
 
@@ -277,12 +292,13 @@ fn run_cpu(
     let elapsed = started.elapsed().as_secs_f64().max(0.001);
     let mut result = BenchmarkResult::empty(config.workload, config.threads);
     result.operations = operations;
-    result.operation_unit = if config.workload == Workload::CpuHash {
+    result.operation_unit = if matches!(config.workload, Workload::CpuFnv1a | Workload::CpuSha256) {
         "blocks".to_string()
     } else {
         "ops".to_string()
     };
-    result.bytes = (config.workload == Workload::CpuHash).then_some(operations * 64);
+    result.bytes = matches!(config.workload, Workload::CpuFnv1a | Workload::CpuSha256)
+        .then_some(operations * 64);
     result.throughput_ops_per_sec = Some(operations as f64 / elapsed);
     result.throughput_bytes_per_sec = result.bytes.map(|bytes| bytes as f64 / elapsed);
     result.notes.push(
@@ -314,14 +330,11 @@ fn available_space(path: &Path) -> Option<u64> {
 /// Owns a uniquely created benchmark file and deletes exactly that file.
 struct BenchmarkFile {
     path: PathBuf,
+    file: File,
 }
 
 impl BenchmarkFile {
-    fn create(
-        directory: &Path,
-        size: u64,
-        limits: &BenchmarkLimits,
-    ) -> Result<(Self, File), String> {
+    fn create(directory: &Path, size: u64, limits: &BenchmarkLimits) -> Result<Self, String> {
         if !directory.is_dir() {
             return Err("destination must be an existing directory".to_string());
         }
@@ -350,14 +363,42 @@ impl BenchmarkFile {
             .create_new(true)
             .open(&path)
             .map_err(|error| format!("cannot create benchmark file: {error}"))?;
-        Ok((Self { path }, file))
+        Ok(Self { path, file })
+    }
+
+    fn file(&mut self) -> &mut File {
+        &mut self.file
+    }
+
+    #[cfg(test)]
+    fn path(&self) -> &Path {
+        &self.path
     }
 }
 
 impl Drop for BenchmarkFile {
     fn drop(&mut self) {
-        // Only the exact file created by this run is removed.
-        let _ = std::fs::remove_file(&self.path);
+        // Remove the path only if it still names the file this run created.
+        // If it was moved or replaced, the replacement is left untouched.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let owned = self
+                .file
+                .metadata()
+                .ok()
+                .map(|meta| (meta.dev(), meta.ino()));
+            let current = std::fs::symlink_metadata(&self.path)
+                .ok()
+                .map(|meta| (meta.dev(), meta.ino()));
+            if owned.is_some() && owned == current {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -373,13 +414,14 @@ fn run_storage(
         return result;
     };
     let size = config.storage_file_bytes.min(limits.max_storage_file_bytes);
-    let (guard, mut file) = match BenchmarkFile::create(directory, size, limits) {
+    let mut guard = match BenchmarkFile::create(directory, size, limits) {
         Ok(value) => value,
         Err(error) => {
             result.error = Some(error);
             return result;
         }
     };
+    let file = guard.file();
     result.notes.push(format!(
         "Working set {}; buffered reads may be served from the page cache.",
         crate::model::Unit::Bytes.format(size as f64)
@@ -449,6 +491,53 @@ fn run_storage(
     result
 }
 
+/// Enforce the aggregate memory budget for a workload before allocating.
+fn ensure_memory_budget(required: u64, limits: &BenchmarkLimits) -> Result<(), String> {
+    ensure_memory_budget_with(required, limits, available_memory())
+}
+
+fn ensure_memory_budget_with(
+    required: u64,
+    limits: &BenchmarkLimits,
+    available: Option<u64>,
+) -> Result<(), String> {
+    if required > limits.max_memory_bytes {
+        return Err(format!(
+            "requested {} exceeds the {} benchmark memory limit",
+            crate::model::Unit::Bytes.format(required as f64),
+            crate::model::Unit::Bytes.format(limits.max_memory_bytes as f64)
+        ));
+    }
+    let available = available
+        .ok_or_else(|| "cannot determine available memory; refusing to allocate".to_string())?;
+    if required > available / 2 {
+        return Err(format!(
+            "requested {} is too large for {} available memory",
+            crate::model::Unit::Bytes.format(required as f64),
+            crate::model::Unit::Bytes.format(available as f64)
+        ));
+    }
+    Ok(())
+}
+
+fn allocate_bytes(size: usize, fill: u8) -> Result<Vec<u8>, String> {
+    let mut buffer: Vec<u8> = Vec::new();
+    buffer
+        .try_reserve_exact(size)
+        .map_err(|_| "memory allocation failed".to_string())?;
+    buffer.resize(size, fill);
+    Ok(buffer)
+}
+
+fn allocate_usize(size: usize) -> Result<Vec<usize>, String> {
+    let mut buffer: Vec<usize> = Vec::new();
+    buffer
+        .try_reserve_exact(size)
+        .map_err(|_| "memory allocation failed".to_string())?;
+    buffer.resize(size, 0);
+    Ok(buffer)
+}
+
 fn run_memory_copy(
     config: &BenchmarkConfig,
     limits: &BenchmarkLimits,
@@ -456,16 +545,26 @@ fn run_memory_copy(
     progress: &AtomicU8,
 ) -> BenchmarkResult {
     let mut result = BenchmarkResult::empty(Workload::MemoryCopy, 1);
-    let size = (limits.max_memory_bytes.min(32 * 1024 * 1024) as usize).max(1024 * 1024);
-    if let Some(available) = available_memory()
-        && (size as u64) * 3 > available / 2
-    {
-        result.error =
-            Some("not enough available memory for the requested working set".to_string());
+    // Two buffers exist at once, so half the budget is the working set.
+    let size = ((limits.max_memory_bytes / 2).min(32 * 1024 * 1024) as usize).max(4096);
+    if let Err(error) = ensure_memory_budget(size as u64 * 2, limits) {
+        result.error = Some(error);
         return result;
     }
-    let source = vec![0x5au8; size];
-    let mut destination = vec![0u8; size];
+    let source = match allocate_bytes(size, 0x5a) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            result.error = Some(error);
+            return result;
+        }
+    };
+    let mut destination = match allocate_bytes(size, 0) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            result.error = Some(error);
+            return result;
+        }
+    };
     let deadline = Instant::now() + config.duration;
     let mut copied = 0u64;
     while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
@@ -503,9 +602,25 @@ fn run_memory_latency(
     progress: &AtomicU8,
 ) -> BenchmarkResult {
     let mut result = BenchmarkResult::empty(Workload::MemoryLatency, 1);
-    let bytes = (limits.max_memory_bytes.min(16 * 1024 * 1024) as usize).max(64 * 1024);
+    let bytes = ((limits.max_memory_bytes / 2).min(16 * 1024 * 1024) as usize).max(8 * 1024);
     let entries = bytes / std::mem::size_of::<usize>();
-    let mut order: Vec<usize> = (0..entries).collect();
+    // The order vector and the pointer-chase vector both hold `entries`
+    // elements; the nominal working set is only one of them.
+    let total_allocated = (entries * std::mem::size_of::<usize>() * 2) as u64;
+    if let Err(error) = ensure_memory_budget(total_allocated, limits) {
+        result.error = Some(error);
+        return result;
+    }
+    let mut order = match allocate_usize(entries) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            result.error = Some(error);
+            return result;
+        }
+    };
+    for (index, value) in order.iter_mut().enumerate() {
+        *value = index;
+    }
     let mut state = 0x1234_5678_9abc_def0u64;
     for index in (1..entries).rev() {
         state ^= state << 13;
@@ -514,7 +629,13 @@ fn run_memory_latency(
         let swap = (state as usize) % (index + 1);
         order.swap(index, swap);
     }
-    let mut next = vec![0usize; entries];
+    let mut next = match allocate_usize(entries) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            result.error = Some(error);
+            return result;
+        }
+    };
     for index in 0..entries {
         next[order[index]] = order[(index + 1) % entries];
     }
@@ -535,8 +656,9 @@ fn run_memory_latency(
     result.latency_ns = (accesses > 0).then_some(elapsed * 1e9 / accesses as f64);
     result.throughput_ops_per_sec = Some(accesses as f64 / elapsed);
     result.notes.push(format!(
-        "Pointer-chasing over {}; includes cache effects of the working set.",
-        crate::model::Unit::Bytes.format(bytes as f64)
+        "Pointer chasing over a {} working set ({} allocated across two vectors); includes cache effects.",
+        crate::model::Unit::Bytes.format(bytes as f64),
+        crate::model::Unit::Bytes.format(total_allocated as f64)
     ));
     set_progress(progress, 100);
     result
@@ -566,7 +688,12 @@ mod tests {
 
     #[test]
     fn cpu_benchmark_produces_operations() {
-        for workload in [Workload::CpuInteger, Workload::CpuFloat, Workload::CpuHash] {
+        for workload in [
+            Workload::CpuInteger,
+            Workload::CpuFloat,
+            Workload::CpuFnv1a,
+            Workload::CpuSha256,
+        ] {
             let result = run(
                 BenchmarkConfig {
                     workload,
@@ -740,5 +867,74 @@ mod tests {
         );
         assert!(result.error.is_none());
         assert_eq!(std::fs::read(&existing).unwrap(), b"precious");
+    }
+
+    #[test]
+    fn cleanup_never_removes_a_replacement_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = BenchmarkFile::create(dir.path(), 4096, &fast_limits()).unwrap();
+        let path = guard.path().to_path_buf();
+        let moved = dir.path().join("moved-original");
+        std::fs::rename(&path, &moved).unwrap();
+        std::fs::write(&path, b"replacement owned by someone else").unwrap();
+        drop(guard);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"replacement owned by someone else",
+            "cleanup must not follow a substituted pathname"
+        );
+        assert!(moved.exists());
+    }
+
+    #[test]
+    fn aggregate_memory_budget_is_enforced_before_allocation() {
+        let tight = BenchmarkLimits {
+            max_memory_bytes: 1024 * 1024,
+            ..fast_limits()
+        };
+        for workload in [Workload::MemoryCopy, Workload::MemoryLatency] {
+            let result = run(
+                BenchmarkConfig {
+                    workload,
+                    duration: Duration::from_millis(10),
+                    ..Default::default()
+                },
+                tight,
+            );
+            assert!(result.error.is_none(), "{workload:?}: {:?}", result.error);
+        }
+        let impossible = BenchmarkLimits {
+            max_memory_bytes: 1,
+            ..fast_limits()
+        };
+        for workload in [Workload::MemoryCopy, Workload::MemoryLatency] {
+            let result = run(
+                BenchmarkConfig {
+                    workload,
+                    duration: Duration::from_millis(10),
+                    ..Default::default()
+                },
+                impossible,
+            );
+            assert!(
+                result.error.is_some(),
+                "{workload:?} must refuse to allocate"
+            );
+        }
+    }
+
+    #[test]
+    fn memory_budget_requires_available_information() {
+        let limits = fast_limits();
+        assert!(ensure_memory_budget_with(1024, &limits, None).is_err());
+        assert!(ensure_memory_budget_with(1024, &limits, Some(1024 * 1024)).is_ok());
+        assert!(ensure_memory_budget_with(1024, &limits, Some(1024)).is_err());
+        assert!(ensure_memory_budget_with(u64::MAX, &limits, Some(u64::MAX)).is_err());
+    }
+
+    #[test]
+    fn failed_allocation_is_reported_not_panicked() {
+        assert!(allocate_bytes(usize::MAX, 0).is_err());
+        assert!(allocate_usize(usize::MAX / std::mem::size_of::<usize>()).is_err());
     }
 }

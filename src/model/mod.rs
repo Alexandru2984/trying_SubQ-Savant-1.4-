@@ -1,6 +1,7 @@
 //! Generic metric and snapshot models shared by collectors, UI and exporters.
 
 pub mod availability;
+pub mod devices;
 pub mod metric;
 pub mod snapshot;
 pub mod units;

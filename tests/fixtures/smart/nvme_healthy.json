@@ -1,0 +1,29 @@
+{
+  "json_format_version": [1, 0],
+  "smartctl": { "version": [7, 5], "exit_status": 0 },
+  "device": { "name": "/dev/nvme0n1", "type": "nvme", "protocol": "NVMe" },
+  "model_name": "Example NVMe SSD",
+  "smart_status": { "passed": true },
+  "temperature": { "current": 41 },
+  "power_on_time": { "hours": 1234 },
+  "power_cycle_count": 42,
+  "nvme_smart_health_information_log": {
+    "critical_warning": 0,
+    "temperature": 41,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 3,
+    "data_units_read": 500,
+    "data_units_written": 1000,
+    "host_read_commands": 123,
+    "host_write_commands": 456,
+    "controller_busy_time": 12,
+    "power_cycles": 42,
+    "power_on_hours": 1234,
+    "unsafe_shutdowns": 7,
+    "media_errors": 0,
+    "num_err_log_entries": 1,
+    "warning_temp_time": 0,
+    "critical_comp_time": 0
+  }
+}

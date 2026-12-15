@@ -5,9 +5,17 @@
 //! recordings interrupted by a crash are marked as such on the next start.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+
+use crate::metrics::flatten_snapshot;
+use crate::model::snapshot::Snapshot;
+use crate::model::unix_millis;
 
 /// Current schema version.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -86,7 +94,16 @@ pub struct Storage {
 
 impl Storage {
     /// Open (or create) the database and run pending migrations.
+    ///
+    /// Opening never changes recording lifecycle. Interrupted-session recovery
+    /// is an explicit startup action performed by the profile owner.
     pub fn open(path: &Path) -> Result<Self, StorageError> {
+        Self::open_with_timeout(path, Duration::from_secs(5))
+    }
+
+    /// Open with an explicit SQLite busy timeout. Recording uses a short
+    /// timeout so lock contention cannot stall the application for seconds.
+    pub fn open_with_timeout(path: &Path, busy_timeout: Duration) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -94,13 +111,34 @@ impl Storage {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.busy_timeout(busy_timeout)?;
         let mut storage = Self {
             connection,
             path: path.to_path_buf(),
         };
         storage.migrate()?;
-        storage.mark_interrupted_sessions()?;
+        Ok(storage)
+    }
+
+    /// Open an existing database read-only for exports and inspection.
+    /// No migration, recovery or write of any kind is performed.
+    pub fn open_read_only(path: &Path) -> Result<Self, StorageError> {
+        let connection = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(Duration::from_millis(500))?;
+        let storage = Self {
+            connection,
+            path: path.to_path_buf(),
+        };
+        let version = storage.schema_version()?;
+        if version > SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedSchema {
+                found: version,
+                expected: SCHEMA_VERSION,
+            });
+        }
         Ok(storage)
     }
 
@@ -171,7 +209,11 @@ impl Storage {
     }
 
     /// Mark sessions left active by a previous crash as interrupted.
-    pub fn mark_interrupted_sessions(&mut self) -> Result<usize, StorageError> {
+    ///
+    /// This must only be called by the process that owns the application
+    /// profile, after acquiring the profile lock, so that a concurrent reader
+    /// or exporter can never change a live recording's lifecycle.
+    pub fn recover_interrupted_sessions(&mut self) -> Result<usize, StorageError> {
         Ok(self.connection.execute(
             "UPDATE sessions SET status = 'interrupted', ended_at_ms = COALESCE(ended_at_ms, started_at_ms) WHERE status = 'active'",
             [],
@@ -315,6 +357,53 @@ impl Storage {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Stream samples in bounded batches without loading a whole session.
+    ///
+    /// The callback returns `Ok(true)` to continue. Returns the number of rows
+    /// delivered, including a final partial batch.
+    pub fn for_each_sample(
+        &self,
+        session_id: i64,
+        batch_size: usize,
+        mut callback: impl FnMut(&[SampleRow]) -> Result<bool, StorageError>,
+    ) -> Result<u64, StorageError> {
+        let batch_size = batch_size.max(1);
+        let mut statement = self.connection.prepare(
+            "SELECT metric_id, timestamp_ms, value FROM samples
+             WHERE session_id = ?1 ORDER BY timestamp_ms, metric_id",
+        )?;
+        let mut rows = statement.query([session_id])?;
+        let mut batch = Vec::with_capacity(batch_size);
+        let mut delivered = 0u64;
+        while let Some(row) = rows.next()? {
+            batch.push(SampleRow {
+                metric_id: row.get(0)?,
+                timestamp_ms: row.get::<_, i64>(1)? as u64,
+                value: row.get(2)?,
+            });
+            if batch.len() >= batch_size {
+                delivered += batch.len() as u64;
+                if !callback(&batch)? {
+                    return Ok(delivered);
+                }
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            delivered += batch.len() as u64;
+            callback(&batch)?;
+        }
+        Ok(delivered)
+    }
+
+    pub fn sample_count(&self, session_id: i64) -> Result<u64, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT COUNT(*) FROM samples WHERE session_id = ?1",
+            [session_id],
+            |row| row.get::<_, i64>(0),
+        )? as u64)
+    }
+
     /// Space used by the database and its WAL/SHM companions, in bytes.
     pub fn usage_bytes(&self) -> u64 {
         if self.path.as_os_str().is_empty() {
@@ -357,7 +446,35 @@ impl RecordingWriter {
         started_at_ms: u64,
         interval_ms: u64,
     ) -> Result<Self, StorageError> {
-        let mut storage = Storage::open(path)?;
+        Self::start_with_timeout(
+            path,
+            label,
+            started_at_ms,
+            interval_ms,
+            Duration::from_secs(5),
+        )
+    }
+
+    /// Start a recording with a short busy timeout for background use.
+    pub fn start_with_timeout(
+        path: &Path,
+        label: &str,
+        started_at_ms: u64,
+        interval_ms: u64,
+        busy_timeout: Duration,
+    ) -> Result<Self, StorageError> {
+        let storage = Storage::open_with_timeout(path, busy_timeout)?;
+        Self::from_storage(storage, label, started_at_ms, interval_ms)
+    }
+
+    /// Attach a writer to an already opened storage (used by tests and the
+    /// recording service).
+    pub fn from_storage(
+        mut storage: Storage,
+        label: &str,
+        started_at_ms: u64,
+        interval_ms: u64,
+    ) -> Result<Self, StorageError> {
         let session_id = storage.start_session(label, started_at_ms, interval_ms)?;
         Ok(Self {
             storage,
@@ -397,17 +514,305 @@ impl RecordingWriter {
         self.buffer.len()
     }
 
+    /// Insert one batch of samples.
+    pub fn insert_batch(&mut self, samples: &[SampleRow]) -> Result<usize, StorageError> {
+        self.storage.insert_samples(self.session_id, samples)
+    }
+
+    /// Flush buffered samples.
+    ///
+    /// The buffer is cleared only after a successful transaction, so a failed
+    /// write never silently discards telemetry.
     pub fn flush(&mut self) -> Result<usize, StorageError> {
-        let samples = std::mem::take(&mut self.buffer);
-        self.storage.insert_samples(self.session_id, &samples)
+        if self.buffer.is_empty() {
+            return Ok(0);
+        }
+        let inserted = self.storage.insert_samples(self.session_id, &self.buffer)?;
+        self.buffer.clear();
+        Ok(inserted)
+    }
+
+    /// Flush pending samples and close the session in place, so a transient
+    /// database lock can be retried by the caller.
+    ///
+    /// The session is closed even when the final flush fails, so it cannot stay
+    /// `active` forever; the first error is still returned.
+    pub fn close(&mut self, status: SessionStatus, ended_at_ms: u64) -> Result<(), StorageError> {
+        let flushed = self.flush();
+        let closed = self
+            .storage
+            .finish_session(self.session_id, status, ended_at_ms);
+        flushed.and(closed)
     }
 
     /// Flush pending samples and close the session.
     pub fn finish(mut self, status: SessionStatus, ended_at_ms: u64) -> Result<(), StorageError> {
-        self.flush()?;
-        self.storage
-            .finish_session(self.session_id, status, ended_at_ms)
+        self.close(status, ended_at_ms)
     }
+}
+
+/// Maximum number of queued sample batches between the sampling worker and
+/// the recording writer. Together with the writer's own batch this bounds
+/// recording memory.
+pub const RECORDING_QUEUE_BATCHES: usize = 8;
+
+/// Lifecycle of a recording, as observed by the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordingState {
+    #[default]
+    Idle,
+    Recording,
+    Paused,
+    Failed,
+    Completed,
+}
+
+impl RecordingState {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Idle => "history.idle",
+            Self::Recording => "history.active",
+            Self::Paused => "history.paused",
+            Self::Failed => "history.failed",
+            Self::Completed => "history.completed",
+        }
+    }
+}
+
+/// Shared, bounded recording status read by the UI.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecordingStatus {
+    pub state: RecordingState,
+    pub session_id: i64,
+    pub started_at_ms: u64,
+    pub samples_written: u64,
+    /// Batches discarded because the writer could not keep up.
+    pub batches_dropped: u64,
+    pub error: Option<String>,
+}
+
+enum RecordingMessage {
+    Samples(Vec<SampleRow>),
+    Stop,
+}
+
+fn lock_status(status: &Mutex<RecordingStatus>) -> std::sync::MutexGuard<'_, RecordingStatus> {
+    status
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Producer side of a recording, cloned into the sampling worker.
+#[derive(Clone)]
+pub struct RecordingFeed {
+    sender: SyncSender<RecordingMessage>,
+    status: Arc<Mutex<RecordingStatus>>,
+    paused: Arc<AtomicBool>,
+    /// Set when the owner deliberately stops; late submissions are ignored
+    /// instead of being misreported as a worker failure.
+    stopping: Arc<AtomicBool>,
+}
+
+impl RecordingFeed {
+    /// Submit one batch without blocking. The queue is bounded; overflow is
+    /// counted and reported rather than growing memory.
+    pub fn submit(&self, samples: Vec<SampleRow>) {
+        if samples.is_empty()
+            || self.paused.load(Ordering::Relaxed)
+            || self.stopping.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        match self.sender.try_send(RecordingMessage::Samples(samples)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                lock_status(&self.status).batches_dropped += 1;
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                let mut status = lock_status(&self.status);
+                if matches!(
+                    status.state,
+                    RecordingState::Recording | RecordingState::Paused
+                ) {
+                    status.state = RecordingState::Failed;
+                    status
+                        .error
+                        .get_or_insert_with(|| "recording worker stopped unexpectedly".to_string());
+                }
+            }
+        }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+        let mut status = lock_status(&self.status);
+        status.state = if paused {
+            RecordingState::Paused
+        } else {
+            RecordingState::Recording
+        };
+    }
+
+    pub fn status(&self) -> RecordingStatus {
+        lock_status(&self.status).clone()
+    }
+}
+
+/// Owns the recording writer thread for one session.
+pub struct RecordingSession {
+    feed: RecordingFeed,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RecordingSession {
+    /// Open the database, create the session and start the writer thread.
+    pub fn start(
+        path: &Path,
+        label: &str,
+        interval_ms: u64,
+        busy_timeout: Duration,
+    ) -> Result<Self, StorageError> {
+        let started_at_ms = unix_millis();
+        let storage = Storage::open_with_timeout(path, busy_timeout)?;
+        let writer = RecordingWriter::from_storage(storage, label, started_at_ms, interval_ms)?;
+        let status = Arc::new(Mutex::new(RecordingStatus {
+            state: RecordingState::Recording,
+            session_id: writer.session_id(),
+            started_at_ms,
+            ..Default::default()
+        }));
+        let (sender, receiver) = sync_channel(RECORDING_QUEUE_BATCHES);
+        let worker_status = Arc::clone(&status);
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-recording".to_string())
+            .spawn(move || recording_worker(writer, receiver, worker_status))?;
+        Ok(Self {
+            feed: RecordingFeed {
+                sender,
+                status,
+                paused: Arc::new(AtomicBool::new(false)),
+                stopping: Arc::new(AtomicBool::new(false)),
+            },
+            handle: Some(handle),
+        })
+    }
+
+    pub fn feed(&self) -> RecordingFeed {
+        self.feed.clone()
+    }
+
+    pub fn status(&self) -> RecordingStatus {
+        self.feed.status()
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.feed.set_paused(paused);
+    }
+
+    /// Ask the writer to finish and wait for it. Bounded by the short SQLite
+    /// busy timeout, never by an unbounded lock wait.
+    pub fn stop(mut self) -> RecordingStatus {
+        self.feed.stopping.store(true, Ordering::Relaxed);
+        let _ = self.feed.sender.send(RecordingMessage::Stop);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.feed.status()
+    }
+}
+
+impl Drop for RecordingSession {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.feed.stopping.store(true, Ordering::Relaxed);
+            let _ = self.feed.sender.send(RecordingMessage::Stop);
+            let _ = handle.join();
+        }
+    }
+}
+
+fn recording_worker(
+    mut writer: RecordingWriter,
+    receiver: Receiver<RecordingMessage>,
+    status: Arc<Mutex<RecordingStatus>>,
+) {
+    let mut failure: Option<String> = None;
+    'outer: while let Ok(message) = receiver.recv() {
+        match message {
+            RecordingMessage::Samples(batch) => {
+                let mut attempts = 0u32;
+                loop {
+                    match writer.insert_batch(&batch) {
+                        Ok(count) => {
+                            lock_status(&status).samples_written += count as u64;
+                            break;
+                        }
+                        Err(_error) if attempts < 2 => {
+                            attempts += 1;
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        Err(error) => {
+                            failure = Some(format!("database write failed: {error}"));
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            RecordingMessage::Stop => break,
+        }
+    }
+
+    let ended_at_ms = unix_millis();
+    let close_status = if failure.is_some() {
+        SessionStatus::Interrupted
+    } else {
+        SessionStatus::Completed
+    };
+    // Report a write failure immediately; closing is retried briefly so a
+    // transient lock cannot leave the session `active` forever.
+    if let Some(error) = &failure {
+        let mut status = lock_status(&status);
+        status.state = RecordingState::Failed;
+        status.error = Some(error.clone());
+    }
+    let mut close_result = Ok(());
+    for attempt in 0..10 {
+        match writer.close(close_status, ended_at_ms) {
+            Ok(()) => {
+                close_result = Ok(());
+                break;
+            }
+            Err(error) => {
+                close_result = Err(error);
+                if attempt < 9 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    }
+    if failure.is_none() {
+        let mut status = lock_status(&status);
+        match close_result {
+            Ok(()) => status.state = RecordingState::Completed,
+            Err(error) => {
+                status.state = RecordingState::Failed;
+                status.error = Some(error.to_string());
+            }
+        }
+    }
+}
+
+/// Build recording rows from a coherent snapshot using the same metric model
+/// as reports and the CLI.
+pub fn sample_rows_from_snapshot(snapshot: &Snapshot) -> Vec<SampleRow> {
+    flatten_snapshot(snapshot, snapshot.sampled_at_ms)
+        .into_iter()
+        .map(|metric| SampleRow {
+            metric_id: metric.id,
+            timestamp_ms: metric.timestamp_ms,
+            value: metric.value,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -461,16 +866,174 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_sessions_are_recovered() {
+    fn interrupted_sessions_are_recovered_only_explicitly() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.sqlite3");
         {
             let mut storage = Storage::open(&path).unwrap();
             storage.start_session("crashed", 1, 1000).unwrap();
         }
-        let storage = Storage::open(&path).unwrap();
+        // Opening another connection (export, inspection) must not change a
+        // live or interrupted recording's lifecycle.
+        {
+            let storage = Storage::open(&path).unwrap();
+            assert_eq!(storage.sessions().unwrap()[0].status, SessionStatus::Active);
+        }
+        {
+            let read_only = Storage::open_read_only(&path).unwrap();
+            assert_eq!(
+                read_only.sessions().unwrap()[0].status,
+                SessionStatus::Active
+            );
+        }
+        let mut owner = Storage::open(&path).unwrap();
+        assert_eq!(owner.recover_interrupted_sessions().unwrap(), 1);
+        assert_eq!(
+            owner.sessions().unwrap()[0].status,
+            SessionStatus::Interrupted
+        );
+        // Recovery is idempotent.
+        assert_eq!(owner.recover_interrupted_sessions().unwrap(), 0);
+    }
+
+    #[test]
+    fn read_only_connections_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sqlite3");
+        {
+            let mut storage = Storage::open(&path).unwrap();
+            storage.start_session("keep", 1, 1000).unwrap();
+        }
+        let mut read_only = Storage::open_read_only(&path).unwrap();
+        assert_eq!(read_only.sessions().unwrap().len(), 1);
+        assert!(read_only.start_session("forbidden", 2, 1000).is_err());
+    }
+
+    #[test]
+    fn failed_flush_keeps_buffered_samples() {
+        let storage = Storage::in_memory().unwrap();
+        let mut writer = RecordingWriter::from_storage(storage, "test", 1, 1000).unwrap();
+        writer
+            .storage
+            .connection
+            .execute_batch(
+                "CREATE TRIGGER fail_insert BEFORE INSERT ON samples \
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        writer.push("metric", 1, Some(1.0)).unwrap();
+        writer.push("metric", 2, Some(2.0)).unwrap();
+        assert_eq!(writer.buffered(), 2);
+        assert!(writer.flush().is_err());
+        assert_eq!(writer.buffered(), 2, "failed write must retain samples");
+        writer
+            .storage
+            .connection
+            .execute_batch("DROP TRIGGER fail_insert;")
+            .unwrap();
+        assert_eq!(writer.flush().unwrap(), 2);
+        assert_eq!(writer.buffered(), 0);
+    }
+
+    #[test]
+    fn streaming_export_is_batched_and_stoppable() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage.start_session("stream", 1, 1000).unwrap();
+        let batch: Vec<SampleRow> = (0..2500)
+            .map(|index| sample("cpu.usage", index, Some(index as f64)))
+            .collect();
+        for chunk in batch.chunks(500) {
+            storage.insert_samples(id, chunk).unwrap();
+        }
+        assert_eq!(storage.sample_count(id).unwrap(), 2500);
+        let mut batches = Vec::new();
+        let delivered = storage
+            .for_each_sample(id, 100, |rows| {
+                batches.push(rows.len());
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(delivered, 2500);
+        assert_eq!(batches.iter().sum::<usize>(), 2500);
+        assert!(batches.iter().all(|size| *size <= 100));
+        // Early stop returns only what was delivered.
+        let mut seen = 0usize;
+        let delivered = storage
+            .for_each_sample(id, 100, |rows| {
+                seen += rows.len();
+                Ok(seen < 200)
+            })
+            .unwrap();
+        assert_eq!(delivered, 200);
+    }
+
+    #[test]
+    fn recording_service_writes_all_batches_and_reports_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.sqlite3");
+        let session =
+            RecordingSession::start(&path, "service", 1000, Duration::from_millis(500)).unwrap();
+        let feed = session.feed();
+        for index in 0..5u64 {
+            feed.submit(vec![sample("metric", index, Some(index as f64))]);
+        }
+        let status = session.stop();
+        assert_eq!(status.state, RecordingState::Completed, "{status:?}");
+        assert_eq!(status.samples_written, 5);
+        assert_eq!(status.batches_dropped, 0);
+        let storage = Storage::open_read_only(&path).unwrap();
+        assert_eq!(storage.session_samples(status.session_id).unwrap().len(), 5);
+    }
+
+    #[test]
+    fn recording_write_failure_is_reported_and_session_interrupted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locked.sqlite3");
+        let session =
+            RecordingSession::start(&path, "locked", 1000, Duration::from_millis(250)).unwrap();
+        let feed = session.feed();
+        // Hold a write lock from another connection.
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        feed.submit(vec![sample("metric", 1, Some(1.0))]);
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        let mut status = feed.status();
+        while status.state == RecordingState::Recording && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            status = feed.status();
+        }
+        blocker.execute_batch("ROLLBACK;").unwrap();
+        drop(blocker);
+        assert_eq!(status.state, RecordingState::Failed, "{status:?}");
+        assert!(status.error.is_some());
+        assert_eq!(status.samples_written, 0);
+        let final_status = session.stop();
+        assert_eq!(final_status.state, RecordingState::Failed);
+        let storage = Storage::open_read_only(&path).unwrap();
         let sessions = storage.sessions().unwrap();
         assert_eq!(sessions[0].status, SessionStatus::Interrupted);
+    }
+
+    #[test]
+    fn recording_queue_overflow_is_counted_not_unbounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("overflow.sqlite3");
+        let session =
+            RecordingSession::start(&path, "overflow", 1000, Duration::from_millis(500)).unwrap();
+        let feed = session.feed();
+        // No consumer can be this slow in practice, but the queue policy must
+        // be deterministic: submitting far more batches than the queue holds
+        // counts the excess instead of growing memory.
+        for index in 0..(RECORDING_QUEUE_BATCHES as u64 * 20) {
+            feed.submit(vec![sample("metric", index, Some(index as f64))]);
+        }
+        let status = session.stop();
+        let submitted = RECORDING_QUEUE_BATCHES as u64 * 20;
+        assert!(
+            status.batches_dropped > 0,
+            "the bounded queue must report overflow: {status:?}"
+        );
+        assert_eq!(status.samples_written + status.batches_dropped, submitted);
     }
 
     #[test]

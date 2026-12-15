@@ -55,7 +55,12 @@ The user may explicitly disable redaction, in which case the report is their res
 - Device state writes, fan control, overclocking, MSR access and raw memory access are not
   implemented.
 - A suspended NVIDIA GPU is not queried by default.
-- SMART self-tests and NVMe administrative commands are not implemented.
+- SMART queries are read-only (`smartctl -j -H -A -n standby,0` or `nvme smart-log -o json`),
+  manual, timeout-bounded and never run self-tests or administrative commands.
+- Exactly one process owns a profile through an advisory lock; a second instance opens the
+  database read-only and cannot alter a live recording.
+- Exports are streamed to a task-owned staging file and published with a no-clobber hard link;
+  cancelled or failed exports leave no final file.
 
 ## Threat model and defensive measures
 
@@ -67,7 +72,9 @@ The user may explicitly disable redaction, in which case the report is their res
 | Cyclic sysfs links | Canonical-path visited set and depth limit in RAPL discovery |
 | Disappearing devices/processes | Per-item error isolation, stale-entry cleanup |
 | SQL injection | Parameterized rusqlite statements |
-| Unsafe output paths | Directory validation, raw-device rejection, `create_new`, exact-file cleanup |
+| Unsafe output paths | Directory validation, raw-device rejection, `create_new`, inode-checked cleanup, no-clobber publication |
+| External tool output | Absolute trusted tool paths, explicit argv, cleared environment, timeout, bounded output, owned-child kill |
+| Concurrent recording access | `flock` profile ownership; read-only secondary connections |
 | Unbounded resource use | Bounded queues, ring buffers, alert history, benchmark limits |
 | Privilege escalation | No elevation path exists in the application |
 

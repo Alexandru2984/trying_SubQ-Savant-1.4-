@@ -44,6 +44,11 @@ pub enum Command {
     Metrics,
     /// Inspect which read-only collector interfaces are available.
     Collectors,
+    /// Query read-only SMART/NVMe health for one block device, e.g. `nvme0n1`.
+    Smart {
+        /// Device name or absolute /dev path.
+        device: String,
+    },
 }
 
 impl Arguments {
@@ -82,6 +87,8 @@ fn sanitized_inventory(inventory: &Inventory) -> serde_json::Value {
         "virtualization": inventory.os.virtualization,
         "container": inventory.os.container,
         "sensor_chips": inventory.sensor_chips,
+        "pci_devices": inventory.pci_devices.len(),
+        "usb_devices": inventory.usb_devices.len(),
         "uptime_s": inventory.uptime_s,
     })
 }
@@ -185,6 +192,8 @@ fn print_inventory(json: bool) {
             inventory.sensor_chips.join(", ")
         }
     );
+    println!("PCI devices: {}", inventory.pci_devices.len());
+    println!("USB devices: {}", inventory.usb_devices.len());
     println!(
         "Uptime: {}",
         hardwarescope::model::Unit::Seconds.format(inventory.uptime_s)
@@ -296,6 +305,31 @@ fn print_collectors() {
     );
 }
 
+fn print_smart(device: &str) -> i32 {
+    use hardwarescope::model::Availability;
+    let path = if device.starts_with("/dev/") {
+        device.to_string()
+    } else {
+        format!("/dev/{device}")
+    };
+    let data = hardwarescope::platform::linux::smart::query_smart(&path);
+    match serde_json::to_string_pretty(&data) {
+        Ok(json) => println!("{json}"),
+        Err(error) => {
+            eprintln!("could not render health data: {error}");
+            return 1;
+        }
+    }
+    match data.availability {
+        Availability::Available => 0,
+        Availability::PermissionRestricted => {
+            eprintln!("note: this device requires permission HardwareScope does not request");
+            2
+        }
+        _ => 1,
+    }
+}
+
 /// Execute a headless command; returns the process exit code.
 pub fn run(command: Command) -> i32 {
     match command {
@@ -307,6 +341,7 @@ pub fn run(command: Command) -> i32 {
         } => print_snapshot(interval, count, json),
         Command::Metrics => print_metrics(),
         Command::Collectors => print_collectors(),
+        Command::Smart { device } => return print_smart(&device),
     }
     0
 }

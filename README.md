@@ -25,29 +25,30 @@ and privacy-conscious diagnostic reports.
 | Workspace | One native GPUI window, collapsible sidebar, 15 sections, dark/light/system theme, English/Romanian localization |
 | CPU | Inventory, topology, caches, flags, per-logical-processor utilization, frequencies, load average, context switches/interrupts |
 | Memory | `MemAvailable`-based usage, cache/reclaimable accounting, swap, swap activity, PSI pressure |
-| Storage | Block-device inventory, partitions and mounts, diskstats activity with fixed 512-byte sector semantics, latency and utilization |
+| Storage | Block-device inventory, partitions and mounts, diskstats activity with fixed 512-byte sector semantics, latency and utilization, manual read-only SMART/NVMe health |
 | Network | Interface inventory, link state/speed/MTU, delta-based throughput, errors and drops; no packet contents or addresses |
-| Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, stable identities, min/max/avg, favorites and hiding |
+| Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, topology-based stable identities with legacy-favorite compatibility, min/max/avg, favorites and hiding |
 | Graphics | DRM/PCI inventory, AMD/Intel hwmon telemetry, NVIDIA NVML telemetry with a conservative no-wake policy |
+| Devices | PCI inventory (class, driver, NUMA, IOMMU group, PCIe link) and USB inventory (topology, class, speed, power); manual refresh for hotplug |
 | Power | Battery/AC state, estimates clearly labeled, RAPL domains with wraparound-safe average power |
 | Processes | Read-only `/proc` monitor, searchable/sortable, virtualized rows, per-core CPU scale |
-| Sampling | Central worker, monotonic timing, bounded queue, pause/resume, configurable interval |
+| Sampling | Central worker, monotonic timing, newest-snapshot slot with replacement counters, per-collector freshness, pause/resume, configurable interval |
 | Charts | Live multi-series line/area charts drawn with GPUI canvas; gaps are not interpolated |
-| History | Bounded in-memory ring buffers; optional SQLite recording with versioned schema, batching and interrupted-session recovery |
-| Benchmarks | CPU integer/float/hash, memory copy/latency, safe file-based storage; explicit start, progress, cancellation, bounded limits |
+| History | Bounded in-memory ring buffers; optional SQLite recording through a dedicated writer thread, profile ownership lock, versioned schema, batching, interrupted-session recovery, streaming exports and collision-safe file publication |
+| Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, safe file-based storage; explicit start, progress, cancellation, aggregate memory limits |
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors` reusing the same collectors as the GUI |
-| Tests | 132 automated tests: parsers, calculations, storage, reports, alerts, benchmarks, UI state and localization |
+| Tests | 182 automated tests: parsers, calculations, storage lifecycle, recording ownership, export safety, SMART, PCI/USB, reports, alerts, benchmarks, UI state and localization |
 
 ## Not implemented / explicitly deferred
 
 These are documented limitations, not hidden placeholders:
 
-- SMART/NVMe health attributes and PCI/USB device inventory beyond graphics adapters.
 - GPU compute benchmarks and any additional rendering framework.
 - Windows, macOS and FreeBSD collectors.
 - A native directory picker for storage benchmarks (the system temporary directory must be
-  explicitly confirmed before a run).
+  explicitly confirmed before a run), and for report/export destinations.
+- Customizable dashboard layout, chart hover inspection and GPUI render-level tests.
 - Full accessibility-standard conformance (basic focus and keyboard search exist; no audit has
   been performed).
 - IME/complex-script text input in the search field (ASCII/Latin keyboard input only).
@@ -71,7 +72,7 @@ See [docs/roadmap.md](docs/roadmap.md) for the longer-term direction.
 | AMD GPU | DRM/PCI | `amdgpu` hwmon, `gpu_busy_percent`, VRAM info | Metrics vary by driver |
 | Intel GPU | DRM/PCI | `i915`/`xe` hwmon, GT frequency where exposed | Metrics vary by driver |
 | NVIDIA GPU | DRM/PCI | NVML | Skipped while the GPU is runtime-suspended (conservative default) |
-| NVMe/SATA/USB storage | `/sys/class/block` | `/proc/diskstats` | SMART deferred |
+| NVMe/SATA/USB storage | `/sys/class/block` | `/proc/diskstats`, SMART/NVMe via `smartctl`/`nvme` | Health needs permission on most systems |
 | Battery/AC | power-supply | power-supply | Multiple batteries supported |
 
 ## Sensor availability semantics
@@ -220,7 +221,8 @@ All benchmarks require an explicit click, run with bounded limits and can be can
 | --- | --- |
 | CPU integer | Deterministic xorshift/multiply loop, `black_box`-protected |
 | CPU floating point | Dependent `sqrt`/multiply-add loop |
-| CPU hashing | FNV-1a over a fixed block |
+| CPU FNV-1a | Non-cryptographic FNV-1a over a fixed block |
+| CPU SHA-256 | Cryptographic SHA-256 over a fixed block |
 | Memory copy | Fixed-size allocated buffers, repeated `copy_from_slice` |
 | Memory latency | Deterministic shuffled pointer chase over a bounded working set |
 | Storage sequential | Unique file created with `create_new`, synchronized writes, buffered reads, exact file cleanup |
@@ -257,7 +259,7 @@ awake, which is why suspended GPUs are skipped by default.
 | Temperatures missing | The hwmon driver may not be loaded; HardwareScope does not load kernel modules |
 | RAPL power unavailable | `energy_uj` is often root-only; HardwareScope does not request elevation |
 | NVIDIA telemetry unavailable | The GPU is runtime-suspended (by design) or NVML is not installed |
-| SMART health absent | Deferred in 0.1.0 |
+| SMART health unavailable | Most drives require root for SMART; HardwareScope reports `permission_restricted` and never requests elevation |
 
 ## Known limitations
 
@@ -265,6 +267,10 @@ awake, which is why suspended GPUs are skipped by default.
   covered by fixture tests only.
 - Storage-device activity intentionally excludes partitions and stacked devices to avoid double
   counting; per-partition activity is not shown.
+- SMART/NVMe health is queried manually per drive. On most systems the kernel restricts the
+  required commands to root, so the result is often `permission_restricted`; no elevation path
+  exists.
+- USB hotplug is reflected after an explicit device-inventory refresh, not by a udev watcher.
 - Battery health and remaining time are estimates derived from kernel values.
 - The system theme is resolved from `GTK_THEME`/`COLORFGBG` with a dark fallback, because no
   reliable portal-independent query is used yet.
@@ -274,8 +280,9 @@ awake, which is why suspended GPUs are skipped by default.
 
 ## Roadmap
 
-See [docs/roadmap.md](docs/roadmap.md): SMART/NVMe health, PCI/USB inventory, GPU benchmarks with
-defensible methodology, richer recording browser, accessibility audit, and additional platforms.
+See [docs/roadmap.md](docs/roadmap.md): GPU benchmarks with defensible methodology, richer
+recording browser, customizable dashboard, chart inspection, accessibility audit, and
+additional platforms.
 
 ## Third-party components
 

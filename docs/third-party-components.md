@@ -20,7 +20,8 @@ or font files are redistributed in this repository.
 | directories | 6.0 | MIT OR Apache-2.0 | XDG profile paths |
 | rusqlite | 0.44 | MIT | Local SQLite history (bundled SQLite) |
 | nvml-wrapper | 0.13 | MIT OR Apache-2.0 | NVIDIA read-only telemetry |
-| libc | 0.2 | MIT OR Apache-2.0 | `sysconf(_SC_PAGESIZE)` only |
+| libc | 0.2 | MIT OR Apache-2.0 | `sysconf(_SC_PAGESIZE)` and profile `flock` |
+| sha2 | 0.10 | MIT OR Apache-2.0 | SHA-256 benchmark workload |
 | tempfile | 3.x | MIT OR Apache-2.0 | Test fixtures only |
 
 The complete transitive dependency inventory and exact versions are recorded in `Cargo.lock`.

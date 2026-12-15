@@ -1,10 +1,10 @@
 //! GPUI application shell: state, lifecycle, sampling and user actions.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8};
-use std::sync::mpsc::Receiver;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gpui::{
@@ -19,17 +19,24 @@ use hardwarescope::benchmark::{
     BenchmarkConfig, BenchmarkLimits, BenchmarkResult, Workload, run_benchmark,
 };
 use hardwarescope::config::{
-    Language, Settings, ThemePreference, database_path, profile_dir, settings_path,
+    Language, Settings, ThemePreference, database_path, profile_dir, profile_lock_path,
+    settings_path,
 };
+use hardwarescope::export;
 use hardwarescope::history::{MetricHistory, Stats};
 use hardwarescope::i18n::t;
+use hardwarescope::inventory::collect_inventory;
 use hardwarescope::metrics::flatten_snapshot;
+use hardwarescope::model::devices::SmartData;
 use hardwarescope::model::snapshot::{Inventory, Snapshot};
 use hardwarescope::model::unix_millis;
 use hardwarescope::platform::linux::gpu::GpuPollingPolicy;
+use hardwarescope::profile_lock::ProfileLock;
 use hardwarescope::report::{ReportData, ReportFormat, ReportOptions, ReportScope};
 use hardwarescope::sampling::SamplingEngine;
-use hardwarescope::storage::{RecordingWriter, SessionRow, SessionStatus, Storage};
+use hardwarescope::storage::{
+    RecordingSession, RecordingState, RecordingStatus, SessionRow, Storage,
+};
 use hardwarescope::ui_state::{Page, ViewState};
 
 use crate::ui::components::*;
@@ -37,6 +44,9 @@ use crate::ui::theme::Theme;
 
 /// Metrics retained in live history; the per-metric ring is bounded anyway.
 const MAX_TRACKED_METRICS: usize = 512;
+
+/// Pending SMART query: result channel and the worker to join.
+type SmartQuery = (Receiver<(String, SmartData)>, JoinHandle<()>);
 
 pub(crate) struct BenchmarkUi {
     pub workload: Workload,
@@ -49,6 +59,8 @@ pub(crate) struct BenchmarkUi {
     pub cancel: Arc<AtomicBool>,
     pub receiver: Option<Receiver<BenchmarkResult>>,
     pub results: Vec<BenchmarkResult>,
+    pub handle: Option<JoinHandle<()>>,
+    pub error: Option<String>,
 }
 
 impl BenchmarkUi {
@@ -64,6 +76,8 @@ impl BenchmarkUi {
             cancel: Arc::new(AtomicBool::new(false)),
             receiver: None,
             results: Vec::new(),
+            handle: None,
+            error: None,
         }
     }
 }
@@ -98,14 +112,23 @@ pub struct HardwareScopeApp {
     pub(crate) alert_events: Vec<AlertEvent>,
     pub(crate) storage: Option<Storage>,
     pub(crate) sessions: Vec<SessionRow>,
-    pub(crate) recording: Option<RecordingWriter>,
+    pub(crate) recording: Option<RecordingSession>,
+    pub(crate) recording_status: RecordingStatus,
+    pub(crate) profile_owned: bool,
+    _profile_lock: Option<ProfileLock>,
     pub(crate) benchmark: BenchmarkUi,
+    pub(crate) smart: HashMap<String, SmartData>,
+    smart_pending: Option<SmartQuery>,
     pub(crate) report: ReportUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) status_message: String,
     pub(crate) pending_message: Option<Receiver<String>>,
+    pub(crate) export_progress: Option<Arc<AtomicU64>>,
+    pub(crate) export_total: u64,
+    export_cancel: Option<Arc<AtomicBool>>,
+    export_handle: Option<JoinHandle<()>>,
     started_at: std::time::Instant,
     reported_first_sample: bool,
     ui_font: SharedString,
@@ -169,11 +192,27 @@ impl HardwareScopeApp {
         theme.mono_font = mono_font.clone();
 
         let engine = SamplingEngine::start(settings.sampling_config(), settings.gpu_policy);
-        let storage = Storage::open(&database_path()).ok();
+        // Exactly one process owns a profile. Only the owner performs startup
+        // recovery or recording; other instances open the database read-only.
+        let profile_lock = ProfileLock::acquire(&profile_lock_path()).ok().flatten();
+        let profile_owned = profile_lock.is_some();
+        let mut storage = if profile_owned {
+            Storage::open(&database_path()).ok()
+        } else {
+            Storage::open_read_only(&database_path()).ok()
+        };
+        if profile_owned && let Some(storage) = &mut storage {
+            let _ = storage.recover_interrupted_sessions();
+        }
         let sessions = storage
             .as_ref()
             .and_then(|storage| storage.sessions().ok())
             .unwrap_or_default();
+        let status_message = if profile_owned {
+            String::new()
+        } else {
+            t(settings.language, "history.profile_busy").to_string()
+        };
         let mut app = Self {
             view: ViewState::from_settings(&settings),
             settings,
@@ -187,13 +226,22 @@ impl HardwareScopeApp {
             storage,
             sessions,
             recording: None,
+            recording_status: RecordingStatus::default(),
+            profile_owned,
+            _profile_lock: profile_lock,
             benchmark: BenchmarkUi::new(),
+            smart: HashMap::new(),
+            smart_pending: None,
             report: ReportUi::new(),
             theme,
             system_prefers_dark,
             focus_handle: cx.focus_handle(),
-            status_message: String::new(),
+            status_message,
             pending_message: None,
+            export_progress: None,
+            export_total: 0,
+            export_cancel: None,
+            export_handle: None,
             started_at: std::time::Instant::now(),
             reported_first_sample: false,
             ui_font,
@@ -211,8 +259,9 @@ impl HardwareScopeApp {
                     .await;
                 let alive = this
                     .update(cx, |app, cx| {
-                        app.poll();
-                        cx.notify();
+                        if app.poll() {
+                            cx.notify();
+                        }
                     })
                     .is_ok();
                 if !alive {
@@ -224,19 +273,34 @@ impl HardwareScopeApp {
     }
 
     /// Drain engine output, benchmark results and background messages.
-    pub(crate) fn poll(&mut self) {
+    /// Process pending work. Returns true when something displayed changed,
+    /// so the ticker only requests a redraw when needed.
+    pub(crate) fn poll(&mut self) -> bool {
+        let mut changed = false;
+
         let latest = self.engine.as_mut().and_then(|engine| engine.try_latest());
         if let Some(snapshot) = latest {
             self.ingest(snapshot);
+            changed = true;
         }
-        let received = self
-            .benchmark
-            .receiver
-            .as_ref()
-            .and_then(|rx| rx.try_recv().ok());
+
+        // Benchmark completion, including an unexpectedly dead worker.
+        let mut received = None;
+        let mut disconnected = false;
+        if let Some(receiver) = &self.benchmark.receiver {
+            match receiver.try_recv() {
+                Ok(result) => received = Some(result),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => disconnected = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         if let Some(result) = received {
             self.benchmark.running = false;
             self.benchmark.receiver = None;
+            self.benchmark.error = result.error.clone();
+            if let Some(handle) = self.benchmark.handle.take() {
+                let _ = handle.join();
+            }
             if let Some(storage) = &self.storage {
                 let parameters = serde_json::json!({
                     "workload": result.workload.as_str(),
@@ -254,13 +318,74 @@ impl HardwareScopeApp {
                 }
             }
             self.benchmark.results.insert(0, result);
+            changed = true;
+        } else if disconnected {
+            self.benchmark.running = false;
+            self.benchmark.receiver = None;
+            self.benchmark.error = Some("benchmark worker exited unexpectedly".to_string());
+            if let Some(handle) = self.benchmark.handle.take() {
+                let _ = handle.join();
+            }
+            changed = true;
         }
-        if let Some(receiver) = &self.pending_message
-            && let Ok(message) = receiver.try_recv()
-        {
-            self.status_message = message;
+        if self.benchmark.running {
+            // Progress is produced by the worker; redraw while it runs.
+            changed = true;
+        }
+
+        // Background export result.
+        let mut message = None;
+        let mut export_failed = false;
+        if let Some(receiver) = &self.pending_message {
+            match receiver.try_recv() {
+                Ok(value) => message = Some(value),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => export_failed = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if message.is_some() || export_failed {
             self.pending_message = None;
+            self.export_progress = None;
+            self.export_total = 0;
+            self.export_cancel = None;
+            if let Some(handle) = self.export_handle.take() {
+                let _ = handle.join();
+            }
+            match message {
+                Some(value) => {
+                    self.status_message = value;
+                    self.reload_sessions();
+                }
+                None => self.status_message = "Background export ended unexpectedly".to_string(),
+            }
+            changed = true;
         }
+
+        if let Some((receiver, _)) = &self.smart_pending
+            && let Ok((device, data)) = receiver.try_recv()
+        {
+            if let Some((_, handle)) = self.smart_pending.take() {
+                let _ = handle.join();
+            }
+            self.status_message = match data.availability {
+                hardwarescope::model::Availability::Available => {
+                    format!("{} {device}", self.tr("smart.query_done"))
+                }
+                state => format!("{device}: {}", self.tr(state_key(state))),
+            };
+            self.smart.insert(device, data);
+            changed = true;
+        }
+
+        if let Some(session) = &self.recording {
+            let status = session.status();
+            if status != self.recording_status {
+                self.recording_status = status;
+                changed = true;
+            }
+        }
+
+        changed
     }
 
     fn ingest(&mut self, snapshot: Snapshot) {
@@ -306,11 +431,6 @@ impl HardwareScopeApp {
                 .evaluate(&rules, &values, std::time::Instant::now(), timestamp);
         self.alert_events.extend(events);
 
-        if let Some(recording) = &mut self.recording {
-            for metric in &flattened {
-                let _ = recording.push(&metric.id, timestamp, metric.value);
-            }
-        }
         self.snapshot = snapshot;
     }
 
@@ -432,15 +552,21 @@ impl HardwareScopeApp {
         self.persist();
     }
 
-    pub(crate) fn toggle_favorite(&mut self, id: &str) {
-        self.view.toggle_favorite(id);
+    pub(crate) fn toggle_favorite_sensor(
+        &mut self,
+        sensor: &hardwarescope::model::snapshot::SensorReading,
+    ) {
+        self.view.toggle_sensor_favorite(sensor);
         self.settings.favorite_sensors = self.view.favorite_sensors.iter().cloned().collect();
         self.settings.favorite_sensors.sort();
         self.persist();
     }
 
-    pub(crate) fn toggle_hidden(&mut self, id: &str) {
-        self.view.toggle_hidden(id);
+    pub(crate) fn toggle_hidden_sensor(
+        &mut self,
+        sensor: &hardwarescope::model::snapshot::SensorReading,
+    ) {
+        self.view.toggle_sensor_hidden(sensor);
         self.settings.hidden_sensors = self.view.hidden_sensors.iter().cloned().collect();
         self.settings.hidden_sensors.sort();
         self.persist();
@@ -454,26 +580,57 @@ impl HardwareScopeApp {
     }
 
     pub(crate) fn toggle_recording(&mut self) {
-        if let Some(writer) = self.recording.take() {
-            match writer.finish(SessionStatus::Completed, unix_millis()) {
-                Ok(()) => self.status_message = "Recording saved".to_string(),
-                Err(error) => self.status_message = format!("Recording failed: {error}"),
+        if let Some(session) = self.recording.take() {
+            if let Some(engine) = &mut self.engine {
+                engine.stop_recording();
             }
+            let status = session.stop();
+            self.recording_status = status.clone();
+            self.status_message = match status.state {
+                RecordingState::Failed => format!(
+                    "Recording failed: {}",
+                    status
+                        .error
+                        .unwrap_or_else(|| "unknown database error".to_string())
+                ),
+                _ => format!("Recording saved ({} samples)", status.samples_written),
+            };
             self.reload_sessions();
+        } else if !self.profile_owned {
+            self.status_message = self.tr("history.profile_busy").to_string();
         } else {
-            match RecordingWriter::start(
+            match RecordingSession::start(
                 &database_path(),
                 "Manual recording",
-                unix_millis(),
                 self.settings.sampling_interval_ms,
+                Duration::from_millis(500),
             ) {
-                Ok(writer) => {
-                    self.recording = Some(writer);
-                    self.status_message = "Recording started".to_string();
+                Ok(session) => {
+                    self.recording_status = session.status();
+                    if let Some(engine) = &mut self.engine {
+                        engine.start_recording(session.feed());
+                    }
+                    self.recording = Some(session);
+                    self.status_message = self.tr("history.recording_started").to_string();
                 }
-                Err(error) => self.status_message = format!("Could not start recording: {error}"),
+                Err(error) => {
+                    self.status_message =
+                        format!("{} {error}", self.tr("history.recording_start_failed"))
+                }
             }
         }
+    }
+
+    pub(crate) fn toggle_recording_pause(&mut self) {
+        let Some(session) = &self.recording else {
+            return;
+        };
+        let paused = session.status().state == RecordingState::Paused;
+        session.set_paused(!paused);
+        if let Some(engine) = &mut self.engine {
+            engine.set_recording_paused(!paused);
+        }
+        self.recording_status = session.status();
     }
 
     fn reload_sessions(&mut self) {
@@ -497,15 +654,43 @@ impl HardwareScopeApp {
     }
 
     pub(crate) fn export_session(&mut self, session_id: i64, format: ReportFormat) {
+        if self.export_handle.is_some() {
+            self.status_message = self.tr("history.export_in_progress").to_string();
+            return;
+        }
         let path = profile_dir().join("exports");
         let database = database_path();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let message = export_session_blocking(&database, &path, session_id, format)
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU64::new(0));
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_progress = Arc::clone(&progress);
+        let (sender, receiver) = channel();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-export".to_string())
+            .spawn(move || {
+                let message = export::export_session(
+                    &database,
+                    &path,
+                    session_id,
+                    format,
+                    &worker_cancel,
+                    &worker_progress,
+                )
                 .unwrap_or_else(|error| format!("Export failed: {error}"));
-            let _ = sender.send(message);
-        });
+                let _ = sender.send(message);
+            })
+            .ok();
         self.pending_message = Some(receiver);
+        self.export_progress = Some(progress);
+        self.export_total = self
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .map(|session| session.sample_count)
+            .unwrap_or(0);
+        self.export_cancel = Some(cancel);
+        self.export_handle = handle;
+        self.status_message = self.tr("history.exporting").to_string();
     }
 
     pub(crate) fn start_benchmark(&mut self) {
@@ -538,13 +723,18 @@ impl HardwareScopeApp {
         let worker_cancel = Arc::clone(&cancel);
         let worker_progress = Arc::clone(&progress);
         let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let result = run_benchmark(&config, &limits, worker_cancel, worker_progress);
-            let _ = sender.send(result);
-        });
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-benchmark".to_string())
+            .spawn(move || {
+                let result = run_benchmark(&config, &limits, worker_cancel, worker_progress);
+                let _ = sender.send(result);
+            })
+            .ok();
         self.benchmark.cancel = cancel;
         self.benchmark.progress = progress;
         self.benchmark.receiver = Some(receiver);
+        self.benchmark.handle = handle;
+        self.benchmark.error = None;
         self.benchmark.running = true;
     }
 
@@ -552,6 +742,32 @@ impl HardwareScopeApp {
         self.benchmark
             .cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn refresh_inventory(&mut self) {
+        self.inventory = collect_inventory();
+        self.status_message = self.tr("system.inventory_refreshed").to_string();
+    }
+
+    /// Query one drive's SMART data on a worker thread; never on the UI thread.
+    pub(crate) fn query_smart(&mut self, device: String) {
+        if self.smart_pending.is_some() {
+            self.status_message = self.tr("smart.query_busy").to_string();
+            return;
+        }
+        let (sender, receiver) = channel();
+        let worker_device = device.clone();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-smart".to_string())
+            .spawn(move || {
+                let data = hardwarescope::platform::linux::smart::query_smart(&format!(
+                    "/dev/{worker_device}"
+                ));
+                let _ = sender.send((worker_device, data));
+            })
+            .ok();
+        self.smart_pending = handle.map(|handle| (receiver, handle));
+        self.status_message = self.tr("smart.query_started").to_string();
     }
 
     pub(crate) fn generate_report(&mut self) {
@@ -600,6 +816,7 @@ impl HardwareScopeApp {
                 .map(|session| session.started_at_ms)
                 .min(),
         };
+        let smart: Vec<SmartData> = self.smart.values().cloned().collect();
         let data = ReportData {
             generated_at_ms: unix_millis(),
             app_version: hardwarescope::VERSION,
@@ -607,6 +824,7 @@ impl HardwareScopeApp {
             snapshot: Some(&self.snapshot),
             metrics: &metrics,
             benchmarks: &benchmarks,
+            smart: &smart,
             history: Some(&history),
         };
         let options = ReportOptions {
@@ -624,17 +842,13 @@ impl HardwareScopeApp {
             return;
         };
         let directory = profile_dir().join("reports");
-        if let Err(error) = std::fs::create_dir_all(&directory) {
-            self.report.message = Some(format!("Could not create report directory: {error}"));
-            return;
-        }
-        let path = directory.join(format!(
-            "hardwarescope-report-{}.{}",
-            unix_millis(),
-            self.report.format.extension()
-        ));
-        match std::fs::write(&path, preview) {
-            Ok(()) => {
+        match export::publish_bytes(
+            &directory,
+            "hardwarescope-report",
+            self.report.format.extension(),
+            preview.as_bytes(),
+        ) {
+            Ok(path) => {
                 self.report.message = Some(format!(
                     "{} {}",
                     self.tr("reports.saved_to"),
@@ -935,7 +1149,7 @@ impl HardwareScopeApp {
         let dropped = self
             .engine
             .as_ref()
-            .map(|engine| engine.dropped_snapshots())
+            .map(|engine| engine.replaced_snapshots())
             .unwrap_or(0);
         let errors = self.snapshot.errors.len();
         let alerts = self.settings.alerts.len();
@@ -1019,6 +1233,22 @@ fn compact_action(
         })
 }
 
+fn state_key(state: hardwarescope::model::Availability) -> &'static str {
+    match state {
+        hardwarescope::model::Availability::Available => "common.available",
+        hardwarescope::model::Availability::Unsupported => "common.unsupported",
+        hardwarescope::model::Availability::PermissionRestricted => "common.permission_restricted",
+        hardwarescope::model::Availability::TemporarilyUnavailable => {
+            "common.temporarily_unavailable"
+        }
+        hardwarescope::model::Availability::Stale => "common.stale",
+        hardwarescope::model::Availability::DeviceDisconnected => "common.device_disconnected",
+        hardwarescope::model::Availability::InvalidReading => "common.invalid_reading",
+        hardwarescope::model::Availability::NotSampled => "common.not_sampled",
+        hardwarescope::model::Availability::Disabled => "common.disabled",
+    }
+}
+
 impl Focusable for HardwareScopeApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -1059,64 +1289,31 @@ impl Render for HardwareScopeApp {
 
 impl Drop for HardwareScopeApp {
     fn drop(&mut self) {
-        if let Some(writer) = self.recording.take() {
-            let _ = writer.finish(SessionStatus::Completed, unix_millis());
+        // 1. Cancel and join the benchmark worker.
+        self.benchmark.cancel.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.benchmark.handle.take() {
+            let _ = handle.join();
         }
+        // 2. Cancel and join a background export.
+        if let Some(cancel) = &self.export_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        if let Some(handle) = self.export_handle.take() {
+            let _ = handle.join();
+        }
+        // 3. Wait for a SMART query (bounded by its own 5 s timeout).
+        if let Some((_, handle)) = self.smart_pending.take() {
+            let _ = handle.join();
+        }
+        // 4. Stop forwarding samples, then flush and close the recording.
+        if let Some(engine) = &mut self.engine {
+            engine.stop_recording();
+        }
+        if let Some(session) = self.recording.take() {
+            let _ = session.stop();
+        }
+        // 5. SamplingEngine::drop shuts down and joins the sampler.
     }
-}
-
-fn export_session_blocking(
-    database: &std::path::Path,
-    directory: &std::path::Path,
-    session_id: i64,
-    format: ReportFormat,
-) -> Result<String, String> {
-    let storage = Storage::open(database).map_err(|error| error.to_string())?;
-    let samples = storage
-        .session_samples(session_id)
-        .map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let extension = match format {
-        ReportFormat::Json => "json",
-        _ => "csv",
-    };
-    let path: PathBuf = directory.join(format!("session-{session_id}.{extension}"));
-    match format {
-        ReportFormat::Json => {
-            let values: Vec<serde_json::Value> = samples
-                .iter()
-                .map(|sample| {
-                    serde_json::json!({
-                        "metric": sample.metric_id,
-                        "timestamp_ms": sample.timestamp_ms,
-                        "value": sample.value,
-                    })
-                })
-                .collect();
-            let json = serde_json::to_string_pretty(&values).map_err(|error| error.to_string())?;
-            std::fs::write(&path, json).map_err(|error| error.to_string())?;
-        }
-        _ => {
-            let mut writer = csv::Writer::from_path(&path).map_err(|error| error.to_string())?;
-            writer
-                .write_record(["metric", "timestamp_ms", "value"])
-                .map_err(|error| error.to_string())?;
-            for sample in &samples {
-                writer
-                    .write_record([
-                        hardwarescope::report::csv_safe(&sample.metric_id),
-                        sample.timestamp_ms.to_string(),
-                        sample
-                            .value
-                            .map(|value| value.to_string())
-                            .unwrap_or_default(),
-                    ])
-                    .map_err(|error| error.to_string())?;
-            }
-            writer.flush().map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(format!("Exported {}", path.display()))
 }
 
 // Keep the enum imports used by pages reachable through the crate.

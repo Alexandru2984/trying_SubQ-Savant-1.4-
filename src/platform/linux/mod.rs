@@ -6,11 +6,14 @@ pub mod disk;
 pub mod gpu;
 pub mod memory;
 pub mod network;
+pub mod pci;
 pub mod powercap;
 pub mod process;
 pub mod sensors;
+pub mod smart;
 pub mod sysfs;
 pub mod system;
+pub mod usb;
 
 /// Kernel page size in bytes, used to convert `/proc` page counters.
 ///

@@ -217,17 +217,42 @@ impl Settings {
         settings
     }
 
-    /// Write atomically (temporary file + rename) so an interrupted save
-    /// cannot corrupt the previous settings.
+    /// Write atomically (unique task-owned temporary file + rename) so an
+    /// interrupted or concurrent save cannot corrupt the previous settings.
+    ///
+    /// `create_new` ensures a pre-existing symlink at the temporary name is
+    /// never followed. Renaming replaces the destination entry itself, so a
+    /// symlinked settings path is replaced rather than written through.
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        let temporary = path.with_extension("json.tmp");
-        std::fs::write(&temporary, json)?;
-        std::fs::rename(&temporary, path)
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "settings.json".to_string());
+        let temporary = parent.join(format!(
+            ".{file_name}.{}.tmp",
+            crate::export::unique_token()
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        let outcome = (|| {
+            use std::io::Write as _;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&temporary, path)
+        })();
+        if outcome.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        outcome
     }
 }
 
@@ -263,6 +288,11 @@ pub fn settings_path() -> PathBuf {
 
 pub fn database_path() -> PathBuf {
     profile_dir().join("hardwarescope.sqlite3")
+}
+
+/// Advisory lock identifying the single owner of this profile.
+pub fn profile_lock_path() -> PathBuf {
+    profile_dir().join("hardwarescope.lock")
 }
 
 #[cfg(test)]
@@ -372,5 +402,69 @@ mod tests {
         assert_eq!(Language::English.next(), Language::Romanian);
         assert_eq!(Language::Romanian.next(), Language::English);
         assert_eq!(Language::Romanian.code(), "ro");
+    }
+
+    #[test]
+    fn concurrent_saves_leave_valid_settings_and_no_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut handles = Vec::new();
+        for index in 0..8u64 {
+            let path = path.clone();
+            handles.push(std::thread::spawn(move || {
+                let settings = Settings {
+                    sampling_interval_ms: 250 + index * 250,
+                    ..Settings::default()
+                };
+                settings.save_to(&path).unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let loaded = Settings::load_from(&path);
+        assert!((250..=2000).contains(&loaded.sampling_interval_ms));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
+    }
+
+    #[test]
+    fn failed_save_preserves_existing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("sentinel.txt");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        // A directory as destination makes the final rename fail.
+        let target = dir.path().join("settings-dir");
+        std::fs::create_dir(&target).unwrap();
+        assert!(Settings::default().save_to(&target).is_err());
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+        let temp_leftovers = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(temp_leftovers, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_replaces_a_symlink_instead_of_writing_through_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.json");
+        std::fs::write(&victim, b"original").unwrap();
+        let link = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        Settings::default().save_to(&link).unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"original");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_file()
+        );
     }
 }

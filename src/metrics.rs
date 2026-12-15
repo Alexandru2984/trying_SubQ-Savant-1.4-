@@ -234,7 +234,9 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
         metrics.push(metric);
     }
 
-    for gpu in &snapshot.gpus {
+    // Stale GPU state is kept for display but must not be recorded as a new
+    // observation.
+    for gpu in snapshot.gpus.iter().filter(|_| snapshot.gpu_fresh) {
         for (suffix, label, unit, value) in [
             (
                 "utilization",
@@ -404,5 +406,34 @@ mod tests {
         let metrics = flatten_snapshot(&snapshot, 1);
         let total: usize = availability_counts(&metrics).values().sum();
         assert_eq!(total, metrics.len());
+    }
+
+    #[test]
+    fn stale_gpu_state_is_not_flattened_as_a_new_observation() {
+        let gpu = crate::model::snapshot::GpuSample {
+            id: "pci:0000:01:00.0".to_string(),
+            utilization_percent: Some(42.0),
+            ..Default::default()
+        };
+        let stale = Snapshot {
+            gpus: vec![gpu.clone()],
+            gpu_fresh: false,
+            ..Default::default()
+        };
+        assert!(
+            !flatten_snapshot(&stale, 1)
+                .iter()
+                .any(|metric| metric.id.starts_with("gpu."))
+        );
+        let fresh = Snapshot {
+            gpus: vec![gpu],
+            gpu_fresh: true,
+            ..Default::default()
+        };
+        assert!(
+            flatten_snapshot(&fresh, 1)
+                .iter()
+                .any(|metric| metric.id.contains("utilization"))
+        );
     }
 }

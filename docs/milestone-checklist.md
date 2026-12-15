@@ -1,119 +1,110 @@
 # Milestone checklist
 
-Status of the 0.1.0 development effort. This file is the recovery point if a session is
-compacted: resume from here and from the working tree instead of rereading the repository.
+Recovery point for the 0.2.0 development effort. Resume from this file and the working tree
+instead of rereading the repository.
 
 ## Project state
 
-- Application: HardwareScope 0.1.0
+- Application: HardwareScope **0.2.0**
 - Branch: `main`
 - Repository: `Alexandru2984/trying_SubQ-Savant-1.4-`
 - Toolchain: Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0)
 - GUI: GPUI 0.3.0 + gpui_platform 0.3.0
+- Starting commit for 0.2.0: `6a216ce`
+- Last fully CI-verified code commit from 0.1.0: `471422b` (run `49429764592`)
 
-## Milestone A - Native foundation: complete
+## Phase A - correctness and reliability: complete
 
-- [x] Repository verified (existing `main`, remote, legitimate history preserved)
-- [x] `AGENTS.md` with permanent project rules
-- [x] Cargo package (library + binary), edition 2024, committed lockfile
-- [x] Official GPUI toolchain established; no `RUSTC_BOOTSTRAP`, no local GPUI fork
-- [x] Native GPUI window launches
-- [x] Theme system (dark/light/system with documented resolution limits)
-- [x] Navigation shell with collapsible sidebar
-- [x] Settings model with validation and atomic persistence
-- [x] Initial documentation
-- [x] Automated tests
+- [x] **HS-01 recording ownership**: `Storage::open` no longer mutates recording lifecycle;
+  `recover_interrupted_sessions` is explicit. A `flock` profile lock gives one owner;
+  secondary instances open the database read-only. Tests cover multiple connections, read-only
+  writes, ownership contention and isolated profiles.
+- [x] **HS-02 recording failures**: `RecordingWriter::flush` retains buffered samples on error.
+  Recording runs on a dedicated writer thread with a bounded queue, short SQLite busy timeout,
+  bounded retries and an explicit failed state shown in the UI. Tests cover injected write
+  failure, lock contention, queue overflow and shutdown.
+- [x] **HS-03 export publication**: `export::publish_with` writes to a unique staging file and
+  publishes with a no-clobber hard link. Reports and session exports use it. Tests cover
+  repeated exports, concurrent publication, failure cleanup, Unicode names and cancellation.
+- [x] **HS-04 sampling semantics**: the live channel is a newest-snapshot slot (older
+  unconsumed snapshots are replaced and counted). Recording is fed from the sampling worker
+  through its own bounded queue, independent of UI consumption. Tested without UI draining.
+- [x] **HS-05 collector cadence**: GPU and process results are preserved between scheduled
+  ticks, with per-collector timestamps and freshness flags. Stale GPU state is not flattened
+  as new observations. Tests cover different cadences.
+- [x] **HS-06 shutdown**: benchmark, export, SMART, recording and sampling workers are owned
+  and joined. Disconnected benchmark channels are surfaced instead of leaving a permanent
+  "running" state. Benchmark cancellation and sampling shutdown are tested.
+- [x] **HS-07 memory benchmark safety**: aggregate allocation (both latency vectors, both copy
+  buffers) is checked against limits and `MemAvailable`; allocation is fallible; unknown
+  availability refuses to run. Tested with tiny limits and impossible allocations.
+- [x] **HS-08 historical export**: samples stream from SQLite in bounded batches; CSV and JSON
+  are written progressively; cancellation removes the staging file; progress counts written
+  rows. Tested with 1200-row sessions.
+- [x] **HS-09 settings persistence**: unique `create_new` temporary file, `fsync`, atomic
+  rename, no symlink following. Tested with concurrent saves, failure preservation and a
+  symlinked destination.
+- [x] **HS-10 UI updates**: the ticker notifies only when state changed; benchmark progress
+  still redraws while running. Measured (see report): the effect is below run-to-run noise, so
+  no improvement is claimed beyond the logical reduction.
 
-## Milestone B - Real monitoring: complete
+## Phase B - hardware coverage
 
-- [x] Hardware discovery (`/proc`, `/sys`, DMI, DRM, power supply)
-- [x] CPU inventory and utilization
-- [x] Memory monitoring
-- [x] Storage inventory and activity
-- [x] Network monitoring
-- [x] Sensor discovery and normalization
-- [x] Battery information
-- [x] Operating-system inventory
-- [x] Central sampling engine with bounded queue and pause/resume
-- [x] Live dashboard and bounded historical chart buffers
-- [x] Deterministic collector tests
-- [x] Real-hardware values verified against independent `/proc`/`free` readings
+- [x] SMART/NVMe health through manual, read-only `smartctl`/`nvme` queries; JSON fixtures for
+  healthy, degraded, ATA, malformed, permission-restricted and nvme-cli responses.
+- [x] PCI inventory (class, driver, NUMA, IOMMU group, PCIe link).
+- [x] USB inventory (topology, class, speed, power, driver, hub relation).
+- [x] Stable sensor identity from device topology with legacy favorite compatibility.
+- [x] SHA-256 workload added; the previous "hash" workload is now accurately named FNV-1a.
+- [ ] CPU idle states, throttling counters and vulnerability mitigations: not implemented.
+- [ ] Full GPU vendor matrix: NVIDIA telemetry intentionally skipped while suspended; Intel
+  not available on this machine.
 
-## Milestone C - Professional coverage: complete for 0.1.0
+## Phase C/D - partial, explicitly documented
 
-- [x] Detailed CPU page
-- [x] Graphics inventory
-- [x] NVIDIA NVML monitoring with conservative wake policy
-- [x] AMD/Intel hwmon/DRM collectors
-- [x] Detailed storage inventory
-- [x] Unified sensor workspace (search, filter, sort, favorites, hide, statistics)
-- [x] Motherboard/DMI inventory
-- [x] Process monitoring
-- [x] Power and battery page
-- [ ] SMART/NVMe health attributes - deferred (see below)
+- [x] Sensor search, sort, favorites, hiding, min/max/avg, per-sensor identity, reset stats.
+- [x] Recording pause/resume, pagination, streaming CSV/JSON export, explicit deletion.
+- [x] Alert rules with threshold/hysteresis/duration/cooldown, enable, delete, bounded history.
+- [ ] Collapsible sensor groups, expand/collapse all, pinned sensors, copy values, per-sensor
+  chart view.
+- [ ] Customizable overview layout and chart hover inspection.
+- [ ] Native file/directory picker (storage benchmarks still require confirming the temporary
+  directory).
+- [ ] SVG navigation icons, richer text input (selection, clipboard), full localization audit.
+- [ ] GPUI render-level interaction tests.
+- [ ] Desktop notifications for alerts.
 
-## Milestone D - Productivity and history: complete
+## Verification
 
-- [x] Favorite and hidden sensors
-- [x] Search and filtering
-- [x] Historical charts
-- [x] Optional SQLite recording
-- [x] Local report generation (text/JSON/CSV/HTML)
-- [x] Privacy controls and redaction
-- [x] Settings workspace
-- [x] English and Romanian localization
-- [x] Local threshold alerts with hysteresis and cooldown
-
-## Milestone E - Controlled benchmarks: complete
-
-- [x] CPU integer/float/hash workloads
-- [x] Memory copy/latency workloads
-- [x] Safe file-based storage workload
-- [x] Cancellation and progress
-- [x] Result persistence
-- [x] Methodology documentation
-
-## Milestone F - Engineering verification: complete
-
-- [x] `cargo fmt --check`
-- [x] `cargo clippy --all-targets -- -D warnings`
-- [x] `cargo test` (132 tests)
-- [x] Release build
-- [x] Application startup smoke verification
-- [x] Narrow real-hardware verification
-- [x] Performance measurements
-- [x] Documentation set
-- [x] GitHub Actions workflow
-- [x] Commit and push
-- [x] CI result verified for the pushed commit (run `49429764592`, passed)
+- Automated tests: 178 library + 4 binary = **182**, zero failed, zero ignored.
+- `cargo fmt --check`, `cargo clippy -D warnings`, release build: pass.
+- Native window launch: verified for 10 s without errors.
+- Real hardware: CPU/memory/sensors/battery/disk cross-checked; PCI 45 and USB 11 match
+  `lspci`/`lsusb`; SMART query reports `permission_restricted` without data, as expected
+  without root.
+- CI: final run recorded in `docs/implementation-report.md` after push.
 
 ## Deferred / blocked, with reasons
 
 | Item | Reason |
 | --- | --- |
-| SMART/NVMe health | Requires a privileged external tool on most systems; no elevation helpers are allowed. Must be implemented as an explicit, timeout-bounded read-only query. |
-| PCI/USB device inventory beyond GPUs | Scope prioritization; DMI and DRM cover the verified machine. |
-| GPU benchmark | No defensible methodology without additional compute infrastructure; explicitly secondary. |
-| Automated GPUI render/pixel tests | No headless render harness established; startup smoke + pure UI-state tests are used instead. |
-| Accessibility conformance | Requires a real audit; basic focus/keyboard search implemented. |
-| Directory picker | GPUI has no built-in file dialog; uses a confirmed temporary directory. |
-| Windows/macOS/FreeBSD collectors | Not implemented; no platform support claimed. |
+| Elevated SMART data | Requires root; the application never requests elevation. |
+| NVIDIA live telemetry | Discrete GPU runtime-suspended; conservative policy intentionally skips it. |
+| Native file picker | GPUI has no built-in dialog; a validated path entry is the documented fallback. |
+| GPUI render tests | No TestAppContext harness is configured; pure UI-state tests are used instead. |
+| Custom dashboard / chart hover | Remaining Phase C scope, not completed in this milestone. |
 
 ## Key decisions
 
-- One Cargo package (library + binary) instead of a workspace of micro-crates.
-- One GPUI window with pages and a collapsible sidebar.
-- One sampling worker thread; bounded snapshot channel with drop counting.
-- Direct `/proc`/`/sys` parsing instead of a large system-information framework; `sysinfo` only
-  for mounted-filesystem capacities.
-- JSON settings; SQLite only for recordings and benchmark results.
-- Sensor identity from chip/category/label plus occurrence suffix, never hwmon numbers.
-- Typographic navigation markers instead of mixed icon sets.
-- Project license intentionally not chosen; documented as pending.
+- One profile owner via `flock`; secondary instances are read-only for recordings.
+- Recording decoupled from the UI through a bounded queue and writer thread.
+- Newest-snapshot slot instead of a lossy multi-entry channel.
+- Sensor IDs use a device-topology hash; legacy favorite keys are migrated on toggle.
+- SMART is manual and per device; no polling and no elevation.
+- No project license was chosen.
 
 ## Recovery instructions
 
-1. Read this file plus `AGENTS.md`.
-2. Inspect `git status` and the working tree; do not discard uncommitted changes.
-3. Continue the unchecked item in Milestone F.
-4. Run focused tests while changing code; run the full suite before declaring completion.
+1. Read this file and `AGENTS.md`.
+2. Check `git status`; keep uncommitted work.
+3. Continue with the unchecked Phase C/D items or verify the final CI run.

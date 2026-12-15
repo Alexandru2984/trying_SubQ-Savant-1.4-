@@ -2,7 +2,6 @@
   "app.name": "HardwareScope",
   "app.tagline": "Native hardware monitoring and diagnostics",
   "app.version": "Version",
-
   "nav.overview": "Overview",
   "nav.processor": "Processor",
   "nav.graphics": "Graphics",
@@ -18,7 +17,6 @@
   "nav.history": "History",
   "nav.reports": "Reports",
   "nav.settings": "Settings",
-
   "common.pause": "Pause",
   "common.resume": "Resume",
   "common.refresh": "Refresh",
@@ -72,7 +70,6 @@
   "common.free": "Free",
   "common.enabled": "Enabled",
   "common.settings": "Settings",
-
   "unit.percent": "Percent",
   "unit.celsius": "Celsius",
   "unit.hertz": "Hertz",
@@ -87,7 +84,6 @@
   "unit.count": "Count",
   "unit.load": "Load",
   "unit.text": "Text",
-
   "sensor.category.temperature": "Temperature",
   "sensor.category.fan": "Fan",
   "sensor.category.voltage": "Voltage",
@@ -98,7 +94,6 @@
   "sensor.category.utilization": "Utilization",
   "sensor.category.humidity": "Humidity",
   "sensor.category.other": "Other",
-
   "overview.cpu_usage": "CPU usage",
   "overview.cpu_frequency": "CPU frequency",
   "overview.cpu_temperature": "CPU temperature",
@@ -124,7 +119,6 @@
   "overview.chart_network": "Network throughput history",
   "overview.unavailable_hint": "Metrics the platform does not expose are shown as unavailable, never as zero.",
   "overview.no_gpu": "No graphics adapter detected",
-
   "cpu.model": "Model",
   "cpu.vendor": "Vendor",
   "cpu.architecture": "Architecture",
@@ -155,7 +149,6 @@
   "cpu.iowait": "I/O wait",
   "cpu.irq": "IRQ",
   "cpu.average_frequency_note": "Average of the operating system's requested/reported frequencies; not an effective measured clock.",
-
   "gpu.adapter": "Adapter",
   "gpu.driver": "Driver",
   "gpu.driver_version": "Driver version",
@@ -177,7 +170,6 @@
   "gpu.discrete": "Discrete",
   "gpu.wake_policy_note": "NVIDIA telemetry is skipped while the GPU is runtime-suspended unless you explicitly enable aggressive polling.",
   "gpu.no_adapters": "No graphics adapters detected",
-
   "memory.total": "Total",
   "memory.available": "Available",
   "memory.used": "Used",
@@ -193,7 +185,6 @@
   "memory.pressure_full": "Memory pressure (full)",
   "memory.available_definition": "Available is the kernel's MemAvailable estimate, not MemFree.",
   "memory.pressure_definition": "Pressure is the kernel's PSI average over 10 seconds; higher means tasks are waiting for memory.",
-
   "storage.device": "Device",
   "storage.model": "Model",
   "storage.transport": "Transport",
@@ -217,7 +208,6 @@
   "storage.partitions": "Partitions and filesystems",
   "storage.no_devices": "No block devices detected",
   "storage.activity_note": "Kernel diskstats sectors are always 512-byte units; activity excludes partitions and stacked layers to avoid double counting.",
-
   "network.interface": "Interface",
   "network.type": "Type",
   "network.state": "State",
@@ -241,7 +231,6 @@
   "network.container": "Container",
   "network.bridge": "Bridge",
   "network.unknown": "Other",
-
   "sensors.sensor": "Sensor",
   "sensors.chip": "Chip",
   "sensors.filter": "Filter sensors",
@@ -254,7 +243,6 @@
   "sensors.pinned": "Pinned",
   "sensors.copy_reading": "Copy reading",
   "sensors.source": "Source",
-
   "power.battery": "Battery",
   "power.status": "Status",
   "power.charge": "Charge",
@@ -278,7 +266,6 @@
   "power.unknown_status": "Unknown",
   "power.online": "Connected",
   "power.offline": "Disconnected",
-
   "processes.pid": "PID",
   "processes.process": "Process",
   "processes.cpu": "CPU",
@@ -293,7 +280,6 @@
   "processes.no_processes": "No processes",
   "processes.search_placeholder": "Filter by name or PID",
   "processes.sorted_by_cpu": "Sorted by CPU usage",
-
   "system.manufacturer": "System manufacturer",
   "system.model": "System model",
   "system.board": "Motherboard",
@@ -312,9 +298,7 @@
   "system.container": "Container",
   "system.architecture": "Architecture",
   "system.no_virtualization": "Not detected",
-  "system.physical_machine": "Physical machine"
-
-  ,
+  "system.physical_machine": "Physical machine",
   "benchmarks.cpu_integer": "CPU integer",
   "benchmarks.cpu_float": "CPU floating point",
   "benchmarks.cpu_hash": "CPU hashing",
@@ -349,7 +333,6 @@
   "benchmarks.storage_size": "File size",
   "benchmarks.storage_note": "Storage benchmarks create a unique file in the selected directory and delete only that file.",
   "benchmarks.results": "Results",
-
   "history.recording": "Recording",
   "history.start_recording": "Start recording",
   "history.stop_recording": "Stop recording",
@@ -370,7 +353,6 @@
   "history.metrics_count": "Metrics",
   "history.started_at": "Started",
   "history.duration": "Duration",
-
   "reports.scope": "Report scope",
   "reports.format": "Format",
   "reports.generate": "Generate preview",
@@ -391,7 +373,6 @@
   "reports.history_summary": "History summary",
   "reports.privacy_note": "Serial numbers, hostnames, usernames, MAC/IP addresses and personal paths are omitted by default.",
   "reports.no_preview": "Generate a preview to see the report.",
-
   "settings.appearance": "Appearance",
   "settings.theme": "Theme",
   "settings.language": "Language",
@@ -431,7 +412,6 @@
   "settings.enabled": "Enabled",
   "settings.disabled_state": "Disabled",
   "settings.threshold_note": "Thresholds are your own choices, not hardware safety limits.",
-
   "alert.metric.cpu_temperature": "CPU temperature",
   "alert.metric.gpu_temperature": "GPU temperature",
   "alert.metric.storage_temperature": "Storage temperature",
@@ -442,11 +422,54 @@
   "alert.none": "No alert rules",
   "alert.history": "Alert history",
   "alert.fired": "Alert fired",
-
   "status.sampling": "Sampling",
   "status.paused": "Paused",
   "status.interval": "Interval",
   "status.errors": "Collector errors",
   "status.gpu_nvml": "NVML",
-  "status.ready": "Ready"
+  "status.ready": "Ready",
+  "history.profile_busy": "Another HardwareScope instance owns this profile; recording is disabled.",
+  "history.recording_started": "Recording started",
+  "history.recording_start_failed": "Could not start recording:",
+  "history.export_in_progress": "An export is already running",
+  "history.exporting": "Exporting recording...",
+  "history.idle": "Idle",
+  "history.paused": "Paused",
+  "history.failed": "Failed",
+  "history.dropped": "dropped",
+  "smart.title": "SMART / NVMe health",
+  "smart.query": "Query health",
+  "smart.last_query": "Last query",
+  "smart.health": "Overall health",
+  "smart.passed": "Passed",
+  "smart.failed": "Failed",
+  "smart.temperature": "Temperature",
+  "smart.power_on_hours": "Power-on hours",
+  "smart.power_cycles": "Power cycles",
+  "smart.unsafe_shutdowns": "Unsafe shutdowns",
+  "smart.media_errors": "Media errors",
+  "smart.error_log": "Error log entries",
+  "smart.critical_warning": "Critical warning",
+  "smart.available_spare": "Available spare",
+  "smart.spare_threshold": "Spare threshold",
+  "smart.percentage_used": "Percentage used",
+  "smart.host_read": "Host read",
+  "smart.host_written": "Host written",
+  "smart.reallocated": "Reallocated sectors",
+  "smart.pending": "Pending sectors",
+  "smart.uncorrectable": "Uncorrectable sectors",
+  "smart.crc_errors": "Interface CRC errors",
+  "smart.attributes": "Attributes",
+  "smart.no_data": "No health data queried yet",
+  "smart.note": "Health queries are manual and read-only; they may require permission. No self-test is run and standby drives are not woken.",
+  "smart.query_started": "Querying storage health...",
+  "smart.query_busy": "A health query is already running",
+  "smart.query_done": "Health data received for",
+  "pci.title": "PCI devices",
+  "pci.none": "No PCI devices detected",
+  "usb.title": "USB devices",
+  "usb.none": "No USB devices detected",
+  "system.inventory_refreshed": "Device inventory refreshed",
+  "benchmarks.cpu_fnv1a": "CPU FNV-1a (non-cryptographic)",
+  "benchmarks.cpu_sha256": "CPU SHA-256 (cryptographic)"
 }
