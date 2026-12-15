@@ -3,6 +3,7 @@
 pub mod battery;
 pub mod cpu;
 pub mod cpu_diag;
+pub mod direct_io;
 pub mod disk;
 pub mod gpu;
 pub mod memory;
