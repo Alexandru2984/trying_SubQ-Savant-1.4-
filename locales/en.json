@@ -649,5 +649,11 @@
   "history.edit_hint": "Enter saves · Esc cancels",
   "history.metadata_saved": "Recording metadata saved",
   "history.metadata_failed": "Could not save recording metadata:",
-  "history.confirm_delete": "CONFIRM"
+  "history.confirm_delete": "CONFIRM",
+  "destination.applies_backup": "Backup destination (parent directory)",
+  "destination.applies_restore": "Select the backup directory to restore",
+  "backup.create": "Create backup",
+  "backup.restore": "Restore backup",
+  "backup.running": "Creating profile backup...",
+  "backup.restoring": "Restoring profile into an isolated directory..."
 }

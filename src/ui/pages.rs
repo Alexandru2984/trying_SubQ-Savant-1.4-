@@ -6116,6 +6116,22 @@ impl HardwareScopeApp {
                                         app.enable_tray();
                                         cx.notify();
                                     }),
+                                ))
+                                .child(action_button(
+                                    theme,
+                                    self.tr("backup.create"),
+                                    cx.listener(|app, _, _, cx| {
+                                        app.prompt_destination(DestinationKind::Backup, cx);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(action_button(
+                                    theme,
+                                    self.tr("backup.restore"),
+                                    cx.listener(|app, _, _, cx| {
+                                        app.prompt_destination(DestinationKind::Restore, cx);
+                                        cx.notify();
+                                    }),
                                 )),
                         )
                         .when(!self.alert_events.is_empty(), |this| {

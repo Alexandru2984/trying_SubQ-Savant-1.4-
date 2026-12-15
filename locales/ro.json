@@ -649,5 +649,11 @@
   "history.edit_hint": "Enter salvează · Esc anulează",
   "history.metadata_saved": "Metadatele înregistrării au fost salvate",
   "history.metadata_failed": "Nu s-au putut salva metadatele înregistrării:",
-  "history.confirm_delete": "CONFIRMĂ"
+  "history.confirm_delete": "CONFIRMĂ",
+  "destination.applies_backup": "Destinație backup (director părinte)",
+  "destination.applies_restore": "Selectați directorul de backup pentru restaurare",
+  "backup.create": "Creează backup",
+  "backup.restore": "Restaurează backup",
+  "backup.running": "Se creează backup-ul profilului...",
+  "backup.restoring": "Se restaurează profilul într-un director izolat..."
 }

@@ -157,6 +157,8 @@ pub(crate) enum DestinationKind {
     Benchmark,
     Report,
     Export,
+    Backup,
+    Restore,
 }
 
 impl DestinationKind {
@@ -165,6 +167,8 @@ impl DestinationKind {
             Self::Benchmark => "destination.applies_benchmark",
             Self::Report => "destination.applies_report",
             Self::Export => "destination.applies_export",
+            Self::Backup => "destination.applies_backup",
+            Self::Restore => "destination.applies_restore",
         }
     }
 
@@ -173,6 +177,7 @@ impl DestinationKind {
             Self::Benchmark => settings.benchmark_directory = Some(path),
             Self::Report => settings.report_directory = Some(path),
             Self::Export => settings.export_directory = Some(path),
+            Self::Backup | Self::Restore => {}
         }
     }
 }
@@ -281,6 +286,8 @@ pub struct HardwareScopeApp {
     pub(crate) retention_armed: bool,
     history_pending: Option<(Receiver<HistoryQuery>, JoinHandle<()>)>,
     pub(crate) database_path: PathBuf,
+    /// Profile directory used by backup/restore and the active-profile guard.
+    pub(crate) profile_path: PathBuf,
     pub(crate) report: ReportUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
@@ -434,6 +441,7 @@ impl HardwareScopeApp {
             retention_armed: false,
             history_pending: None,
             database_path: database_path(),
+            profile_path: hardwarescope::config::profile_dir(),
             report: ReportUi::new(),
             theme,
             system_prefers_dark,
@@ -1963,13 +1971,23 @@ impl HardwareScopeApp {
                         if let Some(path) = paths.into_iter().next() {
                             let info = hardwarescope::destination::inspect(&path);
                             if info.exists && info.is_directory {
-                                kind.set(&mut app.settings, info.path.clone());
-                                app.persist();
-                                app.status_message = format!(
-                                    "{}: {}",
-                                    app.tr("destination.selected"),
-                                    info.path.display()
-                                );
+                                match kind {
+                                    DestinationKind::Backup => {
+                                        app.start_profile_backup(info.path.clone())
+                                    }
+                                    DestinationKind::Restore => {
+                                        app.start_profile_restore(info.path.clone())
+                                    }
+                                    _ => {
+                                        kind.set(&mut app.settings, info.path.clone());
+                                        app.persist();
+                                        app.status_message = format!(
+                                            "{}: {}",
+                                            app.tr("destination.selected"),
+                                            info.path.display()
+                                        );
+                                    }
+                                }
                             } else {
                                 app.status_message = app.tr("destination.invalid").to_string();
                             }
@@ -2309,6 +2327,83 @@ impl HardwareScopeApp {
     #[cfg(not(feature = "gpu-compute"))]
     pub(crate) fn run_gpu_transfer(&mut self) {
         self.status_message = self.tr("gpu.feature_disabled").to_string();
+    }
+
+    fn background_busy(&mut self) -> bool {
+        if self.pending_message.is_some() {
+            self.status_message = self.tr("history.export_in_progress").to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Back up this profile into a new timestamped directory under the chosen
+    /// parent, on a worker thread.
+    pub(crate) fn start_profile_backup(&mut self, parent: PathBuf) {
+        if self.background_busy() {
+            return;
+        }
+        let source = self.profile_path.clone();
+        let target = parent.join(format!("hardwarescope-backup-{}", unix_millis()));
+        let (sender, receiver) = channel();
+        let worker_target = target.clone();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-backup".to_string())
+            .spawn(move || {
+                let message = match hardwarescope::backup::create_backup(
+                    &source,
+                    &worker_target,
+                    unix_millis(),
+                ) {
+                    Ok(manifest) => format!(
+                        "Backup created at {} ({} files)",
+                        worker_target.display(),
+                        manifest.files.len()
+                    ),
+                    Err(error) => format!("Backup failed: {error}"),
+                };
+                let _ = sender.send(message);
+            })
+            .ok();
+        self.pending_message = Some(receiver);
+        self.export_handle = handle;
+        self.status_message = self.tr("backup.running").to_string();
+    }
+
+    /// Restore into a NEW isolated directory; the active profile is refused.
+    pub(crate) fn start_profile_restore(&mut self, backup_directory: PathBuf) {
+        if self.background_busy() {
+            return;
+        }
+        let target = backup_directory
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(format!("hardwarescope-restored-{}", unix_millis()));
+        let active = self.profile_path.clone();
+        let (sender, receiver) = channel();
+        let worker_target = target.clone();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-restore".to_string())
+            .spawn(move || {
+                let message = match hardwarescope::backup::restore_backup(
+                    &backup_directory,
+                    &worker_target,
+                    Some(&active),
+                ) {
+                    Ok(manifest) => format!(
+                        "Restored {} files into {}",
+                        manifest.files.len(),
+                        worker_target.display()
+                    ),
+                    Err(error) => format!("Restore failed: {error}"),
+                };
+                let _ = sender.send(message);
+            })
+            .ok();
+        self.pending_message = Some(receiver);
+        self.export_handle = handle;
+        self.status_message = self.tr("backup.restoring").to_string();
     }
 
     /// Export the current two-session comparison on a background worker.
@@ -3490,6 +3585,7 @@ mod gpui_tests {
             retention_armed: false,
             history_pending: None,
             database_path: std::env::temp_dir().join("hardwarescope-gpui-test.sqlite3"),
+            profile_path: std::env::temp_dir().join("hardwarescope-gpui-test-profile"),
             report: ReportUi::new(),
             theme,
             system_prefers_dark: true,
@@ -4500,6 +4596,76 @@ mod gpui_tests {
             "recording must be deleted after a successful export"
         );
         assert_eq!(std::fs::read_dir(&exports).unwrap().count(), 1);
+    }
+
+    fn wait_for_background(app: &gpui::Entity<HardwareScopeApp>, cx: &mut gpui::VisualTestContext) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while app.read_with(cx, |app, _| app.pending_message.is_some()) {
+            app.update(cx, |app, cx| {
+                app.poll(cx);
+            });
+            assert!(
+                std::time::Instant::now() < deadline,
+                "background work did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[gpui::test]
+    async fn profile_backup_and_restore_run_from_the_settings_ui(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        Settings::default()
+            .save_to(&profile.join("settings.json"))
+            .unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        app.update(cx, |app, _| {
+            app.profile_path = profile;
+        });
+        click(cx, "nav-SET");
+
+        click(cx, "action-Create backup");
+        assert!(cx.did_prompt_for_paths());
+        cx.simulate_path_prompt_response(|_| Some(vec![destination.path().to_path_buf()]));
+        cx.run_until_parked();
+        wait_for_background(&app, cx);
+        let backup = std::fs::read_dir(destination.path())
+            .unwrap()
+            .flatten()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("hardwarescope-backup-")
+            })
+            .expect("backup directory")
+            .path();
+        assert!(backup.join("manifest.json").is_file());
+        assert!(backup.join("settings.json").is_file());
+
+        click(cx, "action-Restore backup");
+        cx.simulate_path_prompt_response(|_| Some(vec![backup]));
+        cx.run_until_parked();
+        wait_for_background(&app, cx);
+        let restored = std::fs::read_dir(destination.path())
+            .unwrap()
+            .flatten()
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("hardwarescope-restored-")
+            })
+            .expect("restored directory")
+            .path();
+        assert!(restored.join("settings.json").is_file());
     }
 
     #[gpui::test]
