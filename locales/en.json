@@ -613,5 +613,10 @@
   "diagnostics.limit.counter": "One counter change is not proof of imminent failure.",
   "diagnostics.limit.throttle": "Counters depend on driver support; absence is unsupported, not zero.",
   "diagnostics.limit.pressure": "Pressure is a kernel average, not a causal diagnosis.",
-  "diagnostics.limit.battery": "Capacity estimates can be inaccurate."
+  "diagnostics.limit.battery": "Capacity estimates can be inaccurate.",
+  "benchmarks.suites": "Benchmark suites",
+  "benchmarks.save_suite": "Save suite",
+  "benchmarks.run_suite": "Run suite",
+  "benchmarks.cancel_suite": "Cancel suite",
+  "benchmarks.last_suite": "At least one suite must remain"
 }

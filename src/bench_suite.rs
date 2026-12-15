@@ -1,0 +1,216 @@
+//! Persisted benchmark suites and their sequencing policy.
+//!
+//! A suite is a bounded ordered list of workload configurations. Starting a
+//! suite runs one workload at a time through the existing benchmark engine;
+//! cancellation clears the queue so no later workload can start.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+use crate::benchmark::Workload;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarkStep {
+    pub workload: Workload,
+    pub duration_s: u64,
+    pub threads: usize,
+}
+
+impl BenchmarkStep {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.duration_s == 0 || self.duration_s > 120 {
+            return Err("duration must be between 1 and 120 seconds".to_string());
+        }
+        if self.threads == 0 || self.threads > 64 {
+            return Err("thread count must be between 1 and 64".to_string());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarkSuite {
+    pub name: String,
+    pub steps: Vec<BenchmarkStep>,
+}
+
+impl BenchmarkSuite {
+    pub const MAX_STEPS: usize = 32;
+    pub const MAX_SUITES: usize = 16;
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() || self.name.chars().count() > 64 {
+            return Err("suite name must contain 1-64 characters".to_string());
+        }
+        if self.steps.is_empty() || self.steps.len() > Self::MAX_STEPS {
+            return Err(format!("a suite must contain 1-{} steps", Self::MAX_STEPS));
+        }
+        for step in &self.steps {
+            step.validate()?;
+        }
+        Ok(())
+    }
+
+    fn step(workload: Workload, threads: usize) -> BenchmarkStep {
+        BenchmarkStep {
+            workload,
+            duration_s: 2,
+            threads,
+        }
+    }
+
+    pub fn quick_cpu() -> Self {
+        Self {
+            name: "CPU quick test".to_string(),
+            steps: vec![
+                Self::step(Workload::CpuInteger, 1),
+                Self::step(Workload::CpuFloat, 1),
+                Self::step(Workload::CpuFnv1a, 1),
+                Self::step(Workload::CpuSha256, 1),
+            ],
+        }
+    }
+
+    pub fn memory_quick() -> Self {
+        Self {
+            name: "Memory quick test".to_string(),
+            steps: vec![
+                Self::step(Workload::MemoryCopy, 1),
+                Self::step(Workload::MemoryLatency, 1),
+            ],
+        }
+    }
+
+    pub fn compression_quick() -> Self {
+        Self {
+            name: "Compression quick test".to_string(),
+            steps: vec![Self::step(Workload::CompressionZstd, 1)],
+        }
+    }
+
+    /// Scaling comparison for one workload across conservative thread counts.
+    pub fn scaling(threads: &[usize]) -> Self {
+        Self {
+            name: format!("CPU scaling {:?}", threads),
+            steps: threads
+                .iter()
+                .map(|threads| Self::step(Workload::CpuInteger, *threads))
+                .collect(),
+        }
+    }
+
+    pub fn templates() -> Vec<Self> {
+        vec![
+            Self::quick_cpu(),
+            Self::memory_quick(),
+            Self::compression_quick(),
+        ]
+    }
+}
+
+/// Decide the next step of a suite.
+///
+/// Returns `None` and clears the queue when the suite is cancelled, so a
+/// cancelled suite can never start a later workload.
+pub fn next_suite_step(
+    queue: &mut VecDeque<BenchmarkStep>,
+    running: &mut bool,
+    cancelled: &AtomicBool,
+) -> Option<BenchmarkStep> {
+    if !*running {
+        return None;
+    }
+    if cancelled.load(Ordering::Relaxed) {
+        queue.clear();
+        *running = false;
+        return None;
+    }
+    match queue.pop_front() {
+        Some(step) => Some(step),
+        None => {
+            *running = false;
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn templates_and_validation() {
+        let templates = BenchmarkSuite::templates();
+        assert_eq!(templates.len(), 3);
+        for suite in &templates {
+            suite.validate().unwrap();
+        }
+        let empty = BenchmarkSuite {
+            name: "x".to_string(),
+            steps: Vec::new(),
+        };
+        assert!(empty.validate().is_err());
+        let bad_duration = BenchmarkSuite {
+            name: "x".to_string(),
+            steps: vec![BenchmarkStep {
+                workload: Workload::CpuInteger,
+                duration_s: 0,
+                threads: 1,
+            }],
+        };
+        assert!(bad_duration.validate().is_err());
+        let too_many = BenchmarkSuite {
+            name: "x".to_string(),
+            steps: vec![
+                BenchmarkSuite::step(Workload::CpuInteger, 1);
+                BenchmarkSuite::MAX_STEPS + 1
+            ],
+        };
+        assert!(too_many.validate().is_err());
+        assert!(BenchmarkSuite::scaling(&[1, 2, 4]).validate().is_ok());
+    }
+
+    #[test]
+    fn cancellation_preempts_all_later_steps() {
+        let queue_steps = BenchmarkSuite::quick_cpu().steps;
+        let mut queue: VecDeque<BenchmarkStep> = queue_steps.clone().into();
+        let mut running = true;
+        let cancelled = AtomicBool::new(false);
+        assert_eq!(
+            next_suite_step(&mut queue, &mut running, &cancelled),
+            Some(queue_steps[0].clone())
+        );
+        cancelled.store(true, Ordering::Relaxed);
+        assert_eq!(next_suite_step(&mut queue, &mut running, &cancelled), None);
+        assert!(!running);
+        assert!(
+            queue.is_empty(),
+            "a cancelled suite must not retain later workloads"
+        );
+        // Even after clearing the flag, nothing starts.
+        cancelled.store(false, Ordering::Relaxed);
+        assert_eq!(next_suite_step(&mut queue, &mut running, &cancelled), None);
+    }
+
+    #[test]
+    fn queue_completion_stops_the_suite() {
+        let mut queue: VecDeque<BenchmarkStep> =
+            vec![BenchmarkSuite::step(Workload::CpuInteger, 1)].into();
+        let mut running = true;
+        let cancelled = AtomicBool::new(false);
+        assert!(next_suite_step(&mut queue, &mut running, &cancelled).is_some());
+        assert!(next_suite_step(&mut queue, &mut running, &cancelled).is_none());
+        assert!(!running);
+    }
+
+    #[test]
+    fn not_running_never_yields_a_step() {
+        let mut queue: VecDeque<BenchmarkStep> = BenchmarkSuite::quick_cpu().steps.into();
+        let mut running = false;
+        let cancelled = AtomicBool::new(false);
+        assert!(next_suite_step(&mut queue, &mut running, &cancelled).is_none());
+        assert_eq!(queue.len(), 4, "the queue is untouched when not running");
+    }
+}

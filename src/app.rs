@@ -235,6 +235,8 @@ pub struct HardwareScopeApp {
     pub(crate) profile_owned: bool,
     _profile_lock: Option<ProfileLock>,
     pub(crate) benchmark: BenchmarkUi,
+    pub(crate) suite_running: bool,
+    pub(crate) suite_queue: std::collections::VecDeque<hardwarescope::bench_suite::BenchmarkStep>,
     pub(crate) smart: HashMap<String, SmartData>,
     smart_pending: Option<SmartQuery>,
     smart_cancel: Arc<AtomicBool>,
@@ -380,6 +382,8 @@ impl HardwareScopeApp {
             profile_owned,
             _profile_lock: profile_lock,
             benchmark,
+            suite_running: false,
+            suite_queue: std::collections::VecDeque::new(),
             smart: HashMap::new(),
             smart_pending: None,
             smart_cancel: Arc::new(AtomicBool::new(false)),
@@ -480,6 +484,9 @@ impl HardwareScopeApp {
                 }
             }
             self.benchmark.results.insert(0, result);
+            if self.suite_running {
+                self.start_next_suite_step();
+            }
             changed = true;
         } else if disconnected {
             self.benchmark.running = false;
@@ -1727,6 +1734,105 @@ impl HardwareScopeApp {
         self.status_message = self.tr("smart.query_started").to_string();
     }
 
+    pub(crate) fn select_suite(&mut self, index: usize) {
+        if index < self.settings.benchmark_suites.len() {
+            self.settings.selected_suite = index;
+            self.persist();
+        }
+    }
+
+    pub(crate) fn save_current_suite(&mut self) {
+        let step = hardwarescope::bench_suite::BenchmarkStep {
+            workload: self.benchmark.workload,
+            duration_s: self.benchmark.duration_s,
+            threads: self.benchmark.threads,
+        };
+        let name = format!("Suite {}", self.settings.benchmark_suites.len() + 1);
+        self.settings
+            .benchmark_suites
+            .push(hardwarescope::bench_suite::BenchmarkSuite {
+                name,
+                steps: vec![step],
+            });
+        self.settings.validate();
+        self.settings.selected_suite = self.settings.benchmark_suites.len() - 1;
+        self.persist();
+    }
+
+    pub(crate) fn duplicate_suite(&mut self) {
+        let Some(suite) = self
+            .settings
+            .benchmark_suites
+            .get(self.settings.selected_suite)
+            .cloned()
+        else {
+            return;
+        };
+        let mut copy = suite;
+        copy.name = format!("{} copy", copy.name);
+        self.settings.benchmark_suites.push(copy);
+        self.settings.validate();
+        self.settings.selected_suite = self.settings.benchmark_suites.len() - 1;
+        self.persist();
+    }
+
+    pub(crate) fn delete_suite(&mut self) {
+        if self.settings.benchmark_suites.len() <= 1 {
+            self.status_message = self.tr("benchmarks.last_suite").to_string();
+            return;
+        }
+        self.settings
+            .benchmark_suites
+            .remove(self.settings.selected_suite);
+        self.settings.selected_suite = self
+            .settings
+            .selected_suite
+            .saturating_sub(1)
+            .min(self.settings.benchmark_suites.len() - 1);
+        self.persist();
+    }
+
+    pub(crate) fn run_suite(&mut self) {
+        if self.suite_running || self.benchmark.running {
+            return;
+        }
+        let Some(suite) = self
+            .settings
+            .benchmark_suites
+            .get(self.settings.selected_suite)
+        else {
+            return;
+        };
+        if let Err(error) = suite.validate() {
+            self.status_message = error;
+            return;
+        }
+        self.suite_queue = suite.steps.iter().cloned().collect();
+        self.suite_running = true;
+        self.start_next_suite_step();
+    }
+
+    pub(crate) fn cancel_suite(&mut self) {
+        self.benchmark.cancel.store(true, Ordering::Relaxed);
+        self.suite_queue.clear();
+        self.suite_running = false;
+    }
+
+    fn start_next_suite_step(&mut self) {
+        let cancelled = Arc::clone(&self.benchmark.cancel);
+        let next = hardwarescope::bench_suite::next_suite_step(
+            &mut self.suite_queue,
+            &mut self.suite_running,
+            &cancelled,
+        );
+        if let Some(step) = next {
+            self.benchmark.workload = step.workload;
+            self.benchmark.duration_s = step.duration_s;
+            self.benchmark.threads = step.threads;
+            self.start_benchmark();
+        }
+    }
+
     pub(crate) fn clear_benchmark_history(&mut self) {
         if !self.profile_owned {
             self.status_message = self.tr("history.read_only_secondary").to_string();
@@ -2845,6 +2951,8 @@ mod gpui_tests {
             profile_owned: false,
             _profile_lock: None,
             benchmark: BenchmarkUi::new(),
+            suite_running: false,
+            suite_queue: std::collections::VecDeque::new(),
             smart: HashMap::new(),
             smart_pending: None,
             smart_cancel: Arc::new(AtomicBool::new(false)),
@@ -3462,6 +3570,37 @@ mod gpui_tests {
             app.read_with(cx, |app, _| app.diagnostics.history[0].state),
             ObservationState::Acknowledged
         );
+    }
+
+    #[gpui::test]
+    async fn benchmark_suites_can_be_saved_duplicated_selected_and_deleted(
+        cx: &mut TestAppContext,
+    ) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "nav-BEN");
+        let initial = app.read_with(cx, |app, _| app.settings.benchmark_suites.len());
+        assert!(initial >= 3);
+        click(cx, "action-Save suite");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.benchmark_suites.len()),
+            initial + 1
+        );
+        click(cx, "suite-dup");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.benchmark_suites.len()),
+            initial + 2
+        );
+        click(cx, "suite-del");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.benchmark_suites.len()),
+            initial + 1
+        );
+        click(cx, "suite-0");
+        assert_eq!(app.read_with(cx, |app, _| app.settings.selected_suite), 0);
     }
 
     #[gpui::test]

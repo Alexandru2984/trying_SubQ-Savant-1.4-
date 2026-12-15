@@ -2,6 +2,7 @@
 //! benchmarking and reporting, independent of the graphical interface.
 
 pub mod alerts;
+pub mod bench_suite;
 pub mod benchmark;
 pub mod config;
 pub mod destination;

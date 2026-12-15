@@ -365,6 +365,9 @@ pub struct Settings {
     pub benchmark_max_file_mb: u64,
     /// Explicitly selected destination directories (never silently defaulted).
     pub benchmark_directory: Option<std::path::PathBuf>,
+    /// Persisted user-defined benchmark suites.
+    pub benchmark_suites: Vec<crate::bench_suite::BenchmarkSuite>,
+    pub selected_suite: usize,
     pub report_directory: Option<std::path::PathBuf>,
     pub export_directory: Option<std::path::PathBuf>,
     pub report_redact: bool,
@@ -403,6 +406,8 @@ impl Default for Settings {
             benchmark_max_duration_s: 30,
             benchmark_max_file_mb: 256,
             benchmark_directory: None,
+            benchmark_suites: crate::bench_suite::BenchmarkSuite::templates(),
+            selected_suite: 0,
             report_directory: None,
             export_directory: None,
             report_redact: true,
@@ -479,6 +484,15 @@ impl Settings {
             workspace.name = name;
         }
         self.active_workspace = self.active_workspace.min(self.workspaces.len() - 1);
+        self.benchmark_suites
+            .retain(|suite| suite.validate().is_ok());
+        self.benchmark_suites
+            .truncate(crate::bench_suite::BenchmarkSuite::MAX_SUITES);
+        if !self.benchmark_suites.is_empty() {
+            self.selected_suite = self.selected_suite.min(self.benchmark_suites.len() - 1);
+        } else {
+            self.selected_suite = 0;
+        }
         self.alerts = self
             .alerts
             .drain(..)

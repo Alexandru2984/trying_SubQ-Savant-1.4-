@@ -4769,7 +4769,121 @@ impl HardwareScopeApp {
                             .child(self.tr("benchmarks.safety_note")),
                     ),
             )
+            .child(self.benchmark_suite_panel(theme, cx))
             .child(self.panel_with(theme, "benchmarks.results", None, results))
+    }
+
+    fn benchmark_suite_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.settings.selected_suite;
+        let mut chips = div().flex().flex_wrap().gap_2();
+        for (index, suite) in self.settings.benchmark_suites.iter().take(8).enumerate() {
+            chips = chips.child(tagged_chip(
+                theme,
+                suite.name.clone(),
+                format!("suite-{index}"),
+                index == selected,
+                cx.listener(move |app, _, _, cx| {
+                    app.select_suite(index);
+                    cx.notify();
+                }),
+            ));
+        }
+        let summary = self
+            .settings
+            .benchmark_suites
+            .get(selected)
+            .map(|suite| {
+                format!(
+                    "{} steps: {}",
+                    suite.steps.len(),
+                    suite
+                        .steps
+                        .iter()
+                        .map(|step| format!(
+                            "{} {}s/{}T",
+                            step.workload.as_str(),
+                            step.duration_s,
+                            step.threads
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                )
+            })
+            .unwrap_or_default();
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(card_header(theme, "benchmarks.suites", None))
+                    .child(action_button(
+                        theme,
+                        self.tr("benchmarks.save_suite"),
+                        cx.listener(|app, _, _, cx| {
+                            app.save_current_suite();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "DUP",
+                        "suite-dup",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.duplicate_suite();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "DEL",
+                        "suite-del",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.delete_suite();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .child(if self.suite_running {
+                        tagged_chip(
+                            theme,
+                            self.tr("benchmarks.cancel_suite"),
+                            "suite-cancel",
+                            true,
+                            cx.listener(|app, _, _, cx| {
+                                app.cancel_suite();
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element()
+                    } else {
+                        tagged_chip(
+                            theme,
+                            self.tr("benchmarks.run_suite"),
+                            "suite-run",
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.run_suite();
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element()
+                    }),
+            )
+            .child(chips)
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(summary),
+            )
     }
 
     // ------------------------------------------------------------------ History

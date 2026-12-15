@@ -613,5 +613,10 @@
   "diagnostics.limit.counter": "O singură schimbare de contor nu dovedește un eșec iminent.",
   "diagnostics.limit.throttle": "Contoarele depind de suportul driverului; lipsa lor este nesuportat, nu zero.",
   "diagnostics.limit.pressure": "Presiunea este o medie a kernelului, nu un diagnostic cauzal.",
-  "diagnostics.limit.battery": "Estimările de capacitate pot fi inexacte."
+  "diagnostics.limit.battery": "Estimările de capacitate pot fi inexacte.",
+  "benchmarks.suites": "Suite de benchmark",
+  "benchmarks.save_suite": "Salvează suita",
+  "benchmarks.run_suite": "Rulează suita",
+  "benchmarks.cancel_suite": "Anulează suita",
+  "benchmarks.last_suite": "Trebuie să rămână cel puțin o suită"
 }
