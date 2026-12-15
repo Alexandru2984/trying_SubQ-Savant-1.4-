@@ -134,6 +134,13 @@ callback); a reusable `TextInput` with Unicode, selection, Home/End and app-scop
 clipboard; and GPUI `EntityInputHandler` with UTF-16 ranges, real shaped-line text
 bounds, focus registration, composition marking, commit and cancel.
 
-Not verified: screen-reader output (accesskit roles/labels are set, but no screen
-reader was driven), behavior with a real IME engine (only trait-level simulated
-composition), and any accessibility-standard conformance. No compliance is claimed.
+Not verified: screen-reader output and behavior with a real IME engine, and no
+accessibility-standard conformance is claimed.
+
+Concrete limitations:
+
+- Accesskit roles and labels are attached to navigation, chips and primary controls, but the
+  GPUI test platform exposes no screen-reader bridge that a test could assert against, and
+  driving Orca against the personal desktop would be desktop automation, which is prohibited.
+- IME composition, commit and cancel are exercised through `EntityInputHandler` with simulated
+  calls; no real input-method engine is available in the test environment.

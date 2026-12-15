@@ -3021,6 +3021,7 @@ impl HardwareScopeApp {
                 self.tr("nav.benchmarks"),
                 self.tr("benchmarks.explicit_note"),
             ))
+            .child(self.benchmark_comparison_panel(theme, cx))
             .child(
                 panel(theme)
                     .p_4()
@@ -3179,7 +3180,6 @@ impl HardwareScopeApp {
             )
             .child(self.benchmark_suite_panel(theme, cx))
             .child(self.panel_with(theme, "benchmarks.results", None, results))
-            .child(self.benchmark_comparison_panel(theme))
     }
 
     fn benchmark_suite_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3345,8 +3345,26 @@ impl HardwareScopeApp {
             })
     }
 
-    fn benchmark_comparison_panel(&self, theme: &Theme) -> impl IntoElement {
+    fn benchmark_comparison_panel(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let mut body = div().flex().flex_col().gap_2();
+        let mut selection = div().flex().flex_wrap().gap_2();
+        for (index, result) in self.benchmark.results.iter().take(8).enumerate() {
+            selection = selection.child(tagged_chip(
+                theme,
+                format!("#{index} {}", result.workload.as_str()),
+                format!("cmp-{index}"),
+                self.view.benchmark_compare.contains(&index),
+                cx.listener(move |app, _, _, cx| {
+                    app.toggle_benchmark_compare(index);
+                    cx.notify();
+                }),
+            ));
+        }
+        body = body.child(selection);
         if self.view.benchmark_compare.len() == 2 {
             let a = &self.benchmark.results[self.view.benchmark_compare[0]];
             let b = &self.benchmark.results[self.view.benchmark_compare[1]];
