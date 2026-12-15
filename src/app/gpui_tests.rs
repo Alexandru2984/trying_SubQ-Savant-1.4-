@@ -1510,3 +1510,21 @@ async fn snapshot_metadata_can_be_renamed(cx: &mut TestAppContext) {
         "Renamed snapshot"
     );
 }
+
+#[gpui::test]
+async fn minimize_to_tray_effect_is_dispatchable_without_a_window(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let entity = cx.update(|cx| cx.new(|cx| test_app(settings, Snapshot::default(), cx)));
+    assert_eq!(cx.update(|cx| cx.windows().len()), 0);
+    // The real handler runs the effect; with no windows there is no platform
+    // minimize call, so the decision and state change are testable.
+    cx.update(|cx| {
+        entity.update(cx, |app, cx| {
+            app.handle_tray_action(TrayAction::MinimizeToTray, cx);
+        });
+    });
+    assert!(cx.update(|cx| entity.read(cx).minimize_to_tray));
+}

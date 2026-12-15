@@ -50,14 +50,18 @@ implementation work recorded in this matrix.
 ## Accepted platform blockers
 
 1. **Screen-reader output** cannot be asserted: accesskit roles/labels are attached, but the GPUI
-   test platform exposes no screen-reader bridge, and driving Orca on the personal desktop is
-   desktop automation, which is prohibited. No accessibility-standard conformance is claimed.
+   0.3.0 test harness exposes no accessibility-tree assertion API or screen-reader bridge, and
+   driving Orca on the personal desktop is desktop automation, which is prohibited. No
+   accessibility-standard conformance is claimed.
 2. **Real IME engine behavior** cannot be exercised: `EntityInputHandler` is implemented and
-   tested with simulated composition/commit/cancel calls, but no input-method engine exists in
-   the test environment.
+   tested with simulated composition/commit/cancel calls, but the GPUI test harness has no IME
+   input simulation (`PlatformInput` carries keyboard/mouse events only) and no input-method
+   engine exists in the environment.
 3. **`MinimizeToTray` window call** cannot run in `TestPlatform`, which does not implement
    `minimize_window` and panics. The decision logic is covered by `TrayEffect` tests, and the
-   action is opt-in and never triggers on ordinary close.
+   real handler is now also tested with no windows open
+   (`minimize_to_tray_effect_is_dispatchable_without_a_window`). The action is opt-in and never
+   triggers on ordinary close.
 
 ## Safety invariants
 
