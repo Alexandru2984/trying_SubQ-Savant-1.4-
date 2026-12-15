@@ -18,6 +18,8 @@ pub struct TextInput {
     pub cursor: usize,
     /// Selection anchor; `None` means no selection.
     pub anchor: Option<usize>,
+    /// Byte range of uncommitted IME composition text, if any.
+    pub marked: Option<(usize, usize)>,
 }
 
 impl TextInput {
@@ -28,6 +30,7 @@ impl TextInput {
             text,
             cursor,
             anchor: None,
+            marked: None,
         }
     }
 
@@ -35,6 +38,7 @@ impl TextInput {
         self.text = text.into();
         self.cursor = self.text.len();
         self.anchor = None;
+        self.marked = None;
     }
 
     fn previous_boundary(&self, at: usize) -> usize {
@@ -133,6 +137,7 @@ impl TextInput {
         self.text.insert_str(cursor, value);
         self.cursor = cursor + value.len();
         self.anchor = None;
+        self.marked = None;
     }
 
     pub fn backspace(&mut self) {
@@ -145,6 +150,7 @@ impl TextInput {
         let previous = self.previous_boundary(self.cursor);
         self.text.replace_range(previous..self.cursor, "");
         self.cursor = previous;
+        self.marked = None;
     }
 
     pub fn delete(&mut self) {
@@ -156,6 +162,7 @@ impl TextInput {
         }
         let next = self.next_boundary(self.cursor);
         self.text.replace_range(self.cursor..next, "");
+        self.marked = None;
     }
 
     /// Cut the selection and return it for clipboard publication.
@@ -186,6 +193,7 @@ impl TextInput {
         self.text.replace_range(start..end, value);
         self.cursor = start + value.len();
         self.anchor = None;
+        self.marked = None;
         removed
     }
 

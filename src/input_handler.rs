@@ -12,7 +12,7 @@ use gpui::{
     Window,
 };
 
-use hardwarescope::text::{byte_index_from_utf16, utf16_len};
+use hardwarescope::text::{byte_index_from_utf16, utf16_index_from_byte, utf16_len};
 use hardwarescope::ui_state::TextInput;
 
 use crate::app::HardwareScopeApp;
@@ -64,11 +64,23 @@ impl EntityInputHandler for HardwareScopeApp {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        // Composition is committed directly; no marked text is retained.
-        None
+        let input = if let Some((_, input)) = &self.view.workspace_rename {
+            input
+        } else if self.view.search_focused {
+            &self.view.search
+        } else {
+            return None;
+        };
+        let (start, end) = input.marked?;
+        Some(utf16_index_from_byte(&input.text, start)..utf16_index_from_byte(&input.text, end))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.active_text_input() {
+            input.marked = None;
+            cx.notify();
+        }
+    }
 
     fn replace_text_in_range(
         &mut self,
@@ -100,6 +112,11 @@ impl EntityInputHandler for HardwareScopeApp {
         cx: &mut Context<Self>,
     ) {
         self.replace_text_in_range(range, new_text, window, cx);
+        if let Some(input) = self.active_text_input() {
+            let end = input.cursor;
+            let start = end.saturating_sub(new_text.len());
+            input.marked = Some((start, end));
+        }
         if let Some(selected) = new_selected_range
             && let Some(input) = self.active_text_input()
         {
@@ -113,21 +130,43 @@ impl EntityInputHandler for HardwareScopeApp {
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
-        _element_bounds: Bounds<Pixels>,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        None
+        let text = self.active_text_input()?.text.clone();
+        let layout = self.search_layout.borrow();
+        let line = layout.as_ref()?;
+        if line.text.as_str() != text {
+            return None;
+        }
+        let start = byte_index_from_utf16(&text, range_utf16.start);
+        let end = byte_index_from_utf16(&text, range_utf16.end);
+        Some(Bounds::from_corners(
+            gpui::point(
+                element_bounds.left() + line.x_for_index(start),
+                element_bounds.top(),
+            ),
+            gpui::point(
+                element_bounds.left() + line.x_for_index(end),
+                element_bounds.bottom(),
+            ),
+        ))
     }
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
+        point: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        let bounds = self.search_bounds.get()?;
+        let local = bounds.localize(&point)?;
+        let layout = self.search_layout.borrow();
+        let line = layout.as_ref()?;
+        let utf8 = line.closest_index_for_x(local.x);
+        Some(utf16_index_from_byte(&line.text, utf8))
     }
 
     fn set_selected_text_range(

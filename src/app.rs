@@ -9,9 +9,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gpui::{
-    App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, ParentElement,
-    PathPromptOptions, Render, SharedString, Styled, SystemNotification, Window, div, prelude::*,
-    px,
+    App, Context, ElementInputHandler, FocusHandle, Focusable, IntoElement, KeyDownEvent,
+    ParentElement, PathPromptOptions, Render, SharedString, Styled, SystemNotification, Window,
+    canvas, div, prelude::*, px,
 };
 
 use hardwarescope::alerts::{
@@ -280,6 +280,8 @@ pub struct HardwareScopeApp {
     pub(crate) export_progress: Option<Arc<AtomicU64>>,
     pub(crate) export_total: u64,
     pub(crate) gpu_transfer_result: Option<String>,
+    pub(crate) search_layout: std::rc::Rc<std::cell::RefCell<Option<gpui::ShapedLine>>>,
+    pub(crate) search_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     export_cancel: Option<Arc<AtomicBool>>,
     export_handle: Option<JoinHandle<()>>,
     started_at: std::time::Instant,
@@ -429,6 +431,8 @@ impl HardwareScopeApp {
             export_progress: None,
             export_total: 0,
             gpu_transfer_result: None,
+            search_layout: Default::default(),
+            search_bounds: Default::default(),
             export_cancel: None,
             export_handle: None,
             started_at: std::time::Instant::now(),
@@ -2566,13 +2570,9 @@ impl HardwareScopeApp {
                 "home" => input.home(extend),
                 "end" => input.end(extend),
                 "space" => input.insert(" "),
-                _ => {
-                    if let Some(character) = &keystroke.key_char
-                        && !keystroke.modifiers.alt
-                    {
-                        input.insert(character);
-                    }
-                }
+                // Printable text is delivered by the registered input handler
+                // (IME aware); inserting here as well would duplicate it.
+                _ => {}
             }
             self.view.workspace_rename = Some((index, input));
             cx.notify();
@@ -2622,14 +2622,8 @@ impl HardwareScopeApp {
                 "home" => self.view.search.home(extend),
                 "end" => self.view.search.end(extend),
                 "space" => self.view.search.insert(" "),
-                _ => {
-                    if let Some(character) = &keystroke.key_char
-                        && !keystroke.modifiers.control
-                        && !keystroke.modifiers.alt
-                    {
-                        self.view.search.insert(character);
-                    }
-                }
+                // Printable text is delivered by the registered input handler.
+                _ => {}
             }
             cx.notify();
         }
@@ -2757,8 +2751,14 @@ impl HardwareScopeApp {
 
     fn search_field(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.view.search_focused;
+        let input_entity = cx.entity();
+        let input_focus = self.focus_handle.clone();
+        let layout_cell = std::rc::Rc::clone(&self.search_layout);
+        let bounds_cell = std::rc::Rc::clone(&self.search_bounds);
+        let layout_color = theme.text;
         let placeholder = self.tr("common.search");
         let text = self.view.search.text.clone();
+        let layout_text = text.clone();
         let cursor = self.view.search.cursor;
         let mut rendered = text.clone();
         if focused {
@@ -2769,6 +2769,7 @@ impl HardwareScopeApp {
         }
         div()
             .id("global-search")
+            .relative()
             .role(gpui::Role::TextInput)
             .aria_label("Search")
             .debug_selector(|| "global-search".to_string())
@@ -2794,6 +2795,41 @@ impl HardwareScopeApp {
                     .text_size(px(11.0))
                     .text_color(theme.text_faint)
                     .child(">"),
+            )
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        // Register the entity as the IME/text input handler for
+                        // this element while the field's focus handle is active,
+                        // and record the real shaped line for bounds queries.
+                        let font = window.text_style().font();
+                        let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+                        let run = gpui::TextRun {
+                            len: layout_text.len(),
+                            font,
+                            color: layout_color.into(),
+                            ..Default::default()
+                        };
+                        let line = window.text_system().shape_line(
+                            layout_text.clone().into(),
+                            font_size,
+                            &[run],
+                            None,
+                        );
+                        *layout_cell.borrow_mut() = Some(line);
+                        bounds_cell.set(Some(bounds));
+                        window.handle_input(
+                            &input_focus,
+                            ElementInputHandler::new(bounds, input_entity.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
             .child(
                 div()
@@ -3264,6 +3300,8 @@ mod gpui_tests {
             export_progress: None,
             export_total: 0,
             gpu_transfer_result: None,
+            search_layout: Default::default(),
+            search_bounds: Default::default(),
             export_cancel: None,
             export_handle: None,
             started_at: std::time::Instant::now(),
@@ -4126,6 +4164,44 @@ mod gpui_tests {
                     Some("c")
                 );
                 assert_eq!(adjusted, Some(1..2));
+            });
+        });
+        cx.update(|_, cx| {
+            app.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+        let field = cx
+            .debug_bounds("global-search")
+            .expect("search field bounds");
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let bounds = app
+                    .bounds_for_range(0..1, field, window, cx)
+                    .expect("real text bounds after layout");
+                assert!(bounds.size.width > px(0.0));
+                assert!(bounds.left() >= field.left());
+                let index = app.character_index_for_point(
+                    gpui::point(field.left() + px(1.0), field.top() + px(4.0)),
+                    window,
+                    cx,
+                );
+                assert_eq!(index, Some(0));
+            });
+        });
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.replace_and_mark_text_in_range(None, "ă", Some(1..1), window, cx);
+                assert_eq!(app.marked_text_range(window, cx), Some(0..1));
+                app.unmark_text(window, cx);
+                assert_eq!(app.marked_text_range(window, cx), None);
+                app.replace_and_mark_text_in_range(None, "â", None, window, cx);
+                assert!(app.marked_text_range(window, cx).is_some());
+                app.replace_text_in_range(None, "î", window, cx);
+                assert_eq!(
+                    app.marked_text_range(window, cx),
+                    None,
+                    "commit clears composition"
+                );
             });
         });
     }

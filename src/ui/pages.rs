@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, App, Context, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled,
-    Window, div, prelude::*, px, uniform_list,
+    AnyElement, App, Context, ElementInputHandler, FontWeight, IntoElement, ParentElement, Rgba,
+    SharedString, Styled, Window, canvas, div, prelude::*, px, uniform_list,
 };
 
 use hardwarescope::alerts::AlertRule;
@@ -502,8 +502,11 @@ impl HardwareScopeApp {
                         }),
                     ));
                 if let Some((_, input)) = &self.view.workspace_rename {
+                    let input_entity = cx.entity();
+                    let input_focus = self.focus_handle.clone();
                     row = row.child(
                         div()
+                            .relative()
                             .px_2()
                             .py_1()
                             .rounded_md()
@@ -513,6 +516,22 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_size(px(10.5))
                             .text_color(theme.text)
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, window, cx| {
+                                        window.handle_input(
+                                            &input_focus,
+                                            ElementInputHandler::new(bounds, input_entity.clone()),
+                                            cx,
+                                        );
+                                    },
+                                )
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                            )
                             .child(format!("{}▌", input.text)),
                     );
                 }
