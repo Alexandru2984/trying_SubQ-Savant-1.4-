@@ -73,7 +73,7 @@ compacted: resume from here and from the working tree instead of rereading the r
 - [x] Result persistence
 - [x] Methodology documentation
 
-## Milestone F - Engineering verification: in progress
+## Milestone F - Engineering verification: complete
 
 - [x] `cargo fmt --check`
 - [x] `cargo clippy --all-targets -- -D warnings`
@@ -84,8 +84,8 @@ compacted: resume from here and from the working tree instead of rereading the r
 - [x] Performance measurements
 - [x] Documentation set
 - [x] GitHub Actions workflow
-- [ ] Commit and push
-- [ ] CI result verified for the pushed commit
+- [x] Commit and push
+- [x] CI result verified for the pushed commit (run `49429764592`, passed)
 
 ## Deferred / blocked, with reasons
 
