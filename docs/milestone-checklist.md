@@ -176,3 +176,14 @@ Remaining or explicitly limited:
 - The benchmark-comparison GPUI selection test was removed as unreliable in the harness; the
   compatibility rule is covered by deterministic tests.
 - Final CI result for the reconciliation commit is recorded by the latest GitHub Actions run.
+
+## Latest verified state
+
+- CI: `c8dbd94` run `49635871473` passed (also `8d3928c` run `49634476859`).
+- Local suite: 337 tests (288 library + 47 binary + 2 integration), zero failures.
+- Module split: `ui/pages.rs` reduced from 6276 to 2660 lines, with benchmark, history/settings and
+  memory/storage/sensors pages in their own submodules; GPUI tests moved to `app/gpui_tests.rs`.
+- Remaining documented limitations: screen-reader output and real IME engine behavior cannot be
+  exercised without desktop automation; tray registration is runtime-verified but menu clicks
+  are not simulated; GPU measurements distinguish software from physical adapters and are not
+  a gaming or universal score.
