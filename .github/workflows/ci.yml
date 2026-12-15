@@ -26,8 +26,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libxkbcommon-dev libwayland-dev \
-            libvulkan-dev libfontconfig-dev libssl-dev cmake
+            build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libwayland-dev libvulkan-dev libfontconfig-dev \
+            libssl-dev cmake
 
       - name: Show toolchain
         run: |

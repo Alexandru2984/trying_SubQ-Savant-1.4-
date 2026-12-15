@@ -155,8 +155,8 @@ thread. The UI consumes structured snapshots only.
 - Native GPUI build dependencies (Debian/Ubuntu names):
 
 ```bash
-sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev \
-  libvulkan-dev libfontconfig-dev libssl-dev cmake
+sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+  libxcb1-dev libwayland-dev libvulkan-dev libfontconfig-dev libssl-dev cmake
 ```
 
 `clang` is not required on this project's verified toolchain. A Vulkan-capable driver is

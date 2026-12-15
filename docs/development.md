@@ -17,8 +17,8 @@ rustc --version        # expect 1.100.0
 ## Native dependencies (Ubuntu/Debian)
 
 ```bash
-sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev \
-  libvulkan-dev libfontconfig-dev libssl-dev cmake
+sudo apt install build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+  libxcb1-dev libwayland-dev libvulkan-dev libfontconfig-dev libssl-dev cmake
 ```
 
 GPUI renders through the GPU at runtime; a working Vulkan driver is required to open a window.
