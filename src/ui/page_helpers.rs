@@ -9,6 +9,7 @@ use hardwarescope::bench_suite::ComparableRun;
 use hardwarescope::benchmark::BenchmarkResult;
 use hardwarescope::model::snapshot::ProcessSample;
 use hardwarescope::model::{Availability, Unit};
+use hardwarescope::storage::MetricSummary;
 
 use crate::app::HardwareScopeApp;
 use crate::ui::components::tagged_chip;
@@ -174,4 +175,107 @@ pub(crate) fn comparable_run(result: &BenchmarkResult) -> Option<ComparableRun> 
             .throughput_ops_per_sec
             .or(result.throughput_bytes_per_sec)?,
     })
+}
+
+/// Side-by-side statistics for two recordings: label, A, B, delta.
+pub(crate) fn comparison_rows(
+    a: Option<&MetricSummary>,
+    b: &MetricSummary,
+) -> Vec<(&'static str, String, String, String)> {
+    let number = |value: Option<f64>| {
+        value
+            .map(|value| format!("{value:.4}"))
+            .unwrap_or_else(|| "unavailable".to_string())
+    };
+    let count = |value: Option<u64>| {
+        value
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unavailable".to_string())
+    };
+    let average_delta = match (a.and_then(|a| a.average), b.average) {
+        (Some(before), Some(after)) if before != 0.0 => {
+            format!("{:+.1} %", (after - before) / before * 100.0)
+        }
+        _ => "unavailable".to_string(),
+    };
+    vec![
+        (
+            "samples",
+            count(a.map(|a| a.samples)),
+            count(Some(b.samples)),
+            String::new(),
+        ),
+        (
+            "valid",
+            count(a.map(|a| a.valid)),
+            count(Some(b.valid)),
+            String::new(),
+        ),
+        (
+            "missing",
+            count(a.map(|a| a.missing)),
+            count(Some(b.missing)),
+            String::new(),
+        ),
+        (
+            "min",
+            number(a.and_then(|a| a.min)),
+            number(b.min),
+            String::new(),
+        ),
+        (
+            "max",
+            number(a.and_then(|a| a.max)),
+            number(b.max),
+            String::new(),
+        ),
+        (
+            "average",
+            number(a.and_then(|a| a.average)),
+            number(b.average),
+            average_delta,
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(samples: u64, valid: u64, average: f64) -> MetricSummary {
+        MetricSummary {
+            metric: "m".to_string(),
+            samples,
+            valid,
+            missing: samples - valid,
+            min: Some(1.0),
+            max: Some(10.0),
+            average: Some(average),
+            first_ms: Some(0),
+            last_ms: Some(100),
+        }
+    }
+
+    #[test]
+    fn comparison_rows_include_valid_missing_and_delta() {
+        let a = summary(10, 8, 5.0);
+        let b = summary(20, 18, 7.5);
+        let rows = comparison_rows(Some(&a), &b);
+        let find = |label: &str| rows.iter().find(|row| row.0 == label).unwrap();
+        assert_eq!(find("samples").1, "10");
+        assert_eq!(find("samples").2, "20");
+        assert_eq!(find("valid").1, "8");
+        assert_eq!(find("missing").1, "2");
+        assert_eq!(find("missing").2, "2");
+        assert_eq!(find("average").3, "+50.0 %");
+    }
+
+    #[test]
+    fn comparison_rows_without_primary_are_explicit() {
+        let b = summary(4, 4, 2.0);
+        let rows = comparison_rows(None, &b);
+        assert_eq!(rows[0].1, "unavailable");
+        assert_eq!(rows[0].2, "4");
+        assert_eq!(rows[5].3, "unavailable");
+    }
 }

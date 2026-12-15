@@ -517,37 +517,34 @@ impl HardwareScopeApp {
                     ),
             )
             .when_some(analysis.compare_summary.clone(), |this, summary| {
-                this.child(
+                let rows = comparison_rows(analysis.summary.as_ref(), &summary);
+                let mut table = div().flex().flex_col().gap_1();
+                table = table.child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .gap_3()
-                        .child(kv_value(theme, "B samples", summary.samples.to_string()))
-                        .child(kv_value(
-                            theme,
-                            "B min",
-                            summary
-                                .min
-                                .map(|v| format!("{v:.4}"))
-                                .unwrap_or_else(|| "unavailable".into()),
-                        ))
-                        .child(kv_value(
-                            theme,
-                            "B max",
-                            summary
-                                .max
-                                .map(|v| format!("{v:.4}"))
-                                .unwrap_or_else(|| "unavailable".into()),
-                        ))
-                        .child(kv_value(
-                            theme,
-                            "B avg",
-                            summary
-                                .average
-                                .map(|v| format!("{v:.4}"))
-                                .unwrap_or_else(|| "unavailable".into()),
-                        )),
-                )
+                        .gap_4()
+                        .text_size(px(9.0))
+                        .text_color(theme.text_faint)
+                        .child(div().w(px(90.0)).child("statistic"))
+                        .child(div().w(px(120.0)).child("A"))
+                        .child(div().w(px(120.0)).child("B"))
+                        .child(div().child("Δ")),
+                );
+                for (label, a, b, delta) in rows {
+                    table = table.child(
+                        div()
+                            .flex()
+                            .gap_4()
+                            .text_size(px(9.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_muted)
+                            .child(div().w(px(90.0)).child(label))
+                            .child(div().w(px(120.0)).child(a))
+                            .child(div().w(px(120.0)).child(b))
+                            .child(div().child(delta)),
+                    );
+                }
+                this.child(table)
             })
     }
 

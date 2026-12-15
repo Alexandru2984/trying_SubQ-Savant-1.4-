@@ -93,7 +93,7 @@ pub struct SessionRow {
 }
 
 /// Exact statistics for one metric in one session.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct MetricSummary {
     pub metric: String,
     pub samples: u64,
