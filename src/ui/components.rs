@@ -1,13 +1,19 @@
 //! Reusable GPUI components for the HardwareScope workspace.
 
+use std::rc::Rc;
+
 use gpui::{
-    App, Background, Bounds, ClickEvent, FontWeight, IntoElement, ParentElement, PathBuilder, Rgba,
-    SharedString, Styled, Window, canvas, div, point, prelude::*, px, quad, relative, rgb, size,
+    App, Background, Bounds, ClickEvent, FontWeight, IntoElement, KeyDownEvent, ParentElement,
+    PathBuilder, Rgba, SharedString, Styled, Window, canvas, div, point, prelude::*, px, quad,
+    relative, rgb, size,
 };
 use hardwarescope::history::SeriesPoint;
 use hardwarescope::model::Availability;
 
 use super::theme::Theme;
+
+/// Shared click/activation callback.
+type ClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Base panel surface.
 pub fn panel(theme: &Theme) -> gpui::Div {
@@ -240,8 +246,13 @@ pub fn action_button(
     let label: SharedString = label.into();
     let selector = label.clone();
     let accessible_label = label.clone();
+    let on_click: ClickCallback = Rc::new(on_click);
+    let click_callback = Rc::clone(&on_click);
+    let key_callback = Rc::clone(&on_click);
     div()
         .id(SharedString::from(format!("action-{label}")))
+        .focusable()
+        .tab_stop(true)
         .role(gpui::Role::Button)
         .aria_label(accessible_label)
         .debug_selector(move || format!("action-{selector}"))
@@ -255,7 +266,12 @@ pub fn action_button(
         .text_color(theme.text)
         .cursor_pointer()
         .hover(move |this| this.bg(hover))
-        .on_click(on_click)
+        .on_click(move |event, window, cx| click_callback(event, window, cx))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                key_callback(&ClickEvent::default(), window, cx);
+            }
+        })
         .child(label)
 }
 
@@ -355,8 +371,13 @@ pub fn nav_item(
     let accessible_label = label.clone();
     let hover = theme.surface_hover;
     let accent = theme.accent;
+    let on_click: ClickCallback = Rc::new(on_click);
+    let click_callback = Rc::clone(&on_click);
+    let key_callback = Rc::clone(&on_click);
     div()
         .id(SharedString::from(format!("nav-{}", label)))
+        .focusable()
+        .tab_stop(true)
         .role(gpui::Role::Button)
         .aria_label(accessible_label)
         .debug_selector(move || format!("nav-{marker}"))
@@ -374,7 +395,12 @@ pub fn nav_item(
         })
         .when(selected, |this| this.border_l_2().border_color(accent))
         .hover(move |this| this.bg(hover))
-        .on_click(on_click)
+        .on_click(move |event, window, cx| click_callback(event, window, cx))
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                key_callback(&ClickEvent::default(), window, cx);
+            }
+        })
         .child(
             div()
                 .flex_shrink_0()

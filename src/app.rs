@@ -2455,8 +2455,17 @@ impl HardwareScopeApp {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        if keystroke.key == "tab" {
+            if keystroke.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.notify();
+            return;
+        }
         if keystroke.key == "k" && keystroke.modifiers.control {
             if self.view.command_palette_open {
                 self.close_command_palette();
@@ -4075,6 +4084,18 @@ mod gpui_tests {
                 .any(|row| row.get(0) == Some("B") && row.get(5) == Some("2.5"))
         );
         assert!(!rows.iter().any(|row| row.get(2) == Some("other")));
+    }
+
+    #[gpui::test]
+    async fn tab_traversal_activates_navigation(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        click(cx, "global-search");
+        cx.simulate_keystrokes("tab tab enter");
+        assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Processor);
     }
 
     #[gpui::test]
