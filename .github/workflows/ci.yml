@@ -56,6 +56,11 @@ jobs:
       - name: Optional GPU compute feature build
         run: cargo check --locked --features gpu-compute --all-targets
 
+      - name: Optional GPU compute correctness (software Vulkan)
+        run: |
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
+          cargo test --locked --features gpu-compute --lib gpu_compute -- --nocapture
+
       - name: Headless collector smoke test
         run: cargo run --locked -- collectors
 

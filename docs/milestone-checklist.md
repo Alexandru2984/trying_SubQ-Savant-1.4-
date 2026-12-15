@@ -142,3 +142,37 @@ profile ownership and recording reliability.
 - Using `ksni` with `default-features = false, features = ["async-io", "blocking"]` and `ksni::blocking::TrayMethods::spawn()` (instead of a parked `pollster` thread), the running application owned
   `org.kde.StatusNotifierItem-<pid>-1` on the GNOME session bus (verified with `busctl --user list` while `HARDWARESCOPE_ENABLE_TRAY=1`).
 - Registration is runtime-verified. Menu action dispatch through the tray host was not clicked (no desktop automation), so only the action pipeline (GPUI test) and registration are evidenced.
+
+## 0.5.0 reconciliation (actual code state)
+
+Completed and locally verified (335 tests: 288 library + 45 binary + 2 integration):
+
+- IME: `EntityInputHandler`, UTF-16 selection, real text bounds, focus registration,
+  composition/commit/cancel, GPUI interaction test.
+- GPU benchmark integration: vector-add and transfer workloads in the engine and UI, explicit
+  software/physical adapter choice, CPU-reference validation, persistence/comparison/export
+  through existing result infrastructure. Optional-feature CI execution is now added.
+- Benchmark laboratory: suites, CPU scaling analysis, memory read/write, latency sweep,
+  separate random storage read/write, compatibility-aware comparison, opt-in telemetry
+  correlation with benchmark markers.
+- Recordings: metadata schema v5, inline name/description editing, export-before-delete,
+  generation-based historical queries, bounded series, range statistics.
+- Snapshots: validated versioned format, comparison engine, SQLite persistence, workspace panel,
+  sanitized TXT/JSON/HTML exports.
+- Diagnostics: typed evidence-based rule engine and native Diagnostics workspace.
+- Backup/restore: consistent SQLite backup, versioned SHA-256 manifest, bounded validation,
+  active-profile refusal, Settings UI with native chooser.
+- Workspaces, command palette, SVG navigation icons, reusable text input, graphical restart
+  acceptance, tray registration (runtime verified), compact window.
+- Module splits: `app/gpui_tests.rs`, `ui/page_helpers.rs`, `ui/pages/processes.rs`,
+  `ui/pages/memory_storage_sensors.rs`.
+
+Remaining or explicitly limited:
+
+- Screen-reader output not verified; no accessibility conformity claimed.
+- IME verified at the trait level, not with a real input-method engine.
+- GPU workloads are correctness/transfer measurements; the physical run is on the AMD iGPU.
+  The suspended NVIDIA GPU is never initialized.
+- The benchmark-comparison GPUI selection test was removed as unreliable in the harness; the
+  compatibility rule is covered by deterministic tests.
+- Final CI result for the reconciliation commit is recorded by the latest GitHub Actions run.

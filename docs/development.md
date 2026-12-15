@@ -128,6 +128,12 @@ Reviewed in code and with automated checks:
   instead of relying on color.
 - Severity is shown as text as well as color.
 
-Not verified: full keyboard traversal (chips are not tab stops with activation),
-screen-reader output, IME support, or any accessibility-standard conformance. No
-compliance is claimed.
+Implemented since: keyboard traversal with activation for navigation, action/primary
+buttons and filter chips (`focusable` + `tab_stop`, Enter/Space reuse the click
+callback); a reusable `TextInput` with Unicode, selection, Home/End and app-scoped
+clipboard; and GPUI `EntityInputHandler` with UTF-16 ranges, real shaped-line text
+bounds, focus registration, composition marking, commit and cancel.
+
+Not verified: screen-reader output (accesskit roles/labels are set, but no screen
+reader was driven), behavior with a real IME engine (only trait-level simulated
+composition), and any accessibility-standard conformance. No compliance is claimed.

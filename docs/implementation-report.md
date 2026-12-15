@@ -209,3 +209,21 @@ and is unchanged.
 | GPUI interaction tests | `cargo test --bin hardwarescope` |
 
 Executable path: `target/release/hardwarescope` (or `target/debug/hardwarescope`).
+
+## 0.5.0 reconciliation
+
+At `82a902f` the local suite measured 335 tests (288 library, 45 binary including 25 GPUI
+interaction tests, 2 integration), all passing, with `cargo fmt --check` and Clippy
+(`-D warnings`) clean. CI passed on `2db2dc2` (run `49614889958`); the current commit's run is the
+latest GitHub Actions result.
+
+Implemented gates include IME/EntityInputHandler, GPU benchmark and transfer workloads,
+memory/cache and separated storage workloads, benchmark suites, CPU scaling analysis,
+compatible comparisons, telemetry correlation, recording metadata and export-before-delete,
+hardware snapshots and comparison, Diagnostic Center, profile backup/restore, workspaces,
+command palette, SVG icons, restart acceptance and module splitting.
+
+Remaining limitations are tracked in `docs/milestone-checklist.md`: screen-reader output is
+unverified, IME was exercised at the trait level only, GPU results distinguish software from
+physical adapters but are not a gaming or universal performance score, and the project license
+remains undecided.
