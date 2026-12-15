@@ -1528,3 +1528,30 @@ async fn minimize_to_tray_effect_is_dispatchable_without_a_window(cx: &mut TestA
     });
     assert!(cx.update(|cx| entity.read(cx).minimize_to_tray));
 }
+
+#[gpui::test]
+async fn compact_window_shares_the_main_entity(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let compact =
+        cx.update(|_, cx| cx.new(|cx| crate::ui::compact::CompactWindow::new(app.clone(), cx)));
+    let main_id = cx.update(|_, _| app.entity_id());
+    let shared_id = cx.update(|_, cx| compact.read(cx).shared_app().entity_id());
+    assert_eq!(
+        main_id, shared_id,
+        "compact window must share the main entity"
+    );
+
+    // A state change made through the main window is visible through the
+    // compact window's entity handle.
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.toggle_pause();
+            cx.notify();
+        });
+    });
+    assert!(cx.update(|_, cx| compact.read(cx).shared_app().read(cx).view.paused));
+}

@@ -18,6 +18,11 @@ pub struct CompactWindow {
 }
 
 impl CompactWindow {
+    /// The entity shared with the main window (same sampler and state).
+    pub(crate) fn shared_app(&self) -> &Entity<HardwareScopeApp> {
+        &self.app
+    }
+
     pub fn new(app: Entity<HardwareScopeApp>, cx: &mut Context<Self>) -> Self {
         // Re-render whenever the shared application state changes.
         cx.observe(&app, |_, _, cx| cx.notify()).detach();
@@ -63,7 +68,7 @@ fn compact_row(theme: &Theme, label: &'static str, value: String, color: Rgba) -
 
 impl Render for CompactWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let app = self.app.read(cx);
+        let app = self.shared_app().read(cx);
         let theme = app.theme.clone();
         let (cpu_temperature, _) = app.cpu_temperature();
         let memory = app.memory_percent();
