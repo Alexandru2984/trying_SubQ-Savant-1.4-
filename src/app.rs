@@ -429,6 +429,11 @@ impl HardwareScopeApp {
             ui_font,
             mono_font,
         };
+        // Diagnostic/developer switch for runtime tray verification. Ordinary
+        // users enable the tray from Settings.
+        if std::env::var("HARDWARESCOPE_ENABLE_TRAY").as_deref() == Ok("1") {
+            app.enable_tray();
+        }
         app.spawn_ticker(cx);
         app
     }

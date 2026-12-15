@@ -130,3 +130,9 @@ profile ownership and recording reliability.
 - Automatic rediscovery implemented: conservative 5-minute background inventory refresh, single-flight, `inventory_is_rediscovered_automatically_without_overlap`.
 - Tray investigation: `org.kde.StatusNotifierWatcher` and `org.freedesktop.Notifications` are present on this GNOME session; `ksni 0.3.9` (Unlicense, MSRV 1.80) is the candidate adapter. The D-Bus service and minimize-to-tray lifecycle are **not implemented** yet.
 - Process history UI implemented (pin/unpin, bounded panel, GPUI test).
+
+## Tray runtime verification (negative result)
+
+- With `HARDWARESCOPE_ENABLE_TRAY=1`, `busctl --user list` showed `org.kde.StatusNotifierWatcher` owned by gnome-shell and three private `:1.x` names owned by hardwarescope, but **no** `org.kde.StatusNotifierItem-*` name after 8 seconds.
+- No error was logged by ksni, so `spawn()` has not completed under the current `pollster::block_on` + parked-thread arrangement. The tray is therefore **not verified and likely nonfunctional**; it remains opt-in and degrades without affecting the application.
+- Next step requires driving the ksni/zbus service with a compatible async executor instead of parking the thread.
