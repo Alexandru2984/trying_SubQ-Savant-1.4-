@@ -1,0 +1,97 @@
+# Development, build and testing
+
+## Toolchain
+
+`rust-toolchain.toml` pins **Rust 1.100.0**, the same toolchain upstream GPUI 0.3.0 uses in its
+own `rust-toolchain.toml`. rustup installs it automatically for this project without changing
+the global default toolchain.
+
+Do not use `RUSTC_BOOTSTRAP` or inject unstable feature attributes. GPUI 0.3.0 compiles normally
+on the pinned stable toolchain.
+
+```bash
+rustup show            # shows the active toolchain for this directory
+rustc --version        # expect 1.100.0
+```
+
+## Native dependencies (Ubuntu/Debian)
+
+```bash
+sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev \
+  libvulkan-dev libfontconfig-dev libssl-dev cmake
+```
+
+GPUI renders through the GPU at runtime; a working Vulkan driver is required to open a window.
+X11 and Wayland are both supported by GPUI's default features.
+
+## Commands
+
+```bash
+cargo fmt --all -- --check
+cargo check --locked --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked --release
+```
+
+On constrained machines limit parallelism:
+
+```bash
+CARGO_BUILD_JOBS=4 cargo build
+```
+
+## Testing strategy
+
+| Layer | Approach |
+| --- | --- |
+| Parsers | Pure functions fed synthetic `/proc`, `/sys` text and temporary sysfs fixtures |
+| Calculations | Delta-based CPU, disk, network, memory, battery and RAPL tests including resets and wraparound |
+| Collectors | Fixture directories via `tempfile`, including malformed values, negative temperatures and permission-shaped errors |
+| Storage | In-memory and temporary SQLite databases; migration, retention, cascade deletion, interrupted recovery, corrupt-file rejection |
+| Reports | HTML escaping, CSV formula injection, path/identifier redaction, JSON validity |
+| Benchmarks | Millisecond-scale bounded runs, cancellation and file-cleanup assertions |
+| Alerts | Hysteresis, minimum duration, cooldown, low-battery direction |
+| UI state | Navigation, search, filtering, favorites, hiding, sorting, persisted preferences |
+| Localization | EN/RO key parity, non-empty values, diacritics |
+
+Rules:
+
+- Tests never require root, a GPU vendor, a physical NVMe or the developer's desktop.
+- Fixture hardware is never reported as independently verified physical hardware.
+- Assertions are never weakened to make a test pass; a failing assertion indicates a defect or
+  an incorrect expectation that must be explained.
+- Benchmarks in tests run for milliseconds, never full-load stress.
+- No test reads personal files or touches the real application profile.
+
+## What is not automated
+
+- GPUI pixel-level rendering and visual layout quality. The application is launched for startup
+  smoke verification and inspected manually; automated GPUI render tests are not implemented.
+- Behavior of hardware that is not present on the development machine. Vendor collectors are
+  verified with fixtures and reported as unverified on real hardware.
+- Graphical startup in CI, which has no display server. CI runs the headless collector smoke
+  test instead and documents this limitation.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pushes and pull requests to `main` on Ubuntu:
+
+1. Install native GPUI build dependencies.
+2. Use `rust-toolchain.toml` through rustup.
+3. `cargo fmt --all -- --check`
+4. `cargo check --locked --all-targets`
+5. `cargo clippy --locked --all-targets -- -D warnings`
+6. `cargo test --locked`
+7. `cargo run --locked -- collectors` (headless collector smoke test)
+8. `cargo build --locked --release`
+
+No `continue-on-error`, no hidden skips and no privileged hardware access.
+
+## Style and dependencies
+
+- `cargo fmt` governs formatting; clippy warnings are errors.
+- English comments, identifiers, documentation and commit messages.
+- Add a dependency only when it replaces substantial, risky or non-trivial code.
+- Keep `Cargo.lock` committed for reproducible application builds.
+- Any `unsafe` block must be narrowly justified; the only one in the project is the
+  `sysconf(_SC_PAGESIZE)` call used for page-counter conversion.

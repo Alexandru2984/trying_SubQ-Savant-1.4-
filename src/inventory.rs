@@ -1,0 +1,271 @@
+//! Static inventory assembly and the per-interval sampler that owns all
+//! stateful collectors.
+//!
+//! This module is platform-neutral: it uses the Linux implementation selected
+//! by `platform`.
+
+use std::time::{Duration, Instant};
+
+use crate::model::snapshot::{Inventory, Snapshot};
+use crate::model::unix_millis;
+
+#[cfg(target_os = "linux")]
+use crate::platform::linux::battery::collect_batteries;
+#[cfg(target_os = "linux")]
+use crate::platform::linux::disk::collect_disks;
+#[cfg(target_os = "linux")]
+use crate::platform::linux::gpu::GpuPollingPolicy;
+#[cfg(target_os = "linux")]
+use crate::platform::linux::network::collect_network_info;
+#[cfg(target_os = "linux")]
+use crate::platform::linux::sysfs::list_dir;
+#[cfg(target_os = "linux")]
+use crate::platform::linux::system::{collect_dmi, collect_os_info, uptime_seconds};
+
+/// Collect static hardware and platform inventory once.
+pub fn collect_inventory() -> Inventory {
+    #[cfg(target_os = "linux")]
+    {
+        let memory = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|contents| {
+                crate::platform::linux::memory::parse_meminfo(&contents)
+                    .get("MemTotal")
+                    .copied()
+            })
+            .unwrap_or(0);
+        Inventory {
+            collected_at_ms: unix_millis(),
+            hostname_redacted: true,
+            cpu: crate::platform::linux::cpu::collect_cpu_info(),
+            total_memory_bytes: memory,
+            gpus: crate::platform::linux::gpu::collect_gpu_info(),
+            disks: collect_disks(),
+            network: collect_network_info(),
+            dmi: collect_dmi(),
+            os: collect_os_info(),
+            uptime_s: uptime_seconds(),
+            sensor_chips: list_dir("/sys/class/hwmon")
+                .into_iter()
+                .filter_map(|entry| {
+                    std::fs::read_to_string(format!("/sys/class/hwmon/{entry}/name"))
+                        .ok()
+                        .map(|name| name.trim().to_string())
+                })
+                .collect(),
+            errors: Vec::new(),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Inventory::default()
+    }
+}
+
+/// Sampling cadence. Values are clamped to safe bounds by the settings layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SamplingConfig {
+    pub interval: Duration,
+    /// Sample processes every N ticks (they change more slowly and are costly).
+    pub process_every: u32,
+    /// Sample GPU telemetry every N ticks.
+    pub gpu_every: u32,
+}
+
+impl Default for SamplingConfig {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(1),
+            process_every: 2,
+            gpu_every: 2,
+        }
+    }
+}
+
+impl SamplingConfig {
+    /// Clamp user-provided values to a conservative, bounded range.
+    pub fn validated(interval_ms: u64, process_every: u32, gpu_every: u32) -> Self {
+        Self {
+            interval: Duration::from_millis(interval_ms.clamp(250, 10_000)),
+            process_every: process_every.clamp(1, 30),
+            gpu_every: gpu_every.clamp(1, 30),
+        }
+    }
+}
+
+/// Owns all stateful collectors and produces coherent snapshots.
+pub struct Sampler {
+    #[cfg(target_os = "linux")]
+    cpu: crate::platform::linux::cpu::CpuCollector,
+    #[cfg(target_os = "linux")]
+    memory: crate::platform::linux::memory::MemoryCollector,
+    #[cfg(target_os = "linux")]
+    disks: crate::platform::linux::disk::DiskCollector,
+    #[cfg(target_os = "linux")]
+    network: crate::platform::linux::network::NetworkCollector,
+    #[cfg(target_os = "linux")]
+    sensors: crate::platform::linux::sensors::SensorCollector,
+    #[cfg(target_os = "linux")]
+    gpu: crate::platform::linux::gpu::GpuCollector,
+    #[cfg(target_os = "linux")]
+    processes: crate::platform::linux::process::ProcessCollector,
+    #[cfg(target_os = "linux")]
+    powercap: crate::platform::linux::powercap::PowercapCollector,
+    last_sample: Option<Instant>,
+    last_process: Option<Instant>,
+    last_gpu: Option<Instant>,
+    tick: u32,
+}
+
+impl Sampler {
+    pub fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self {
+                cpu: Default::default(),
+                memory: Default::default(),
+                disks: Default::default(),
+                network: Default::default(),
+                sensors: Default::default(),
+                gpu: crate::platform::linux::gpu::GpuCollector::new(GpuPollingPolicy::Conservative),
+                processes: Default::default(),
+                powercap: Default::default(),
+                last_sample: None,
+                last_process: None,
+                last_gpu: None,
+                tick: 0,
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self {
+                last_sample: None,
+                last_process: None,
+                last_gpu: None,
+                tick: 0,
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_gpu_policy(&mut self, policy: GpuPollingPolicy) {
+        self.gpu.set_policy(policy);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn gpu_nvml_status(&self) -> &'static str {
+        self.gpu.nvml_status()
+    }
+
+    /// Take one snapshot. Individual collector failures are isolated and
+    /// reported in `errors` rather than aborting the sample.
+    pub fn sample(&mut self, config: &SamplingConfig) -> Snapshot {
+        let collection_started = Instant::now();
+        let now = Instant::now();
+        let monotonic_elapsed = self
+            .last_sample
+            .map(|previous| now.duration_since(previous))
+            .unwrap_or_default();
+        let interval_ms = monotonic_elapsed.as_millis() as u64;
+        self.last_sample = Some(now);
+        self.tick = self.tick.wrapping_add(1);
+
+        #[cfg(target_os = "linux")]
+        {
+            let cpu = self.cpu.sample(monotonic_elapsed);
+            let memory = self.memory.sample(monotonic_elapsed);
+            let disks = self.disks.sample(monotonic_elapsed);
+            let networks = self.network.sample(monotonic_elapsed);
+            let sensors = self.sensors.sample(unix_millis());
+            let gpus = if self.tick.is_multiple_of(config.gpu_every) || self.last_gpu.is_none() {
+                self.last_gpu = Some(now);
+                self.gpu.sample(unix_millis())
+            } else {
+                Vec::new()
+            };
+            let processes =
+                if self.tick.is_multiple_of(config.process_every) || self.last_process.is_none() {
+                    let elapsed = self
+                        .last_process
+                        .map(|previous| now.duration_since(previous))
+                        .unwrap_or(monotonic_elapsed);
+                    self.last_process = Some(now);
+                    self.processes.sample(now, elapsed)
+                } else {
+                    Vec::new()
+                };
+            let power_domains = self.powercap.sample(now);
+            Snapshot {
+                sampled_at_ms: unix_millis(),
+                interval_ms,
+                collection_ms: collection_started.elapsed().as_secs_f64() * 1000.0,
+                cpu,
+                memory,
+                disks,
+                networks,
+                sensors,
+                gpus,
+                batteries: collect_batteries(),
+                processes,
+                power_domains,
+                errors: Vec::new(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut errors = Vec::new();
+            errors.push(CollectorError {
+                collector: "platform".to_string(),
+                message: "no collectors for this platform".to_string(),
+            });
+            Snapshot {
+                sampled_at_ms: unix_millis(),
+                interval_ms,
+                collection_ms: collection_started.elapsed().as_secs_f64() * 1000.0,
+                errors,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampling_interval_is_clamped() {
+        assert_eq!(
+            SamplingConfig::validated(1, 0, 0).interval,
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            SamplingConfig::validated(999_999, 99, 99).interval,
+            Duration::from_secs(10)
+        );
+        assert_eq!(SamplingConfig::validated(1000, 0, 99).process_every, 1);
+        assert_eq!(SamplingConfig::validated(1000, 5, 99).gpu_every, 30);
+    }
+
+    #[test]
+    fn sampler_produces_coherent_snapshots() {
+        let mut sampler = Sampler::new();
+        let config = SamplingConfig::default();
+        let first = sampler.sample(&config);
+        let second = sampler.sample(&config);
+        assert!(second.sampled_at_ms >= first.sampled_at_ms);
+        assert!(second.interval_ms >= first.interval_ms);
+        // Utilization exists only after a previous counter sample.
+        #[cfg(target_os = "linux")]
+        {
+            assert!(second.cpu.total_usage_percent.is_some());
+            assert!(second.memory.total_bytes > 0);
+        }
+    }
+}

@@ -1,0 +1,399 @@
+//! Pure interface state: navigation, filtering, sorting and selections.
+//!
+//! Keeping this independent of GPUI makes the interaction logic testable
+//! without a display server. Rendering lives in the binary.
+
+use std::collections::HashSet;
+
+use crate::config::Settings;
+use crate::model::snapshot::{ProcessSample, SensorReading};
+
+/// Top-level workspace sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Overview,
+    Processor,
+    Graphics,
+    Memory,
+    Motherboard,
+    Storage,
+    Sensors,
+    Power,
+    Network,
+    Processes,
+    System,
+    Benchmarks,
+    History,
+    Reports,
+    Settings,
+}
+
+impl Page {
+    pub const ALL: [Page; 15] = [
+        Page::Overview,
+        Page::Processor,
+        Page::Graphics,
+        Page::Memory,
+        Page::Motherboard,
+        Page::Storage,
+        Page::Sensors,
+        Page::Power,
+        Page::Network,
+        Page::Processes,
+        Page::System,
+        Page::Benchmarks,
+        Page::History,
+        Page::Reports,
+        Page::Settings,
+    ];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Overview => "nav.overview",
+            Self::Processor => "nav.processor",
+            Self::Graphics => "nav.graphics",
+            Self::Memory => "nav.memory",
+            Self::Motherboard => "nav.motherboard",
+            Self::Storage => "nav.storage",
+            Self::Sensors => "nav.sensors",
+            Self::Power => "nav.power",
+            Self::Network => "nav.network",
+            Self::Processes => "nav.processes",
+            Self::System => "nav.system",
+            Self::Benchmarks => "nav.benchmarks",
+            Self::History => "nav.history",
+            Self::Reports => "nav.reports",
+            Self::Settings => "nav.settings",
+        }
+    }
+
+    /// Compact monospace marker used instead of emoji or mixed icon styles.
+    pub fn marker(self) -> &'static str {
+        match self {
+            Self::Overview => "OV",
+            Self::Processor => "CPU",
+            Self::Graphics => "GPU",
+            Self::Memory => "RAM",
+            Self::Motherboard => "MB",
+            Self::Storage => "SSD",
+            Self::Sensors => "SNS",
+            Self::Power => "PWR",
+            Self::Network => "NET",
+            Self::Processes => "PS",
+            Self::System => "OS",
+            Self::Benchmarks => "BEN",
+            Self::History => "HIS",
+            Self::Reports => "RPT",
+            Self::Settings => "SET",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL.iter().position(|page| *page == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    pub fn previous(self) -> Self {
+        let index = Self::ALL.iter().position(|page| *page == self).unwrap_or(0);
+        Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SensorSort {
+    #[default]
+    Chip,
+    Label,
+    Category,
+    Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProcessSort {
+    #[default]
+    Cpu,
+    Memory,
+    Name,
+    Pid,
+}
+
+/// Interface state that is not persisted.
+#[derive(Debug, Clone)]
+pub struct ViewState {
+    pub page: Page,
+    pub search: String,
+    pub favorites_only: bool,
+    pub show_hidden: bool,
+    pub favorite_sensors: HashSet<String>,
+    pub hidden_sensors: HashSet<String>,
+    pub sensor_sort: SensorSort,
+    pub process_sort: ProcessSort,
+    pub selected_disk: Option<String>,
+    pub selected_gpu: Option<String>,
+    pub selected_session: Option<i64>,
+    pub sidebar_collapsed: bool,
+    pub paused: bool,
+    pub search_focused: bool,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            page: Page::Overview,
+            search: String::new(),
+            favorites_only: false,
+            show_hidden: false,
+            favorite_sensors: HashSet::new(),
+            hidden_sensors: HashSet::new(),
+            sensor_sort: SensorSort::Chip,
+            process_sort: ProcessSort::Cpu,
+            selected_disk: None,
+            selected_gpu: None,
+            selected_session: None,
+            sidebar_collapsed: false,
+            paused: false,
+            search_focused: false,
+        }
+    }
+}
+
+impl ViewState {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            favorite_sensors: settings.favorite_sensors.iter().cloned().collect(),
+            hidden_sensors: settings.hidden_sensors.iter().cloned().collect(),
+            sidebar_collapsed: settings.sidebar_collapsed,
+            ..Self::default()
+        }
+    }
+
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.hidden_sensors.contains(id)
+    }
+
+    pub fn is_favorite(&self, id: &str) -> bool {
+        self.favorite_sensors.contains(id)
+    }
+
+    /// Toggle a favorite; returns its new state.
+    pub fn toggle_favorite(&mut self, id: &str) -> bool {
+        if self.favorite_sensors.remove(id) {
+            false
+        } else {
+            self.favorite_sensors.insert(id.to_string());
+            true
+        }
+    }
+
+    /// Toggle visibility; returns true when now hidden.
+    pub fn toggle_hidden(&mut self, id: &str) -> bool {
+        if self.hidden_sensors.remove(id) {
+            false
+        } else {
+            self.hidden_sensors.insert(id.to_string());
+            true
+        }
+    }
+
+    pub fn matches(&self, text: &str) -> bool {
+        let needle = self.search.trim().to_lowercase();
+        needle.is_empty() || text.to_lowercase().contains(&needle)
+    }
+
+    /// Sensors after search, hidden and favorite filters, then sorting.
+    pub fn visible_sensors<'a>(&self, sensors: &'a [SensorReading]) -> Vec<&'a SensorReading> {
+        let mut visible: Vec<&SensorReading> = sensors
+            .iter()
+            .filter(|sensor| self.show_hidden || !self.is_hidden(&sensor.id))
+            .filter(|sensor| !self.favorites_only || self.is_favorite(&sensor.id))
+            .filter(|sensor| self.matches(&sensor.label) || self.matches(&sensor.chip))
+            .collect();
+        visible.sort_by(|a, b| match self.sensor_sort {
+            SensorSort::Chip => a.chip.cmp(&b.chip).then_with(|| a.label.cmp(&b.label)),
+            SensorSort::Label => a.label.cmp(&b.label),
+            SensorSort::Category => a
+                .category
+                .label_key()
+                .cmp(b.category.label_key())
+                .then_with(|| a.label.cmp(&b.label)),
+            SensorSort::Value => {
+                // Unavailable values sort last instead of pretending to be zero.
+                match (a.value, b.value) {
+                    (Some(x), Some(y)) => y.total_cmp(&x),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => a.label.cmp(&b.label),
+                }
+            }
+        });
+        visible
+    }
+
+    /// Processes after search and sorting. A search term that is all digits
+    /// also matches the PID.
+    pub fn visible_processes<'a>(&self, processes: &'a [ProcessSample]) -> Vec<&'a ProcessSample> {
+        let needle = self.search.trim().to_lowercase();
+        let mut visible: Vec<&ProcessSample> = processes
+            .iter()
+            .filter(|process| {
+                needle.is_empty()
+                    || process.name.to_lowercase().contains(&needle)
+                    || (needle.chars().all(|c| c.is_ascii_digit())
+                        && process.pid.to_string().contains(&needle))
+            })
+            .collect();
+        visible.sort_by(|a, b| match self.process_sort {
+            ProcessSort::Cpu => b
+                .cpu_percent
+                .unwrap_or(-1.0)
+                .total_cmp(&a.cpu_percent.unwrap_or(-1.0)),
+            ProcessSort::Memory => b.rss_bytes.unwrap_or(0).cmp(&a.rss_bytes.unwrap_or(0)),
+            ProcessSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            ProcessSort::Pid => a.pid.cmp(&b.pid),
+        });
+        visible
+    }
+
+    /// Cycle the process sort when the same column is activated again.
+    pub fn activate_process_sort(&mut self, sort: ProcessSort) {
+        self.process_sort = sort;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::snapshot::{SensorCategory, SensorReading};
+    use crate::model::{Availability, Unit};
+
+    fn sensor(id: &str, chip: &str, label: &str, value: Option<f64>) -> SensorReading {
+        SensorReading {
+            id: id.to_string(),
+            chip: chip.to_string(),
+            device: None,
+            label: label.to_string(),
+            category: SensorCategory::Temperature,
+            unit: Unit::Celsius,
+            availability: if value.is_some() {
+                Availability::Available
+            } else {
+                Availability::Unsupported
+            },
+            value,
+            source: "test".to_string(),
+            timestamp_ms: 0,
+        }
+    }
+
+    fn process(pid: u32, name: &str, cpu: Option<f64>, rss: Option<u64>) -> ProcessSample {
+        ProcessSample {
+            pid,
+            name: name.to_string(),
+            cpu_percent: cpu,
+            rss_bytes: rss,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn navigation_wraps_both_ways() {
+        assert_eq!(Page::Settings.next(), Page::Overview);
+        assert_eq!(Page::Overview.previous(), Page::Settings);
+        assert_eq!(Page::ALL.len(), 15);
+    }
+
+    #[test]
+    fn search_matches_label_or_chip_case_insensitively() {
+        let state = ViewState {
+            search: "core".to_string(),
+            ..ViewState::default()
+        };
+        let sensors = vec![
+            sensor("a", "coretemp", "Package id 0", Some(40.0)),
+            sensor("b", "k10temp", "Tctl", Some(50.0)),
+        ];
+        let visible = state.visible_sensors(&sensors);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "a");
+    }
+
+    #[test]
+    fn hidden_and_favorites_filters() {
+        let mut state = ViewState::default();
+        let sensors = vec![
+            sensor("a", "chip", "A", Some(1.0)),
+            sensor("b", "chip", "B", Some(2.0)),
+        ];
+        assert!(state.toggle_hidden("a"));
+        assert_eq!(state.visible_sensors(&sensors).len(), 1);
+        state.show_hidden = true;
+        assert_eq!(state.visible_sensors(&sensors).len(), 2);
+        assert!(state.toggle_favorite("b"));
+        state.favorites_only = true;
+        let visible = state.visible_sensors(&sensors);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "b");
+        assert!(!state.toggle_hidden("a"));
+        assert!(!state.is_hidden("a"));
+    }
+
+    #[test]
+    fn value_sort_puts_unavailable_last() {
+        let state = ViewState {
+            sensor_sort: SensorSort::Value,
+            ..ViewState::default()
+        };
+        let sensors = vec![
+            sensor("none", "chip", "Missing", None),
+            sensor("low", "chip", "Low", Some(10.0)),
+            sensor("high", "chip", "High", Some(90.0)),
+        ];
+        let ids: Vec<&str> = state
+            .visible_sensors(&sensors)
+            .iter()
+            .map(|sensor| sensor.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["high", "low", "none"]);
+    }
+
+    #[test]
+    fn process_search_by_name_and_pid_and_sorting() {
+        let mut state = ViewState::default();
+        let processes = vec![
+            process(100, "alpha", Some(5.0), Some(10)),
+            process(200, "beta", Some(50.0), Some(20)),
+            process(300, "gamma", None, None),
+        ];
+        let ids: Vec<u32> = state
+            .visible_processes(&processes)
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(ids, vec![200, 100, 300], "highest CPU first, unknown last");
+        state.search = "bet".to_string();
+        assert_eq!(state.visible_processes(&processes)[0].pid, 200);
+        state.search = "30".to_string();
+        assert_eq!(state.visible_processes(&processes)[0].pid, 300);
+        state.search.clear();
+        state.activate_process_sort(ProcessSort::Memory);
+        assert_eq!(state.visible_processes(&processes)[0].pid, 200);
+        state.activate_process_sort(ProcessSort::Name);
+        assert_eq!(state.visible_processes(&processes)[0].pid, 100);
+        state.activate_process_sort(ProcessSort::Pid);
+        assert_eq!(state.visible_processes(&processes)[0].pid, 100);
+    }
+
+    #[test]
+    fn settings_restore_persisted_preferences() {
+        let settings = Settings {
+            favorite_sensors: vec!["x".to_string()],
+            hidden_sensors: vec!["y".to_string()],
+            sidebar_collapsed: true,
+            ..Settings::default()
+        };
+        let state = ViewState::from_settings(&settings);
+        assert!(state.is_favorite("x"));
+        assert!(state.is_hidden("y"));
+        assert!(state.sidebar_collapsed);
+    }
+}

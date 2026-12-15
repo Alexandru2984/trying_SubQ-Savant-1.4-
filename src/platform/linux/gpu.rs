@@ -1,0 +1,512 @@
+//! Graphics adapter inventory and telemetry.
+//!
+//! Sources, all read-only:
+//! - `/sys/class/drm/card*` for PCI identity, driver and AMD/Intel counters.
+//! - hwmon attributes attached to the DRM device (temperature, power, fan,
+//!   clock).
+//! - NVML for NVIDIA telemetry, only when the GPU is already awake (or the
+//!   user explicitly selects the aggressive policy).
+//!
+//! No vendor driver is installed, no kernel module is loaded and no GPU
+//! control interface is used.
+
+use std::path::Path;
+
+use nvml_wrapper::Nvml;
+use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
+
+use crate::model::snapshot::{GpuInfo, GpuSample, GpuVendor, SensorCategory, SensorReading};
+use crate::platform::linux::sensors::collect_hwmon_chip;
+use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse};
+
+/// How eagerly GPU telemetry is polled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuPollingPolicy {
+    /// Skip vendor telemetry when the GPU is runtime-suspended.
+    #[default]
+    Conservative,
+    /// Query vendor telemetry even when the GPU reports itself suspended.
+    /// Explicitly chosen by the user because it may consume extra power.
+    Aggressive,
+}
+
+/// A DRM card discovered in sysfs.
+#[derive(Debug, Clone)]
+pub struct DrmCard {
+    pub card: String,
+    /// PCI address such as `0000:01:00.0`, used as stable identity.
+    pub pci_address: String,
+    pub vendor_id: u16,
+    pub device_id: u16,
+    pub driver: Option<String>,
+    pub boot_vga: bool,
+}
+
+fn parse_hex_id(text: &str) -> Option<u16> {
+    let trimmed = text.trim();
+    let digits = trimmed.strip_prefix("0x").unwrap_or(trimmed);
+    u16::from_str_radix(digits, 16).ok()
+}
+
+/// Map a PCI vendor ID to a display vendor.
+pub fn vendor_from_id(vendor_id: u16) -> GpuVendor {
+    match vendor_id {
+        0x10de => GpuVendor::Nvidia,
+        0x1002 => GpuVendor::Amd,
+        0x8086 => GpuVendor::Intel,
+        0x106b => GpuVendor::Apple,
+        0xffff => GpuVendor::Unknown,
+        _ => GpuVendor::Other,
+    }
+}
+
+/// Factual display name; marketing names are not invented from PCI IDs.
+pub fn display_name(vendor: GpuVendor, device_id: u16) -> String {
+    match vendor {
+        GpuVendor::Unknown => "Graphics adapter".to_string(),
+        other => format!("{} GPU ({:04x})", other.as_str(), device_id),
+    }
+}
+
+/// Human-readable PCIe link description.
+pub fn format_pcie(speed: Option<&str>, width: Option<u32>) -> Option<String> {
+    let speed = speed?;
+    match width {
+        Some(width) => Some(format!("{speed} x{width}")),
+        None => Some(speed.to_string()),
+    }
+}
+
+/// Enumerate DRM cards (`card0`, `card1`, ...; connectors are ignored).
+pub fn list_drm_cards() -> Vec<DrmCard> {
+    let mut cards = Vec::new();
+    for entry in list_dir("/sys/class/drm") {
+        let Some(_index) = entry
+            .strip_prefix("card")
+            .and_then(|rest| rest.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let device = Path::new("/sys/class/drm").join(&entry).join("device");
+        if !device.exists() {
+            continue;
+        }
+        let pci_address = std::fs::read_link(&device)
+            .ok()
+            .and_then(|target| {
+                target
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+            })
+            .unwrap_or_else(|| entry.clone());
+        let vendor_id = read_attr(device.join("vendor"))
+            .ok()
+            .flatten()
+            .and_then(|value| parse_hex_id(&value))
+            .unwrap_or(0xffff);
+        let device_id = read_attr(device.join("device"))
+            .ok()
+            .flatten()
+            .and_then(|value| parse_hex_id(&value))
+            .unwrap_or(0);
+        let driver = std::fs::read_link(device.join("driver"))
+            .ok()
+            .and_then(|target| {
+                target
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+            });
+        let boot_vga = read_parse::<u64>(device.join("boot_vga"))
+            .map(|value| value != 0)
+            .unwrap_or(false);
+        cards.push(DrmCard {
+            card: entry,
+            pci_address,
+            vendor_id,
+            device_id,
+            driver,
+            boot_vga,
+        });
+    }
+    cards.sort_by(|a, b| a.card.cmp(&b.card));
+    cards
+}
+
+fn pcie_link(pci_address: &str) -> Option<String> {
+    let base = format!("/sys/bus/pci/devices/{pci_address}");
+    let speed = read_attr(format!("{base}/current_link_speed"))
+        .ok()
+        .flatten();
+    let width = read_parse::<u32>(format!("{base}/current_link_width"));
+    format_pcie(speed.as_deref(), width)
+}
+
+fn driver_version(driver: &Option<String>) -> Option<String> {
+    let driver = driver.as_ref()?;
+    read_attr(format!("/sys/module/{driver}/version"))
+        .ok()
+        .flatten()
+}
+
+/// Collect static GPU inventory without waking a suspended GPU.
+pub fn collect_gpu_info() -> Vec<GpuInfo> {
+    list_drm_cards()
+        .into_iter()
+        .map(|card| {
+            let device = format!("/sys/class/drm/{}/device", card.card);
+            let vendor = vendor_from_id(card.vendor_id);
+            let dedicated = read_parse::<u64>(format!("{device}/mem_info_vram_total"));
+            let shared = read_parse::<u64>(format!("{device}/mem_info_gtt_total"));
+            GpuInfo {
+                id: format!("pci:{}", card.pci_address),
+                name: display_name(vendor, card.device_id),
+                vendor,
+                driver: card.driver.clone(),
+                driver_version: driver_version(&card.driver),
+                pci_id: Some(format!("{:04x}:{:04x}", card.vendor_id, card.device_id)),
+                // Integrated/discrete cannot be established reliably from
+                // sysfs alone; it stays unavailable rather than guessed.
+                integrated: None,
+                dedicated_memory_bytes: dedicated,
+                shared_memory_bytes: shared,
+                pcie_link: pcie_link(&card.pci_address),
+            }
+        })
+        .collect()
+}
+
+fn runtime_status(pci_address: &str) -> Option<String> {
+    read_attr(format!(
+        "/sys/bus/pci/devices/{pci_address}/power/runtime_status"
+    ))
+    .ok()
+    .flatten()
+}
+
+/// Assign hwmon sensor readings to GPU metric fields using their labels.
+pub fn apply_hwmon_sensors(sensors: &[SensorReading], sample: &mut GpuSample) {
+    for sensor in sensors {
+        let Some(value) = sensor.value else { continue };
+        if !sensor.availability.is_available() {
+            continue;
+        }
+        let label = sensor.label.to_ascii_lowercase();
+        match sensor.category {
+            SensorCategory::Temperature => {
+                if label.contains("junction") || label.contains("hotspot") {
+                    sample.hotspot_c = Some(value);
+                } else if label.contains("mem") {
+                    sample.memory_temperature_c = Some(value);
+                } else if sample.temperature_c.is_none() {
+                    sample.temperature_c = Some(value);
+                }
+            }
+            SensorCategory::Power => {
+                if sample.power_watts.is_none() {
+                    sample.power_watts = Some(value);
+                }
+            }
+            SensorCategory::Fan => {
+                if sample.fan_rpm.is_none() {
+                    sample.fan_rpm = Some(value);
+                }
+            }
+            SensorCategory::Frequency if sample.graphics_clock_hz.is_none() => {
+                sample.graphics_clock_hz = Some(value);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn hwmon_dirs(device: &str) -> Vec<std::path::PathBuf> {
+    list_dir(format!("{device}/hwmon"))
+        .into_iter()
+        .map(|entry| Path::new(device).join("hwmon").join(entry))
+        .collect()
+}
+
+fn sample_drm_card(card: &DrmCard, timestamp_ms: u64) -> GpuSample {
+    let device = format!("/sys/class/drm/{}/device", card.card);
+    let mut sample = GpuSample {
+        id: format!("pci:{}", card.pci_address),
+        source: format!("sysfs:{device}"),
+        ..Default::default()
+    };
+    sample.utilization_percent = read_parse::<f64>(format!("{device}/gpu_busy_percent"));
+    sample.memory_utilization_percent = read_parse::<f64>(format!("{device}/mem_busy_percent"));
+    sample.vram_used_bytes = read_parse::<u64>(format!("{device}/mem_info_vram_used"));
+    sample.vram_total_bytes = read_parse::<u64>(format!("{device}/mem_info_vram_total"));
+    sample.pcie_link = pcie_link(&card.pci_address);
+
+    // Intel exposes the current GT frequency in MHz at the card level.
+    let intel_freq = read_parse::<f64>(format!("/sys/class/drm/{}/gt_cur_freq_mhz", card.card))
+        .or_else(|| read_parse::<f64>(format!("{device}/gt_cur_freq_mhz")));
+    if let Some(mhz) = intel_freq {
+        sample.graphics_clock_hz = Some(mhz * 1_000_000.0);
+    }
+
+    for hwmon in hwmon_dirs(&device) {
+        let sensors = collect_hwmon_chip(&hwmon, timestamp_ms);
+        apply_hwmon_sensors(&sensors, &mut sample);
+    }
+
+    // AMD exposes the current shader clock as a text table with a `*` marker.
+    if sample.graphics_clock_hz.is_none()
+        && let Ok(table) = std::fs::read_to_string(format!("{device}/pp_dpm_sclk"))
+    {
+        for line in table.lines() {
+            if line.contains('*')
+                && let Some(mhz) = line
+                    .split_whitespace()
+                    .find_map(|part| part.strip_suffix("Mhz"))
+                    .and_then(|value| value.parse::<f64>().ok())
+            {
+                sample.graphics_clock_hz = Some(mhz * 1_000_000.0);
+            }
+        }
+    }
+    sample
+}
+
+fn pstate_label(raw: &str) -> String {
+    match raw {
+        "Zero" => "P0".to_string(),
+        "One" => "P1".to_string(),
+        "Two" => "P2".to_string(),
+        "Three" => "P3".to_string(),
+        "Four" => "P4".to_string(),
+        "Five" => "P5".to_string(),
+        "Six" => "P6".to_string(),
+        "Seven" => "P7".to_string(),
+        "Eight" => "P8".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSample {
+    let mut sample = GpuSample {
+        id: format!("pci:{}", card.pci_address),
+        source: "nvml".to_string(),
+        ..Default::default()
+    };
+    let status = runtime_status(&card.pci_address);
+    let awake = matches!(status.as_deref(), Some("active"));
+    if policy == GpuPollingPolicy::Conservative && !awake {
+        sample.source = format!(
+            "nvml (skipped: GPU runtime status {})",
+            status.as_deref().unwrap_or("unknown")
+        );
+        return sample;
+    }
+
+    let Ok(count) = nvml.device_count() else {
+        return sample;
+    };
+    for index in 0..count {
+        let Ok(device) = nvml.device_by_index(index) else {
+            continue;
+        };
+        let Ok(pci) = device.pci_info() else { continue };
+        if !pci.bus_id.eq_ignore_ascii_case(&card.pci_address) {
+            continue;
+        }
+        if let Ok(utilization) = device.utilization_rates() {
+            sample.utilization_percent = Some(utilization.gpu as f64);
+            sample.memory_utilization_percent = Some(utilization.memory as f64);
+        }
+        if let Ok(memory) = device.memory_info() {
+            sample.vram_used_bytes = Some(memory.used);
+            sample.vram_total_bytes = Some(memory.total);
+        }
+        sample.temperature_c = device
+            .temperature(TemperatureSensor::Gpu)
+            .ok()
+            .map(|value| value as f64);
+        sample.power_watts = device
+            .power_usage()
+            .ok()
+            .map(|milliwatts| milliwatts as f64 / 1000.0);
+        sample.graphics_clock_hz = device
+            .clock_info(Clock::Graphics)
+            .ok()
+            .map(|mhz| mhz as f64 * 1_000_000.0);
+        sample.memory_clock_hz = device
+            .clock_info(Clock::Memory)
+            .ok()
+            .map(|mhz| mhz as f64 * 1_000_000.0);
+        sample.fan_percent = device.fan_speed(0).ok().map(|percent| percent as f64);
+        sample.fan_rpm = device.fan_speed_rpm(0).ok().map(|rpm| rpm as f64);
+        sample.performance_state = device
+            .performance_state()
+            .ok()
+            .map(|state| pstate_label(&format!("{state:?}")));
+        let generation = device.current_pcie_link_gen().ok();
+        let width = device.current_pcie_link_width().ok();
+        sample.pcie_link = match (generation, width) {
+            (Some(generation), Some(width)) => Some(format!("Gen{generation} x{width}")),
+            _ => None,
+        };
+        break;
+    }
+    sample
+}
+
+/// Stateful GPU collector that initializes NVML lazily.
+pub struct GpuCollector {
+    policy: GpuPollingPolicy,
+    cards: Vec<DrmCard>,
+    nvml: Option<Nvml>,
+    nvml_attempted: bool,
+}
+
+impl GpuCollector {
+    pub fn new(policy: GpuPollingPolicy) -> Self {
+        Self {
+            policy,
+            cards: list_drm_cards(),
+            nvml: None,
+            nvml_attempted: false,
+        }
+    }
+
+    pub fn set_policy(&mut self, policy: GpuPollingPolicy) {
+        self.policy = policy;
+    }
+
+    pub fn refresh(&mut self) {
+        self.cards = list_drm_cards();
+    }
+
+    /// Why NVML telemetry is unavailable, if it is.
+    pub fn nvml_status(&self) -> &'static str {
+        match (&self.nvml, self.nvml_attempted) {
+            (Some(_), _) => "available",
+            (None, true) => "unavailable (library not loaded)",
+            (None, false) => "not queried yet",
+        }
+    }
+
+    fn ensure_nvml(&mut self) -> Option<&Nvml> {
+        if self.nvml.is_none() && !self.nvml_attempted {
+            self.nvml_attempted = true;
+            self.nvml = Nvml::init().ok();
+        }
+        self.nvml.as_ref()
+    }
+
+    pub fn sample(&mut self, timestamp_ms: u64) -> Vec<GpuSample> {
+        let mut samples = Vec::new();
+        let cards = self.cards.clone();
+        let policy = self.policy;
+        for card in &cards {
+            let vendor = vendor_from_id(card.vendor_id);
+            match vendor {
+                GpuVendor::Nvidia => {
+                    // Only touch NVML if the card exists and the policy allows it.
+                    let status = runtime_status(&card.pci_address);
+                    let may_query = policy == GpuPollingPolicy::Aggressive
+                        || matches!(status.as_deref(), Some("active"));
+                    if may_query && let Some(nvml) = self.ensure_nvml() {
+                        samples.push(sample_nvidia(nvml, card, policy));
+                        continue;
+                    }
+                    samples.push(GpuSample {
+                        id: format!("pci:{}", card.pci_address),
+                        source: format!(
+                            "nvml (skipped: GPU runtime status {})",
+                            status.as_deref().unwrap_or("unknown")
+                        ),
+                        ..Default::default()
+                    });
+                }
+                _ => samples.push(sample_drm_card(card, timestamp_ms)),
+            }
+        }
+        samples
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Availability, Unit};
+
+    #[test]
+    fn vendor_ids() {
+        assert_eq!(vendor_from_id(0x10de), GpuVendor::Nvidia);
+        assert_eq!(vendor_from_id(0x1002), GpuVendor::Amd);
+        assert_eq!(vendor_from_id(0x8086), GpuVendor::Intel);
+        assert_eq!(vendor_from_id(0x1234), GpuVendor::Other);
+    }
+
+    #[test]
+    fn names_do_not_invent_marketing_models() {
+        let name = display_name(GpuVendor::Amd, 0x73bf);
+        assert!(name.starts_with("AMD GPU"));
+        assert!(!name.contains("Radeon RX"));
+    }
+
+    #[test]
+    fn pcie_formatting() {
+        assert_eq!(
+            format_pcie(Some("16.0 GT/s PCIe"), Some(8)).as_deref(),
+            Some("16.0 GT/s PCIe x8")
+        );
+        assert_eq!(
+            format_pcie(Some("8.0 GT/s PCIe"), None).as_deref(),
+            Some("8.0 GT/s PCIe")
+        );
+        assert_eq!(format_pcie(None, Some(16)), None);
+    }
+
+    #[test]
+    fn hwmon_labels_map_to_gpu_fields() {
+        let mut sample = GpuSample::default();
+        let reading = |label: &str, category, value: f64| SensorReading {
+            id: label.to_string(),
+            chip: "amdgpu".to_string(),
+            device: None,
+            label: label.to_string(),
+            category,
+            unit: Unit::Celsius,
+            availability: Availability::Available,
+            value: Some(value),
+            source: "test".to_string(),
+            timestamp_ms: 1,
+        };
+        apply_hwmon_sensors(
+            &[
+                reading("edge", SensorCategory::Temperature, 55.0),
+                reading("junction", SensorCategory::Temperature, 70.0),
+                reading("mem", SensorCategory::Temperature, 60.0),
+                reading("PPT", SensorCategory::Power, 120.0),
+                reading("fan1", SensorCategory::Fan, 1500.0),
+            ],
+            &mut sample,
+        );
+        assert_eq!(sample.temperature_c, Some(55.0));
+        assert_eq!(sample.hotspot_c, Some(70.0));
+        assert_eq!(sample.memory_temperature_c, Some(60.0));
+        assert_eq!(sample.power_watts, Some(120.0));
+        assert_eq!(sample.fan_rpm, Some(1500.0));
+
+        // Unavailable readings are ignored, not treated as zero.
+        let unavailable = SensorReading {
+            availability: Availability::PermissionRestricted,
+            value: None,
+            ..reading("edge", SensorCategory::Temperature, 0.0)
+        };
+        let mut empty = GpuSample::default();
+        apply_hwmon_sensors(&[unavailable], &mut empty);
+        assert_eq!(empty.temperature_c, None);
+    }
+
+    #[test]
+    fn pstate_labels() {
+        assert_eq!(pstate_label("Zero"), "P0");
+        assert_eq!(pstate_label("Eight"), "P8");
+        assert_eq!(pstate_label("Unknown"), "Unknown");
+    }
+}

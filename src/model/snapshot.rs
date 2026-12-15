@@ -1,0 +1,454 @@
+//! Structured snapshots produced by collectors and consumed by the UI,
+//! history storage, reports and the headless CLI.
+//!
+//! Optional numeric fields mean "unavailable", never zero. Static strings are
+//! `Option<String>` because a property may simply not exist on a device.
+
+use super::{Availability, Unit};
+use serde::{Deserialize, Serialize};
+
+/// Linux CPU time accounting, in milliseconds since boot.
+///
+/// `guest` time has already been removed from `user`, and `guest_nice` from
+/// `nice`, to avoid double counting (Linux includes them there).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct CpuTimes {
+    pub user_ms: f64,
+    pub nice_ms: f64,
+    pub system_ms: f64,
+    pub idle_ms: f64,
+    pub iowait_ms: f64,
+    pub irq_ms: f64,
+    pub softirq_ms: f64,
+    pub steal_ms: f64,
+    pub guest_ms: f64,
+    pub guest_nice_ms: f64,
+}
+
+impl CpuTimes {
+    /// Total accounted time.
+    pub fn total_ms(&self) -> f64 {
+        self.user_ms
+            + self.nice_ms
+            + self.system_ms
+            + self.idle_ms
+            + self.iowait_ms
+            + self.irq_ms
+            + self.softirq_ms
+            + self.steal_ms
+            + self.guest_ms
+            + self.guest_nice_ms
+    }
+
+    pub fn busy_ms(&self) -> f64 {
+        (self.total_ms() - self.idle_ms - self.iowait_ms).max(0.0)
+    }
+}
+
+/// Utilization of a single logical processor.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuCoreSample {
+    pub id: u32,
+    pub usage_percent: Option<f64>,
+    pub frequency_hz: Option<f64>,
+}
+
+/// Live CPU telemetry.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuSample {
+    pub total_usage_percent: Option<f64>,
+    pub user_percent: Option<f64>,
+    pub system_percent: Option<f64>,
+    pub idle_percent: Option<f64>,
+    pub iowait_percent: Option<f64>,
+    pub irq_percent: Option<f64>,
+    pub per_core: Vec<CpuCoreSample>,
+    /// Mean of the per-logical-processor `scaling_cur_freq` values, in hertz.
+    /// This is the frequency requested/reported by the OS, not an effective
+    /// measured clock.
+    pub average_frequency_hz: Option<f64>,
+    pub load_average: LoadAverage,
+    pub context_switches_per_sec: Option<f64>,
+    pub interrupts_per_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct LoadAverage {
+    pub one: f64,
+    pub five: f64,
+    pub fifteen: f64,
+    /// Number of scheduling entities currently runnable.
+    pub runnable: Option<u64>,
+    /// Total number of processes/threads.
+    pub total_threads: Option<u64>,
+}
+
+/// Memory and swap telemetry in bytes.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemorySample {
+    pub total_bytes: u64,
+    pub available_bytes: Option<u64>,
+    pub used_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
+    pub buffers_bytes: Option<u64>,
+    pub cached_bytes: Option<u64>,
+    pub shared_bytes: Option<u64>,
+    pub reclaimable_bytes: Option<u64>,
+    pub swap_total_bytes: u64,
+    pub swap_free_bytes: Option<u64>,
+    pub swap_used_bytes: Option<u64>,
+    pub swap_in_bytes_per_sec: Option<f64>,
+    pub swap_out_bytes_per_sec: Option<f64>,
+    /// `/proc/pressure/memory` `some avg10`, in percent.
+    pub pressure_some_avg10: Option<f64>,
+    /// `/proc/pressure/memory` `full avg10`, in percent.
+    pub pressure_full_avg10: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiskKind {
+    Physical,
+    Partition,
+    DeviceMapper,
+    SoftwareRaid,
+    Loop,
+    Other,
+}
+
+/// Static information about one block device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiskInfo {
+    pub name: String,
+    pub kind: DiskKind,
+    pub model: Option<String>,
+    pub vendor: Option<String>,
+    pub firmware: Option<String>,
+    pub size_bytes: Option<u64>,
+    /// Transport such as `nvme`, `sata`, `usb` where reliably known.
+    pub transport: Option<String>,
+    pub logical_block_size: Option<u64>,
+    pub physical_block_size: Option<u64>,
+    pub rotational: Option<bool>,
+    pub read_only: Option<bool>,
+    pub removable: Option<bool>,
+    pub mount_points: Vec<String>,
+    pub filesystems: Vec<FilesystemInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilesystemInfo {
+    pub mount_point: String,
+    pub fs_type: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub available_bytes: Option<u64>,
+}
+
+/// Live activity of one whole block device.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiskSample {
+    pub name: String,
+    pub read_bytes_per_sec: Option<f64>,
+    pub write_bytes_per_sec: Option<f64>,
+    pub read_iops: Option<f64>,
+    pub write_iops: Option<f64>,
+    /// Fraction of wall time with at least one request in flight, 0-100.
+    pub utilization_percent: Option<f64>,
+    /// Mean request latency over the interval, in milliseconds.
+    pub average_latency_ms: Option<f64>,
+    /// Requests currently in flight (instantaneous).
+    pub queue_depth: Option<u64>,
+    /// Lifetime kernel counters, in bytes (sectors * 512).
+    pub read_bytes_total: Option<u64>,
+    pub write_bytes_total: Option<u64>,
+}
+
+/// Static network interface information. Identifying addresses are not kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NetInfo {
+    pub name: String,
+    pub kind: String,
+    pub virtual_interface: bool,
+    pub operational_state: Option<String>,
+    pub speed_mbps: Option<u64>,
+    pub mtu: Option<u64>,
+}
+
+/// Live network counters and rates.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NetworkSample {
+    pub name: String,
+    pub rx_bytes_per_sec: Option<f64>,
+    pub tx_bytes_per_sec: Option<f64>,
+    pub rx_packets_per_sec: Option<f64>,
+    pub tx_packets_per_sec: Option<f64>,
+    pub rx_bytes_total: Option<u64>,
+    pub tx_bytes_total: Option<u64>,
+    pub rx_errors: Option<u64>,
+    pub tx_errors: Option<u64>,
+    pub rx_dropped: Option<u64>,
+    pub tx_dropped: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SensorCategory {
+    Temperature,
+    Fan,
+    Voltage,
+    Current,
+    Power,
+    Energy,
+    Frequency,
+    Utilization,
+    Humidity,
+    Other,
+}
+
+impl SensorCategory {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Temperature => "sensor.category.temperature",
+            Self::Fan => "sensor.category.fan",
+            Self::Voltage => "sensor.category.voltage",
+            Self::Current => "sensor.category.current",
+            Self::Power => "sensor.category.power",
+            Self::Energy => "sensor.category.energy",
+            Self::Frequency => "sensor.category.frequency",
+            Self::Utilization => "sensor.category.utilization",
+            Self::Humidity => "sensor.category.humidity",
+            Self::Other => "sensor.category.other",
+        }
+    }
+}
+
+/// One normalized sensor reading.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SensorReading {
+    /// Stable identity built from chip name and sensor label, not hwmon index.
+    pub id: String,
+    pub chip: String,
+    pub device: Option<String>,
+    pub label: String,
+    pub category: SensorCategory,
+    pub unit: Unit,
+    pub availability: Availability,
+    pub value: Option<f64>,
+    pub source: String,
+    pub timestamp_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Apple,
+    Other,
+    Unknown,
+}
+
+impl GpuVendor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Nvidia => "NVIDIA",
+            Self::Amd => "AMD",
+            Self::Intel => "Intel",
+            Self::Apple => "Apple",
+            Self::Other => "Other",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+/// Static GPU inventory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpuInfo {
+    /// Stable identifier (PCI address or NVML index/UUID) used for history.
+    pub id: String,
+    pub name: String,
+    pub vendor: GpuVendor,
+    pub driver: Option<String>,
+    pub driver_version: Option<String>,
+    pub pci_id: Option<String>,
+    pub integrated: Option<bool>,
+    pub dedicated_memory_bytes: Option<u64>,
+    pub shared_memory_bytes: Option<u64>,
+    pub pcie_link: Option<String>,
+}
+
+/// Live GPU telemetry. Every field is optional and vendor-dependent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GpuSample {
+    pub id: String,
+    pub utilization_percent: Option<f64>,
+    pub memory_utilization_percent: Option<f64>,
+    pub vram_used_bytes: Option<u64>,
+    pub vram_total_bytes: Option<u64>,
+    pub temperature_c: Option<f64>,
+    pub hotspot_c: Option<f64>,
+    pub memory_temperature_c: Option<f64>,
+    pub graphics_clock_hz: Option<f64>,
+    pub memory_clock_hz: Option<f64>,
+    pub power_watts: Option<f64>,
+    pub fan_percent: Option<f64>,
+    pub fan_rpm: Option<f64>,
+    pub performance_state: Option<String>,
+    pub pcie_link: Option<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BatterySample {
+    pub name: String,
+    pub status: String,
+    pub capacity_percent: Option<f64>,
+    pub energy_now_wh: Option<f64>,
+    pub energy_full_wh: Option<f64>,
+    pub design_wh: Option<f64>,
+    pub power_w: Option<f64>,
+    pub voltage_v: Option<f64>,
+    pub current_a: Option<f64>,
+    pub cycle_count: Option<u64>,
+    /// Derived from full-charge and design capacity; explicitly an estimate.
+    pub health_percent_estimate: Option<f64>,
+    /// Estimated remaining time in seconds; explicitly an estimate.
+    pub time_remaining_s: Option<f64>,
+    pub ac_online: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProcessSample {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_percent: Option<f64>,
+    /// Resident set size in bytes (not exact unique physical memory).
+    pub rss_bytes: Option<u64>,
+    pub virtual_bytes: Option<u64>,
+    pub threads: Option<u32>,
+    pub state: Option<String>,
+    /// Seconds since boot at process start.
+    pub start_time_s: Option<f64>,
+    pub read_bytes: Option<u64>,
+    pub write_bytes: Option<u64>,
+}
+
+/// One RAPL/powercap energy domain.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PowerDomainSample {
+    /// Stable domain identifier (sysfs directory name).
+    pub id: String,
+    pub name: String,
+    pub availability: Availability,
+    pub energy_joules_total: Option<f64>,
+    /// Average power derived from the energy delta; not an instantaneous
+    /// measurement.
+    pub average_power_w: Option<f64>,
+    pub max_energy_range_j: Option<f64>,
+}
+
+/// Errors isolated to a single collector during one sample.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectorError {
+    pub collector: String,
+    pub message: String,
+}
+
+/// One coherent set of readings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub sampled_at_ms: u64,
+    /// Monotonic interval since the previous sample, in milliseconds.
+    pub interval_ms: u64,
+    /// Wall time spent collecting this sample, in milliseconds.
+    pub collection_ms: f64,
+    pub cpu: CpuSample,
+    pub memory: MemorySample,
+    pub disks: Vec<DiskSample>,
+    pub networks: Vec<NetworkSample>,
+    pub sensors: Vec<SensorReading>,
+    pub gpus: Vec<GpuSample>,
+    pub batteries: Vec<BatterySample>,
+    pub processes: Vec<ProcessSample>,
+    pub power_domains: Vec<PowerDomainSample>,
+    pub errors: Vec<CollectorError>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CacheInfo {
+    pub level: u32,
+    pub kind: String,
+    pub size_bytes: Option<u64>,
+    pub shared_cpu_list: Option<String>,
+}
+
+/// Static CPU inventory.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CpuInfo {
+    pub vendor: Option<String>,
+    pub model_name: Option<String>,
+    pub architecture: String,
+    pub family: Option<String>,
+    pub model: Option<String>,
+    pub stepping: Option<String>,
+    pub microcode: Option<String>,
+    pub physical_packages: u32,
+    pub physical_cores: u32,
+    pub logical_processors: u32,
+    pub threads_per_core: u32,
+    pub numa_nodes: Vec<u32>,
+    pub caches: Vec<CacheInfo>,
+    pub flags: Vec<String>,
+    pub virtualization_supported: bool,
+    pub frequency_driver: Option<String>,
+    pub governor: Option<String>,
+    pub min_frequency_hz: Option<f64>,
+    pub max_frequency_hz: Option<f64>,
+    /// Core classes the OS explicitly reports (none on most x86 systems).
+    pub core_classes: Vec<String>,
+}
+
+/// Read-only DMI/firmware inventory. Serial numbers are intentionally absent.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DmiInfo {
+    pub system_vendor: Option<String>,
+    pub system_model: Option<String>,
+    pub board_vendor: Option<String>,
+    pub board_name: Option<String>,
+    pub board_version: Option<String>,
+    pub bios_vendor: Option<String>,
+    pub bios_version: Option<String>,
+    pub bios_date: Option<String>,
+    pub boot_mode: Option<String>,
+}
+
+/// Operating-system inventory.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OsInfo {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub kernel: Option<String>,
+    pub architecture: String,
+    pub desktop: Option<String>,
+    pub session_type: Option<String>,
+    pub virtualization: Option<String>,
+    pub container: Option<String>,
+}
+
+/// Static inventory, collected once at startup (or on explicit refresh).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Inventory {
+    pub collected_at_ms: u64,
+    pub hostname_redacted: bool,
+    pub cpu: CpuInfo,
+    pub total_memory_bytes: u64,
+    pub gpus: Vec<GpuInfo>,
+    pub disks: Vec<DiskInfo>,
+    pub network: Vec<NetInfo>,
+    pub dmi: DmiInfo,
+    pub os: OsInfo,
+    pub uptime_s: f64,
+    pub sensor_chips: Vec<String>,
+    pub errors: Vec<CollectorError>,
+}

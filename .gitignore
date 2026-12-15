@@ -1,0 +1,81 @@
+# --- Rust / Cargo build output ---
+/target/
+**/target/
+*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+/coverage/
+/coverage.info
+/tarpaulin-report.*
+/grcov/
+
+# --- Benchmark and profiling artifacts ---
+/criterion/
+/bench-results/
+/perf.data*
+/flamegraph.svg
+*.folded
+
+# --- Core dumps ---
+core
+core.*
+vgcore.*
+
+# --- Runtime logs and databases ---
+*.log
+/logs/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+
+# --- Local application profiles and recordings ---
+/.hardwarescope/
+/hardwarescope-data/
+/recordings/
+*.hsrec
+
+# --- Local configuration overrides and secrets ---
+.env
+.env.*
+!.env.example
+*.local.toml
+/secrets/
+
+# --- Personal exports / screenshots ---
+/reports/local/
+/exports/
+/screenshots/private/
+*.hspng
+
+# --- Editor / OS metadata ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.iml
+
+# --- Local dependency caches ---
+/.cargo/
+/vendor-local/
+
+# --- Installer output ---
+/dist/
+/*.deb
+/*.rpm
+/*.AppImage
+/*.tar.gz
+
+# Intentionally committed:
+# - Cargo.lock (reproducible application builds)
+# - tests/fixtures/** (synthetic procfs/sysfs fixtures)
+# - docs assets and sanitized screenshots

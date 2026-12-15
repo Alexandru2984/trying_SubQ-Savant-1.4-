@@ -1,0 +1,77 @@
+# Architecture
+
+HardwareScope is one Cargo package with a `hardwarescope` library and a `hardwarescope`
+binary. The library contains everything that can be tested without a display server; the
+binary contains the GPUI workspace and the CLI dispatch.
+
+## Layers
+
+| Layer | Modules | Responsibility |
+| --- | --- | --- |
+| Platform access | `platform/linux/*` | Read-only kernel interfaces; parsing and unit normalization |
+| Domain model | `model/*` | Availability states, units, metrics, snapshots, inventory |
+| Collection orchestration | `inventory.rs` | Static inventory assembly and stateful `Sampler` |
+| Concurrency | `sampling.rs` | One worker thread, commands, bounded snapshot queue |
+| Retention & analysis | `history.rs`, `metrics.rs`, `alerts.rs` | Ring buffers, statistics, downsampling, flattening, thresholds |
+| Persistence | `storage.rs` | Versioned SQLite schema, batched recordings, benchmark results |
+| Output | `report.rs`, `benchmark.rs`, `cli.rs` | Sanitized reports, bounded workloads, headless commands |
+| Presentation | `app.rs`, `ui/*`, `ui_state.rs` | GPUI state and rendering; pure interface state |
+
+Dependencies point downward: collectors never import UI code, and the UI never reads `/proc`
+or `/sys` directly.
+
+## Data flow
+
+1. `collect_inventory()` runs once at startup (or on explicit refresh) and produces static
+   `Inventory` data.
+2. `SamplingEngine::start()` spawns one named worker thread that owns a `Sampler`.
+3. Every interval the worker gathers a `Snapshot`, each collector isolated from the others.
+4. Snapshots go through a bounded `sync_channel(4)`. If the consumer falls behind, the sample
+   is dropped and counted rather than buffered indefinitely.
+5. The GPUI ticker (foreground, 400 ms) drains the channel, keeps the latest snapshot, updates
+   bounded histories, sensor statistics, alert evaluation and optional recording, then
+   requests a redraw.
+6. Rendering reads only in-memory state.
+
+## Concurrency and lifecycle
+
+- Commands (`Pause`, `Resume`, `SetGpuPolicy`, `Shutdown`) travel on a separate channel.
+- `SamplingEngine::drop` sends `Shutdown` and joins the worker, so no collector outlives the
+  application.
+- Recording writers are finished on application shutdown; a session interrupted by a crash is
+  recovered as `interrupted` by the next database open.
+- Benchmarks run on a dedicated thread with `AtomicBool` cancellation and `AtomicU8` progress.
+  Results return through a channel polled by the UI ticker.
+- Exports run on a short-lived thread so a large session cannot freeze rendering.
+
+## Identity and stability
+
+- Device identity uses stable names or PCI addresses, never enumeration order alone.
+- Sensor identity is `chip:category:label`, with an occurrence suffix for genuinely identical
+  chips; hwmon directory numbers are never used as identity.
+- GPU history keys are PCI addresses, so adapter reordering does not mix series.
+
+## Bounded resources
+
+| Resource | Bound |
+| --- | --- |
+| Snapshot queue | 4 entries, oldest dropped |
+| Metric histories | 512 tracked metrics, 60-86,400 points each |
+| Alert history | 200 events |
+| Process rows rendered | Virtualized list over at most 1000 rows |
+| Sensor rows | Hardware-bound, capped at 400 rendered rows |
+| Recording buffer | Flushed in batches of 120 samples |
+| Benchmark duration | At most 120 s in the UI, hard-capped by `BenchmarkLimits` |
+| Benchmark memory | At most 64 MiB, checked against `MemAvailable` |
+| Benchmark file | At most 1 GiB configured, additionally checked against free space |
+
+## Deliberate simplifications
+
+- One window with pages instead of many windows.
+- One sampling worker instead of a thread per collector.
+- JSON settings instead of a settings table; SQLite only for history and benchmark results.
+- A typographic navigation marker system instead of mixed icon sets.
+- System fonts resolved at startup instead of bundled font assets.
+
+These follow the project principle: the simplest reliable implementation that satisfies the
+requirements.

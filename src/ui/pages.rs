@@ -1,0 +1,3101 @@
+//! Workspace pages. Each section is a page inside the single native window.
+
+use std::collections::HashSet;
+
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div,
+    prelude::*, px, uniform_list,
+};
+
+use hardwarescope::benchmark::Workload;
+use hardwarescope::history::SeriesPoint;
+use hardwarescope::model::snapshot::{DiskKind, ProcessSample, SensorCategory, SensorReading};
+use hardwarescope::model::{Availability, Unit};
+use hardwarescope::report::ReportFormat;
+use hardwarescope::ui_state::{Page, ProcessSort, SensorSort};
+
+use crate::app::HardwareScopeApp;
+use crate::ui::components::*;
+use crate::ui::theme::Theme;
+
+fn percent_text(value: Option<f64>) -> String {
+    value
+        .map(|value| format!("{value:.1} %"))
+        .unwrap_or_else(|| "unavailable".to_string())
+}
+
+fn availability_of(value: Option<f64>) -> Availability {
+    if value.is_some() {
+        Availability::Available
+    } else {
+        Availability::Unsupported
+    }
+}
+
+fn bytes_text(value: Option<u64>) -> String {
+    value
+        .map(|value| Unit::Bytes.format(value as f64))
+        .unwrap_or_else(|| "unavailable".to_string())
+}
+
+fn rate_text(value: Option<f64>) -> String {
+    value
+        .map(|value| Unit::BytesPerSecond.format(value))
+        .unwrap_or_else(|| "unavailable".to_string())
+}
+
+fn duration_text(seconds: f64) -> String {
+    Unit::Seconds.format(seconds)
+}
+
+impl HardwareScopeApp {
+    pub(crate) fn render_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        match self.view.page {
+            Page::Overview => self.page_overview(theme, cx).into_any_element(),
+            Page::Processor => self.page_processor(theme).into_any_element(),
+            Page::Graphics => self.page_graphics(theme).into_any_element(),
+            Page::Memory => self.page_memory(theme).into_any_element(),
+            Page::Motherboard => self.page_motherboard(theme).into_any_element(),
+            Page::Storage => self.page_storage(theme).into_any_element(),
+            Page::Sensors => self.page_sensors(theme, cx).into_any_element(),
+            Page::Power => self.page_power(theme).into_any_element(),
+            Page::Network => self.page_network(theme).into_any_element(),
+            Page::Processes => self.page_processes(theme, cx).into_any_element(),
+            Page::System => self.page_system(theme).into_any_element(),
+            Page::Benchmarks => self.page_benchmarks(theme, cx).into_any_element(),
+            Page::History => self.page_history(theme, cx).into_any_element(),
+            Page::Reports => self.page_reports(theme, cx).into_any_element(),
+            Page::Settings => self.page_settings(theme, cx).into_any_element(),
+        }
+    }
+
+    fn series(&self, id: &str) -> Vec<SeriesPoint> {
+        self.histories
+            .get(id)
+            .map(|history| history.downsample(140))
+            .unwrap_or_default()
+    }
+
+    fn memory_percent(&self) -> Option<f64> {
+        let memory = &self.snapshot.memory;
+        if memory.total_bytes == 0 {
+            return None;
+        }
+        memory
+            .used_bytes
+            .map(|used| used as f64 / memory.total_bytes as f64 * 100.0)
+    }
+
+    fn swap_percent(&self) -> Option<f64> {
+        let memory = &self.snapshot.memory;
+        if memory.swap_total_bytes == 0 {
+            return None;
+        }
+        memory
+            .swap_used_bytes
+            .map(|used| used as f64 / memory.swap_total_bytes as f64 * 100.0)
+    }
+
+    fn cpu_temperature(&self) -> (Option<f64>, Availability) {
+        let preferred = ["coretemp", "k10temp", "zenpower", "cpu_thermal", "acpitz"];
+        let mut best: Option<&SensorReading> = None;
+        for sensor in &self.snapshot.sensors {
+            if sensor.category != SensorCategory::Temperature {
+                continue;
+            }
+            let label = sensor.label.to_ascii_lowercase();
+            let relevant = preferred.contains(&sensor.chip.as_str())
+                || label.contains("package")
+                || label.contains("tctl")
+                || label.contains("tdie")
+                || sensor.label.starts_with("x86_pkg_temp");
+            if !relevant {
+                continue;
+            }
+            if best.is_none_or(|current| {
+                sensor.value.unwrap_or(f64::MIN) > current.value.unwrap_or(f64::MIN)
+            }) {
+                best = Some(sensor);
+            }
+        }
+        match best {
+            Some(sensor) => (sensor.value, sensor.availability),
+            None => (None, Availability::Unsupported),
+        }
+    }
+
+    fn aggregate_network(&self) -> (Option<f64>, Option<f64>) {
+        self.aggregate_network_for(&self.snapshot)
+    }
+
+    pub(crate) fn aggregate_network_for(
+        &self,
+        snapshot: &hardwarescope::model::snapshot::Snapshot,
+    ) -> (Option<f64>, Option<f64>) {
+        let physical: HashSet<&str> = self
+            .inventory
+            .network
+            .iter()
+            .filter(|interface| !interface.virtual_interface && interface.kind != "loopback")
+            .map(|interface| interface.name.as_str())
+            .collect();
+        let (mut rx, mut tx) = (0.0, 0.0);
+        let (mut has_rx, mut has_tx) = (false, false);
+        for sample in &snapshot.networks {
+            if !physical.contains(sample.name.as_str()) {
+                continue;
+            }
+            if let Some(value) = sample.rx_bytes_per_sec {
+                rx += value;
+                has_rx = true;
+            }
+            if let Some(value) = sample.tx_bytes_per_sec {
+                tx += value;
+                has_tx = true;
+            }
+        }
+        (has_rx.then_some(rx), has_tx.then_some(tx))
+    }
+
+    fn storage_utilization(&self) -> Option<f64> {
+        self.snapshot
+            .disks
+            .iter()
+            .filter_map(|disk| disk.utilization_percent)
+            .reduce(f64::max)
+    }
+
+    fn uptime_seconds(&self) -> f64 {
+        let elapsed = hardwarescope::model::unix_millis()
+            .saturating_sub(self.inventory.collected_at_ms) as f64
+            / 1000.0;
+        self.inventory.uptime_s + elapsed
+    }
+
+    fn temperature_text(&self, celsius: Option<f64>) -> String {
+        celsius
+            .map(|value| {
+                format!(
+                    "{:.1} {}",
+                    self.settings.temperature_unit.convert(value),
+                    self.settings.temperature_unit.symbol()
+                )
+            })
+            .unwrap_or_else(|| self.tr("common.unavailable").to_string())
+    }
+
+    fn size_text(&self, bytes: u64) -> String {
+        match self.settings.data_unit {
+            hardwarescope::config::DataUnit::Binary => Unit::Bytes.format(bytes as f64),
+            hardwarescope::config::DataUnit::Decimal => {
+                hardwarescope::model::units::format_bytes_decimal(bytes as f64)
+            }
+        }
+    }
+
+    fn panel_with(
+        &self,
+        theme: &Theme,
+        title: &'static str,
+        hint: Option<String>,
+        body: impl IntoElement,
+    ) -> impl IntoElement {
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(card_header(theme, title, hint))
+            .child(body)
+    }
+
+    fn kv_panel(
+        &self,
+        theme: &Theme,
+        title: &'static str,
+        rows: Vec<(&'static str, String, bool)>,
+    ) -> impl IntoElement {
+        let mut grid = div().flex().flex_wrap().gap_x_6();
+        for (key, value, mono) in rows {
+            grid = grid.child(
+                div()
+                    .w(px(280.0))
+                    .flex_1()
+                    .min_w(px(220.0))
+                    .child(kv(theme, key, value, mono)),
+            );
+        }
+        self.panel_with(theme, title, None, grid)
+    }
+
+    fn chart_card(
+        &self,
+        theme: &Theme,
+        title: &'static str,
+        series: Vec<(Vec<SeriesPoint>, Rgba)>,
+        legend: Vec<(&'static str, Rgba)>,
+    ) -> impl IntoElement {
+        let mut legend_row = div().flex().items_center().gap_3();
+        for (label, color) in legend {
+            legend_row = legend_row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().size(px(5.0)).rounded_full().bg(color))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(label),
+                    ),
+            );
+        }
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .flex_1()
+            .min_w(px(320.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_title(theme, title))
+                    .child(legend_row),
+            )
+            .child(multi_line_chart(theme, series, 110.0))
+    }
+
+    // ---------------------------------------------------------------- Overview
+
+    fn page_overview(&self, theme: &Theme, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (cpu_temp, cpu_temp_availability) = self.cpu_temperature();
+        let gpu = self.snapshot.gpus.first();
+        let (rx, tx) = self.aggregate_network();
+        let battery = self.snapshot.batteries.first();
+        let memory_percent = self.memory_percent();
+        let swap_percent = self.swap_percent();
+        let uptime = self.uptime_seconds();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.overview"),
+                self.tr("app.tagline"),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.cpu_usage"),
+                        percent_text(self.snapshot.cpu.total_usage_percent),
+                        availability_of(self.snapshot.cpu.total_usage_percent),
+                        theme.chart_cpu,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.cpu_temperature"),
+                        self.temperature_text(cpu_temp),
+                        cpu_temp_availability,
+                        theme.danger,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.cpu_frequency"),
+                        self.snapshot
+                            .cpu
+                            .average_frequency_hz
+                            .map(|v| Unit::Hertz.format(v))
+                            .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
+                        availability_of(self.snapshot.cpu.average_frequency_hz),
+                        theme.chart_cpu,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.memory_usage"),
+                        percent_text(memory_percent),
+                        availability_of(memory_percent),
+                        theme.chart_memory,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.swap_usage"),
+                        percent_text(swap_percent),
+                        availability_of(swap_percent),
+                        theme.chart_memory,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.gpu_usage"),
+                        percent_text(gpu.and_then(|gpu| gpu.utilization_percent)),
+                        availability_of(gpu.and_then(|gpu| gpu.utilization_percent)),
+                        theme.chart_gpu,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.gpu_temperature"),
+                        self.temperature_text(gpu.and_then(|gpu| gpu.temperature_c)),
+                        availability_of(gpu.and_then(|gpu| gpu.temperature_c)),
+                        theme.chart_gpu,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.gpu_power"),
+                        gpu.and_then(|gpu| gpu.power_watts)
+                            .map(|v| Unit::Watts.format(v))
+                            .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
+                        availability_of(gpu.and_then(|gpu| gpu.power_watts)),
+                        theme.chart_gpu,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.network"),
+                        format!("↓ {}  ↑ {}", rate_text(rx), rate_text(tx)),
+                        availability_of(rx.or(tx)),
+                        theme.chart_rx,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.storage_activity"),
+                        percent_text(self.storage_utilization()),
+                        availability_of(self.storage_utilization()),
+                        theme.chart_disk,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.battery"),
+                        battery
+                            .and_then(|battery| battery.capacity_percent)
+                            .map(|value| format!("{value:.0} %"))
+                            .unwrap_or_else(|| self.tr("common.unavailable").to_string()),
+                        availability_of(battery.and_then(|battery| battery.capacity_percent)),
+                        theme.warning,
+                    ))
+                    .child(stat_card(
+                        theme,
+                        self.tr("overview.uptime"),
+                        duration_text(uptime),
+                        Availability::Available,
+                        theme.success,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(self.chart_card(
+                        theme,
+                        self.tr("overview.chart_cpu"),
+                        vec![(self.series("cpu.usage.total"), theme.chart_cpu)],
+                        vec![("CPU %", theme.chart_cpu)],
+                    ))
+                    .child(self.chart_card(
+                        theme,
+                        self.tr("overview.chart_memory"),
+                        vec![(self.series("memory.usage.percent"), theme.chart_memory)],
+                        vec![("MEM %", theme.chart_memory)],
+                    )),
+            )
+            .child(self.chart_card(
+                theme,
+                self.tr("overview.chart_network"),
+                vec![
+                    (self.series("network.aggregate.rx"), theme.chart_rx),
+                    (self.series("network.aggregate.tx"), theme.chart_tx),
+                ],
+                vec![("RX", theme.chart_rx), ("TX", theme.chart_tx)],
+            ))
+            .child(self.hardware_summary(theme))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("overview.unavailable_hint")),
+            )
+    }
+
+    fn hardware_summary(&self, theme: &Theme) -> impl IntoElement {
+        let cpu = &self.inventory.cpu;
+        let gpu_names = if self.inventory.gpus.is_empty() {
+            self.tr("overview.no_gpu").to_string()
+        } else {
+            self.inventory
+                .gpus
+                .iter()
+                .map(|gpu| gpu.name.clone())
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        let storage_devices: Vec<_> = self
+            .inventory
+            .disks
+            .iter()
+            .filter(|disk| disk.kind == DiskKind::Physical)
+            .collect();
+        let storage_capacity: u64 = storage_devices
+            .iter()
+            .filter_map(|disk| disk.size_bytes)
+            .sum();
+        let physical_interfaces: Vec<&str> = self
+            .inventory
+            .network
+            .iter()
+            .filter(|interface| !interface.virtual_interface)
+            .map(|interface| interface.name.as_str())
+            .collect();
+        let drivers: Vec<String> = self
+            .inventory
+            .gpus
+            .iter()
+            .filter_map(|gpu| gpu.driver.clone())
+            .collect();
+        let mut sensor_chips = self.inventory.sensor_chips.clone();
+        sensor_chips.sort();
+        sensor_chips.dedup();
+        sensor_chips.truncate(3);
+        let entries = [
+            (
+                self.tr("nav.processor"),
+                cpu.model_name
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".to_string()),
+                format!(
+                    "{} cores · {} threads",
+                    cpu.physical_cores, cpu.logical_processors
+                ),
+            ),
+            (
+                self.tr("nav.memory"),
+                self.size_text(self.inventory.total_memory_bytes),
+                format!(
+                    "{} available · swap {}",
+                    self.size_text(self.snapshot.memory.available_bytes.unwrap_or(0)),
+                    self.size_text(self.snapshot.memory.swap_total_bytes)
+                ),
+            ),
+            (
+                self.tr("nav.graphics"),
+                gpu_names,
+                if drivers.is_empty() {
+                    format!("{} adapters", self.inventory.gpus.len())
+                } else {
+                    format!(
+                        "{} adapters · {}",
+                        self.inventory.gpus.len(),
+                        drivers.join(", ")
+                    )
+                },
+            ),
+            (
+                self.tr("nav.storage"),
+                format!("{} physical devices", storage_devices.len()),
+                self.size_text(storage_capacity),
+            ),
+            (
+                self.tr("nav.network"),
+                format!("{} physical interfaces", physical_interfaces.len()),
+                if physical_interfaces.is_empty() {
+                    "unavailable".to_string()
+                } else {
+                    physical_interfaces.join(", ")
+                },
+            ),
+            (
+                self.tr("nav.sensors"),
+                format!("{} hwmon chips", self.inventory.sensor_chips.len()),
+                sensor_chips.join(", "),
+            ),
+        ];
+        let mut grid = div().flex().flex_wrap().gap_3();
+        for (label, value, detail) in entries {
+            grid = grid.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .flex_1()
+                    .min_w(px(220.0))
+                    .bg(theme.surface_alt)
+                    .rounded_md()
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .text_ellipsis()
+                            .child(value),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_muted)
+                            .text_ellipsis()
+                            .child(detail),
+                    ),
+            );
+        }
+        self.panel_with(theme, self.tr("overview.hardware_summary"), None, grid)
+    }
+
+    // --------------------------------------------------------------- Processor
+
+    fn page_processor(&self, theme: &Theme) -> impl IntoElement {
+        let cpu = &self.inventory.cpu;
+        let rows = vec![
+            (
+                self.tr("cpu.model"),
+                cpu.model_name
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                self.tr("cpu.vendor"),
+                cpu.vendor.clone().unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (self.tr("cpu.architecture"), cpu.architecture.clone(), true),
+            (
+                self.tr("cpu.family"),
+                cpu.family.clone().unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                self.tr("cpu.model_id"),
+                cpu.model.clone().unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                self.tr("cpu.stepping"),
+                cpu.stepping.clone().unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                self.tr("cpu.microcode"),
+                cpu.microcode
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                self.tr("cpu.packages"),
+                cpu.physical_packages.to_string(),
+                false,
+            ),
+            (self.tr("cpu.cores"), cpu.physical_cores.to_string(), false),
+            (
+                self.tr("cpu.logical_processors"),
+                cpu.logical_processors.to_string(),
+                false,
+            ),
+            (
+                self.tr("cpu.threads_per_core"),
+                cpu.threads_per_core.to_string(),
+                false,
+            ),
+            (
+                self.tr("cpu.numa_nodes"),
+                if cpu.numa_nodes.is_empty() {
+                    "unavailable".into()
+                } else {
+                    cpu.numa_nodes
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                },
+                true,
+            ),
+            (
+                self.tr("cpu.frequency_driver"),
+                cpu.frequency_driver
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                self.tr("cpu.governor"),
+                cpu.governor.clone().unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                self.tr("cpu.min_frequency"),
+                cpu.min_frequency_hz
+                    .map(|v| Unit::Hertz.format(v))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                self.tr("cpu.max_frequency"),
+                cpu.max_frequency_hz
+                    .map(|v| Unit::Hertz.format(v))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                self.tr("cpu.virtualization"),
+                if cpu.virtualization_supported {
+                    "yes".into()
+                } else {
+                    "unavailable".into()
+                },
+                false,
+            ),
+        ];
+        let cache_rows = if cpu.caches.is_empty() {
+            empty_state(theme, "No cache hierarchy reported").into_any_element()
+        } else {
+            let mut list = div().flex().flex_col();
+            for cache in &cpu.caches {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .py_1()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .w(px(70.0))
+                                .font_family(theme.mono_font.clone())
+                                .text_size(px(11.0))
+                                .text_color(theme.accent)
+                                .child(format!("L{}-{}", cache.level, cache.kind)),
+                        )
+                        .child(
+                            div()
+                                .w(px(100.0))
+                                .font_family(theme.mono_font.clone())
+                                .text_size(px(11.0))
+                                .text_color(theme.text)
+                                .child(
+                                    cache
+                                        .size_bytes
+                                        .map(|size| Unit::Bytes.format(size as f64))
+                                        .unwrap_or_else(|| "unavailable".into()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.text_faint)
+                                .child(format!(
+                                    "shared: {}",
+                                    cache
+                                        .shared_cpu_list
+                                        .clone()
+                                        .unwrap_or_else(|| "unavailable".into())
+                                )),
+                        ),
+                );
+            }
+            list.into_any_element()
+        };
+
+        let mut cores = div().flex().flex_col().gap_2();
+        for core in &self.snapshot.cpu.per_core {
+            let value = core.usage_percent;
+            cores = cores.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted)
+                            .child(format!("CPU {}", core.id)),
+                    )
+                    .child(div().flex_1().child(bar(
+                        theme,
+                        value.map(|value| value / 100.0),
+                        theme.chart_cpu,
+                    )))
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .text_right()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .child(percent_text(value)),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.0))
+                            .text_right()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(
+                                core.frequency_hz
+                                    .map(|v| Unit::Hertz.format(v))
+                                    .unwrap_or_default(),
+                            ),
+                    ),
+            );
+        }
+
+        let flags = if cpu.flags.is_empty() {
+            "unavailable".to_string()
+        } else {
+            format!(
+                "{} ({} total)",
+                cpu.flags
+                    .iter()
+                    .take(48)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                cpu.flags.len()
+            )
+        };
+        let load = &self.snapshot.cpu.load_average;
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.processor"),
+                self.tr("cpu.average_frequency_note"),
+            ))
+            .child(self.kv_panel(theme, "cpu.model", rows))
+            .child(self.panel_with(theme, "cpu.cache", None, cache_rows))
+            .child(self.panel_with(
+                theme,
+                "cpu.per_core",
+                Some(format!(
+                    "avg {}",
+                    percent_text(self.snapshot.cpu.total_usage_percent)
+                )),
+                cores,
+            ))
+            .child(
+                self.panel_with(
+                    theme,
+                    "cpu.load_average",
+                    None,
+                    div()
+                        .flex()
+                        .gap_6()
+                        .child(kv_value(theme, "1 min", format!("{:.2}", load.one)))
+                        .child(kv_value(theme, "5 min", format!("{:.2}", load.five)))
+                        .child(kv_value(theme, "15 min", format!("{:.2}", load.fifteen)))
+                        .child(kv_value(
+                            theme,
+                            "runnable",
+                            load.runnable
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "threads",
+                            load.total_threads
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "unavailable".into()),
+                        )),
+                ),
+            )
+            .child(
+                self.panel_with(
+                    theme,
+                    "cpu.flags",
+                    None,
+                    div()
+                        .font_family(theme.mono_font.clone())
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted)
+                        .child(flags),
+                ),
+            )
+    }
+
+    // ---------------------------------------------------------------- Graphics
+
+    fn page_graphics(&self, theme: &Theme) -> impl IntoElement {
+        let mut list = div().flex().flex_col().gap_4();
+        if self.inventory.gpus.is_empty() {
+            list = list.child(empty_state(theme, self.tr("gpu.no_adapters")));
+        }
+        for gpu in &self.inventory.gpus {
+            let sample = self.snapshot.gpus.iter().find(|sample| sample.id == gpu.id);
+            let rows = vec![
+                (
+                    "gpu.driver",
+                    gpu.driver.clone().unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "gpu.driver_version",
+                    gpu.driver_version
+                        .clone()
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "gpu.dedicated_memory",
+                    bytes_text(gpu.dedicated_memory_bytes),
+                    false,
+                ),
+                (
+                    "gpu.shared_memory",
+                    bytes_text(gpu.shared_memory_bytes),
+                    false,
+                ),
+                (
+                    "gpu.pcie_link",
+                    gpu.pcie_link
+                        .clone()
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "gpu.performance_state",
+                    sample
+                        .and_then(|s| s.performance_state.clone())
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "gpu.graphics_clock",
+                    sample
+                        .and_then(|s| s.graphics_clock_hz)
+                        .map(|v| Unit::Hertz.format(v))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "gpu.memory_clock",
+                    sample
+                        .and_then(|s| s.memory_clock_hz)
+                        .map(|v| Unit::Hertz.format(v))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "gpu.temperature",
+                    self.temperature_text(sample.and_then(|s| s.temperature_c)),
+                    false,
+                ),
+                (
+                    "gpu.hotspot",
+                    self.temperature_text(sample.and_then(|s| s.hotspot_c)),
+                    false,
+                ),
+                (
+                    "gpu.memory_temperature",
+                    self.temperature_text(sample.and_then(|s| s.memory_temperature_c)),
+                    false,
+                ),
+                (
+                    "gpu.power",
+                    sample
+                        .and_then(|s| s.power_watts)
+                        .map(|v| Unit::Watts.format(v))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "gpu.fan",
+                    sample
+                        .and_then(|s| s.fan_rpm)
+                        .map(|v| Unit::Rpm.format(v))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "gpu.vram",
+                    sample
+                        .and_then(|s| s.vram_used_bytes.zip(s.vram_total_bytes))
+                        .map(|(used, total)| {
+                            format!("{} / {}", bytes_text(Some(used)), bytes_text(Some(total)))
+                        })
+                        .unwrap_or_else(|| "unavailable".into()),
+                    false,
+                ),
+            ];
+            let utilization = sample.and_then(|s| s.utilization_percent);
+            let memory_utilization = sample.and_then(|s| s.memory_utilization_percent);
+            list = list.child(
+                panel(theme)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(gpu.name.clone()),
+                                    )
+                                    .child(badge(theme, gpu.vendor.as_str(), theme.accent)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_faint)
+                                    .child(gpu.id.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_5()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .text_size(px(10.0))
+                                            .text_color(theme.text_muted)
+                                            .child("GPU")
+                                            .child(percent_text(utilization)),
+                                    )
+                                    .child(bar(
+                                        theme,
+                                        utilization.map(|v| v / 100.0),
+                                        theme.chart_gpu,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .text_size(px(10.0))
+                                            .text_color(theme.text_muted)
+                                            .child("MEM")
+                                            .child(percent_text(memory_utilization)),
+                                    )
+                                    .child(bar(
+                                        theme,
+                                        memory_utilization.map(|v| v / 100.0),
+                                        theme.chart_memory,
+                                    )),
+                            ),
+                    )
+                    .child(self.kv_panel_inner(theme, rows)),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.graphics"),
+                self.tr("gpu.wake_policy_note"),
+            ))
+            .child(list)
+    }
+
+    fn kv_panel_inner(
+        &self,
+        theme: &Theme,
+        rows: Vec<(&'static str, String, bool)>,
+    ) -> impl IntoElement {
+        let mut grid = div().flex().flex_wrap().gap_x_6();
+        for (key, value, mono) in rows {
+            grid = grid.child(
+                div()
+                    .w(px(260.0))
+                    .flex_1()
+                    .min_w(px(210.0))
+                    .child(kv(theme, key, value, mono)),
+            );
+        }
+        grid
+    }
+
+    // ------------------------------------------------------------------ Memory
+
+    fn page_memory(&self, theme: &Theme) -> impl IntoElement {
+        let memory = &self.snapshot.memory;
+        let percent = self.memory_percent();
+        let rows = vec![
+            ("memory.total", self.size_text(memory.total_bytes), false),
+            (
+                "memory.available",
+                bytes_text(memory.available_bytes),
+                false,
+            ),
+            ("memory.used", bytes_text(memory.used_bytes), false),
+            ("memory.free", bytes_text(memory.free_bytes), false),
+            ("memory.cached", bytes_text(memory.cached_bytes), false),
+            ("memory.buffers", bytes_text(memory.buffers_bytes), false),
+            ("memory.shared", bytes_text(memory.shared_bytes), false),
+            (
+                "memory.reclaimable",
+                bytes_text(memory.reclaimable_bytes),
+                false,
+            ),
+            (
+                "memory.swap_total",
+                self.size_text(memory.swap_total_bytes),
+                false,
+            ),
+            (
+                "memory.swap_used",
+                bytes_text(memory.swap_used_bytes),
+                false,
+            ),
+            (
+                "memory.swap_activity",
+                format!(
+                    "in {} · out {}",
+                    rate_text(memory.swap_in_bytes_per_sec),
+                    rate_text(memory.swap_out_bytes_per_sec)
+                ),
+                true,
+            ),
+            (
+                "memory.pressure_some",
+                memory
+                    .pressure_some_avg10
+                    .map(|v| format!("{v:.2} %"))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "memory.pressure_full",
+                memory
+                    .pressure_full_avg10
+                    .map(|v| format!("{v:.2} %"))
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.memory"),
+                self.tr("memory.available_definition"),
+            ))
+            .child(
+                panel(theme)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .child(section_title(theme, "Physical memory"))
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text)
+                                    .child(percent_text(percent)),
+                            ),
+                    )
+                    .child(bar(theme, percent.map(|v| v / 100.0), theme.chart_memory))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .child(section_title(theme, "Swap"))
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text)
+                                    .child(percent_text(self.swap_percent())),
+                            ),
+                    )
+                    .child(bar(
+                        theme,
+                        self.swap_percent().map(|v| v / 100.0),
+                        theme.warning,
+                    )),
+            )
+            .child(self.kv_panel(theme, "memory.total", rows))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("memory.pressure_definition")),
+            )
+    }
+
+    // ------------------------------------------------------------- Motherboard
+
+    fn page_motherboard(&self, theme: &Theme) -> impl IntoElement {
+        let dmi = &self.inventory.dmi;
+        let rows = vec![
+            (
+                "system.manufacturer",
+                dmi.system_vendor
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.model",
+                dmi.system_model
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.board",
+                dmi.board_name
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.board_version",
+                dmi.board_version
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.bios",
+                dmi.bios_vendor
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.firmware_version",
+                dmi.bios_version
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "system.firmware_date",
+                dmi.bios_date
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "system.boot_mode",
+                dmi.boot_mode
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(theme, self.tr("nav.motherboard"), "DMI/SMBIOS fields are read from /sys/class/dmi/id. Serial numbers and machine identifiers are never read."))
+            .child(self.kv_panel(theme, "system.board", rows))
+            .child(self.panel_with(
+                theme,
+                "nav.graphics",
+                None,
+                {
+                    let mut list = div().flex().flex_col();
+                    for gpu in &self.inventory.gpus {
+                        list = list.child(
+                            div().flex().items_center().gap_3().py_1().border_b_1().border_color(theme.border)
+                                .child(div().font_family(theme.mono_font.clone()).text_size(px(10.5)).text_color(theme.accent).child(gpu.id.clone()))
+                                .child(div().text_size(px(11.0)).text_color(theme.text).child(gpu.name.clone()))
+                                .child(div().text_size(px(10.0)).text_color(theme.text_faint).child(gpu.driver.clone().unwrap_or_else(|| "driver unavailable".into()))),
+                        );
+                    }
+                    list
+                },
+            ))
+    }
+
+    // ----------------------------------------------------------------- Storage
+
+    fn page_storage(&self, theme: &Theme) -> impl IntoElement {
+        let mut list = div().flex().flex_col().gap_4();
+        let physical: Vec<_> = self
+            .inventory
+            .disks
+            .iter()
+            .filter(|disk| {
+                matches!(
+                    disk.kind,
+                    DiskKind::Physical | DiskKind::DeviceMapper | DiskKind::SoftwareRaid
+                )
+            })
+            .take(16)
+            .collect();
+        if physical.is_empty() {
+            list = list.child(empty_state(theme, self.tr("storage.no_devices")));
+        }
+        for disk in physical {
+            let activity = self
+                .snapshot
+                .disks
+                .iter()
+                .find(|sample| sample.name == disk.name);
+            let mounts = disk
+                .filesystems
+                .iter()
+                .map(|filesystem| {
+                    format!(
+                        "{} ({})",
+                        filesystem.mount_point,
+                        filesystem.fs_type.clone().unwrap_or_else(|| "?".into())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let rows = vec![
+                (
+                    "storage.model",
+                    disk.model.clone().unwrap_or_else(|| "unavailable".into()),
+                    false,
+                ),
+                (
+                    "storage.transport",
+                    disk.transport
+                        .clone()
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                ("storage.capacity", bytes_text(disk.size_bytes), false),
+                (
+                    "storage.block_size",
+                    format!(
+                        "logical {} · physical {}",
+                        disk.logical_block_size
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "?".into()),
+                        disk.physical_block_size
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "?".into())
+                    ),
+                    true,
+                ),
+                (
+                    "storage.rotational",
+                    disk.rotational
+                        .map(|v| {
+                            if v {
+                                "storage.hard_disk"
+                            } else {
+                                "storage.solid_state"
+                            }
+                        })
+                        .map(|key| self.tr(key).to_string())
+                        .unwrap_or_else(|| "unavailable".into()),
+                    false,
+                ),
+                (
+                    "storage.read_only",
+                    disk.read_only
+                        .map(|v| {
+                            if v {
+                                "yes".to_string()
+                            } else {
+                                "no".to_string()
+                            }
+                        })
+                        .unwrap_or_else(|| "unavailable".into()),
+                    false,
+                ),
+                (
+                    "storage.read",
+                    rate_text(activity.and_then(|a| a.read_bytes_per_sec)),
+                    true,
+                ),
+                (
+                    "storage.write",
+                    rate_text(activity.and_then(|a| a.write_bytes_per_sec)),
+                    true,
+                ),
+                (
+                    "storage.iops",
+                    format!(
+                        "{} / {}",
+                        activity
+                            .and_then(|a| a.read_iops)
+                            .map(|v| format!("{v:.0}"))
+                            .unwrap_or_else(|| "unavailable".into()),
+                        activity
+                            .and_then(|a| a.write_iops)
+                            .map(|v| format!("{v:.0}"))
+                            .unwrap_or_else(|| "unavailable".into())
+                    ),
+                    true,
+                ),
+                (
+                    "storage.latency",
+                    activity
+                        .and_then(|a| a.average_latency_ms)
+                        .map(|v| format!("{v:.2} ms"))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "storage.queue_depth",
+                    activity
+                        .and_then(|a| a.queue_depth)
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "storage.mounts",
+                    if mounts.is_empty() {
+                        "unmounted".into()
+                    } else {
+                        mounts
+                    },
+                    false,
+                ),
+            ];
+            let utilization = activity.and_then(|a| a.utilization_percent);
+            list = list.child(
+                panel(theme)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child(disk.name.clone()),
+                                    )
+                                    .child(badge(theme, format!("{:?}", disk.kind), theme.accent)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_faint)
+                                    .child(disk.firmware.clone().unwrap_or_default()),
+                            ),
+                    )
+                    .child(bar(theme, utilization.map(|v| v / 100.0), theme.chart_disk))
+                    .child(self.kv_panel_inner(theme, rows)),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.storage"),
+                self.tr("storage.activity_note"),
+            ))
+            .child(list)
+    }
+
+    // ----------------------------------------------------------------- Sensors
+
+    fn page_sensors(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = self.view.visible_sensors(&self.snapshot.sensors);
+        let favorites_only = self.view.favorites_only;
+        let show_hidden = self.view.show_hidden;
+        let sort = self.view.sensor_sort;
+
+        let toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(chip(
+                theme,
+                self.tr("sensors.favorites_only"),
+                favorites_only,
+                cx.listener(|app, _, _, cx| {
+                    app.view.favorites_only = !app.view.favorites_only;
+                    cx.notify();
+                }),
+            ))
+            .child(chip(
+                theme,
+                self.tr("sensors.show_hidden"),
+                show_hidden,
+                cx.listener(|app, _, _, cx| {
+                    app.view.show_hidden = !app.view.show_hidden;
+                    cx.notify();
+                }),
+            ))
+            .child(div().w(px(8.0)))
+            .child(chip(
+                theme,
+                "CHIP",
+                sort == SensorSort::Chip,
+                cx.listener(|app, _, _, cx| {
+                    app.view.sensor_sort = SensorSort::Chip;
+                    cx.notify();
+                }),
+            ))
+            .child(chip(
+                theme,
+                "LABEL",
+                sort == SensorSort::Label,
+                cx.listener(|app, _, _, cx| {
+                    app.view.sensor_sort = SensorSort::Label;
+                    cx.notify();
+                }),
+            ))
+            .child(chip(
+                theme,
+                "TYPE",
+                sort == SensorSort::Category,
+                cx.listener(|app, _, _, cx| {
+                    app.view.sensor_sort = SensorSort::Category;
+                    cx.notify();
+                }),
+            ))
+            .child(chip(
+                theme,
+                "VALUE",
+                sort == SensorSort::Value,
+                cx.listener(|app, _, _, cx| {
+                    app.view.sensor_sort = SensorSort::Value;
+                    cx.notify();
+                }),
+            ))
+            .child(div().w(px(8.0)))
+            .child(chip(
+                theme,
+                self.tr("sensors.reset_statistics"),
+                false,
+                cx.listener(|app, _, _, cx| {
+                    app.reset_sensor_stats();
+                    cx.notify();
+                }),
+            ));
+
+        let mut table = div().flex().flex_col().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border_strong)
+                .text_size(px(9.5))
+                .text_color(theme.text_faint)
+                .child(div().w(px(12.0)))
+                .child(div().w(px(190.0)).child(self.tr("sensors.sensor")))
+                .child(div().w(px(110.0)).child(self.tr("sensors.chip")))
+                .child(div().w(px(86.0)).child(self.tr("common.current")))
+                .child(div().w(px(110.0)).child(self.tr("common.status")))
+                .child(div().flex_1().child(format!(
+                    "{} / {} / {}",
+                    self.tr("common.min"),
+                    self.tr("common.max"),
+                    self.tr("common.avg")
+                )))
+                .child(div().w(px(50.0))),
+        );
+        if visible.is_empty() {
+            table = table.child(empty_state(theme, self.tr("sensors.no_sensors")));
+        }
+        for sensor in visible.iter().take(400) {
+            table = table.child(self.sensor_row(theme, sensor, cx));
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(page_header(theme, self.tr("nav.sensors"), "Values are normalized from hwmon/thermal interfaces. Unavailable readings are never displayed as zero."))
+            .child(toolbar)
+            .child(panel(theme).px_4().py_2().child(table))
+    }
+
+    fn sensor_row(
+        &self,
+        theme: &Theme,
+        sensor: &SensorReading,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let stats = self.sensor_stats.get(&sensor.id);
+        let favorite = self.view.is_favorite(&sensor.id);
+        let hidden = self.view.is_hidden(&sensor.id);
+        let id_favorite = sensor.id.clone();
+        let id_hidden = sensor.id.clone();
+        let format_stat = |value: Option<f64>| {
+            value
+                .map(|value| sensor.unit.format(value))
+                .unwrap_or_default()
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .py_1p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .id(SharedString::from(format!("fav-{}", sensor.id)))
+                    .size(px(10.0))
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .bg(if favorite {
+                        theme.accent
+                    } else {
+                        theme.surface_alt
+                    })
+                    .border_1()
+                    .border_color(theme.border_strong)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.toggle_favorite(&id_favorite);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .w(px(190.0))
+                    .min_w_0()
+                    .text_size(px(11.5))
+                    .text_color(if hidden { theme.text_faint } else { theme.text })
+                    .text_ellipsis()
+                    .child(sensor.label.clone()),
+            )
+            .child(
+                div()
+                    .w(px(110.0))
+                    .min_w_0()
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(10.0))
+                    .text_color(theme.text_faint)
+                    .text_ellipsis()
+                    .child(sensor.chip.clone()),
+            )
+            .child(
+                div()
+                    .w(px(86.0))
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(11.0))
+                    .text_color(theme.text)
+                    .child(
+                        sensor
+                            .value
+                            .map(|value| sensor.unit.format(value))
+                            .unwrap_or_default(),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(110.0))
+                    .child(availability_badge(theme, sensor.availability)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(format!(
+                        "{} / {} / {}",
+                        format_stat(stats.and_then(|stats| stats.min)),
+                        format_stat(stats.and_then(|stats| stats.max)),
+                        format_stat(stats.and_then(|stats| stats.average()))
+                    )),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("hide-{}", sensor.id)))
+                    .w(px(50.0))
+                    .text_size(px(9.5))
+                    .font_family(theme.mono_font.clone())
+                    .cursor_pointer()
+                    .text_color(if hidden {
+                        theme.warning
+                    } else {
+                        theme.text_faint
+                    })
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.toggle_hidden(&id_hidden);
+                        cx.notify();
+                    }))
+                    .child(if hidden { "SHOW" } else { "HIDE" }),
+            )
+    }
+
+    // ------------------------------------------------------------------- Power
+
+    fn page_power(&self, theme: &Theme) -> impl IntoElement {
+        let mut batteries = div().flex().flex_col().gap_4();
+        if self.snapshot.batteries.is_empty() {
+            batteries = batteries.child(empty_state(theme, self.tr("power.no_battery")));
+        }
+        for battery in &self.snapshot.batteries {
+            let rows = vec![
+                ("power.status", battery.status.clone(), false),
+                (
+                    "power.charge",
+                    battery
+                        .capacity_percent
+                        .map(|v| format!("{v:.1} %"))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "power.health_estimate",
+                    battery
+                        .health_percent_estimate
+                        .map(|v| format!("{v:.1} %"))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "power.remaining_time_estimate",
+                    battery
+                        .time_remaining_s
+                        .map(duration_text)
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "power.power_draw",
+                    battery
+                        .power_w
+                        .map(|v| Unit::Watts.format(v))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "power.voltage",
+                    battery
+                        .voltage_v
+                        .map(|v| Unit::Volts.format(v))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "power.current",
+                    battery
+                        .current_a
+                        .map(|v| Unit::Amperes.format(v))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "power.cycles",
+                    battery
+                        .cycle_count
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "power.ac_adapter",
+                    battery
+                        .ac_online
+                        .map(|online| {
+                            if online {
+                                self.tr("power.online").to_string()
+                            } else {
+                                self.tr("power.offline").to_string()
+                            }
+                        })
+                        .unwrap_or_else(|| "unavailable".into()),
+                    false,
+                ),
+                (
+                    "power.energy",
+                    format!(
+                        "{:.2} Wh / {:.2} Wh (design {:.2} Wh)",
+                        battery.energy_now_wh.unwrap_or(0.0),
+                        battery.energy_full_wh.unwrap_or(0.0),
+                        battery.design_wh.unwrap_or(0.0)
+                    ),
+                    false,
+                ),
+            ];
+            batteries = batteries.child(
+                panel(theme)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(battery.name.clone()),
+                            )
+                            .child(availability_badge(theme, Availability::Available)),
+                    )
+                    .child(bar(
+                        theme,
+                        battery.capacity_percent.map(|v| v / 100.0),
+                        theme.success,
+                    ))
+                    .child(self.kv_panel_inner(theme, rows)),
+            );
+        }
+
+        let mut rapl = div().flex().flex_col();
+        if self.snapshot.power_domains.is_empty() {
+            rapl = rapl.child(empty_state(theme, self.tr("power.no_rapl")));
+        }
+        for domain in &self.snapshot.power_domains {
+            rapl = rapl.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .text_color(theme.text)
+                            .child(domain.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted)
+                            .child(
+                                domain
+                                    .average_power_w
+                                    .map(|v| Unit::Watts.format(v))
+                                    .unwrap_or_else(|| "unavailable".into()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.0))
+                            .child(availability_badge(theme, domain.availability)),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.power"),
+                self.tr("power.estimate_note"),
+            ))
+            .child(batteries)
+            .child(self.panel_with(theme, "power.rapl_domains", None, rapl))
+    }
+
+    // ----------------------------------------------------------------- Network
+
+    fn page_network(&self, theme: &Theme) -> impl IntoElement {
+        let (rx, tx) = self.aggregate_network();
+        let mut table = div().flex().flex_col();
+        if self.snapshot.networks.is_empty() {
+            table = table.child(empty_state(theme, self.tr("network.no_interfaces")));
+        }
+        for sample in &self.snapshot.networks {
+            let info = self
+                .inventory
+                .network
+                .iter()
+                .find(|info| info.name == sample.name);
+            let kind_key = match info.map(|info| info.kind.as_str()) {
+                Some("wifi") => "network.wifi",
+                Some("ethernet") => "network.ethernet",
+                Some("loopback") => "network.loopback",
+                Some("vpn") => "network.vpn",
+                Some("container") => "network.container",
+                Some("bridge") => "network.bridge",
+                _ => "network.unknown",
+            };
+            table = table.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(11.0))
+                            .text_color(theme.text)
+                            .child(sample.name.clone()),
+                    )
+                    .child(div().w(px(90.0)).child(badge(
+                        theme,
+                        self.tr(kind_key),
+                        if info.map(|i| i.virtual_interface).unwrap_or(false) {
+                            theme.text_muted
+                        } else {
+                            theme.accent
+                        },
+                    )))
+                    .child(
+                        div()
+                            .w(px(80.0))
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(
+                                info.and_then(|i| i.operational_state.clone())
+                                    .unwrap_or_else(|| "unknown".into()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(
+                                info.and_then(|i| i.speed_mbps)
+                                    .map(|speed| format!("{speed} Mb/s"))
+                                    .unwrap_or_else(|| "unavailable".into()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(
+                                info.and_then(|i| i.mtu)
+                                    .map(|mtu| format!("MTU {mtu}"))
+                                    .unwrap_or_default(),
+                            ),
+                    )
+                    .child(
+                        div().flex_1().child(
+                            div()
+                                .flex()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .font_family(theme.mono_font.clone())
+                                        .text_size(px(10.5))
+                                        .text_color(theme.chart_rx)
+                                        .child(format!("↓ {}", rate_text(sample.rx_bytes_per_sec))),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme.mono_font.clone())
+                                        .text_size(px(10.5))
+                                        .text_color(theme.chart_tx)
+                                        .child(format!("↑ {}", rate_text(sample.tx_bytes_per_sec))),
+                                ),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.0))
+                            .text_right()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(format!(
+                                "err {} / drop {}",
+                                sample.rx_errors.unwrap_or(0) + sample.tx_errors.unwrap_or(0),
+                                sample.rx_dropped.unwrap_or(0) + sample.tx_dropped.unwrap_or(0)
+                            )),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(theme, self.tr("nav.network"), "Throughput uses /proc/net/dev deltas. Virtual interfaces are never summed with physical ones."))
+            .child(
+                panel(theme).p_4().flex().items_center().gap_6()
+                    .child(section_title(theme, self.tr("network.aggregate")))
+                    .child(div().flex().items_center().gap_2().child(div().size(px(5.0)).rounded_full().bg(theme.chart_rx)).child(div().font_family(theme.mono_font.clone()).text_size(px(11.0)).text_color(theme.text).child(rate_text(rx))))
+                    .child(div().flex().items_center().gap_2().child(div().size(px(5.0)).rounded_full().bg(theme.chart_tx)).child(div().font_family(theme.mono_font.clone()).text_size(px(11.0)).text_color(theme.text).child(rate_text(tx))))
+                    .child(div().flex_1())
+                    .child(chip(theme, self.tr("network.physical"), true, |_, _, _| {})),
+            )
+            .child(panel(theme).px_4().py_2().child(table))
+    }
+
+    // --------------------------------------------------------------- Processes
+
+    fn page_processes(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = self.view.visible_processes(&self.snapshot.processes);
+        let rows: Vec<ProcessSample> = visible
+            .iter()
+            .take(1000)
+            .map(|process| (*process).clone())
+            .collect();
+        let count = rows.len();
+        let sort = self.view.process_sort;
+        let theme_for_rows = theme.clone();
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border_strong)
+            .text_size(px(9.5))
+            .text_color(theme.text_faint)
+            .child(div().w(px(66.0)).child(self.tr("processes.pid")))
+            .child(div().w(px(230.0)).child(self.tr("processes.process")))
+            .child(div().w(px(80.0)).child(self.tr("processes.cpu")))
+            .child(div().w(px(110.0)).child(self.tr("processes.memory")))
+            .child(div().w(px(90.0)).child(self.tr("processes.threads")))
+            .child(div().flex_1().child(self.tr("processes.state")));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(page_header(
+                theme,
+                self.tr("nav.processes"),
+                self.tr("processes.cpu_scale_note"),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(chip(
+                        theme,
+                        "CPU",
+                        sort == ProcessSort::Cpu,
+                        cx.listener(|app, _, _, cx| {
+                            app.view.activate_process_sort(ProcessSort::Cpu);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        theme,
+                        "RSS",
+                        sort == ProcessSort::Memory,
+                        cx.listener(|app, _, _, cx| {
+                            app.view.activate_process_sort(ProcessSort::Memory);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        theme,
+                        "NAME",
+                        sort == ProcessSort::Name,
+                        cx.listener(|app, _, _, cx| {
+                            app.view.activate_process_sort(ProcessSort::Name);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        theme,
+                        "PID",
+                        sort == ProcessSort::Pid,
+                        cx.listener(|app, _, _, cx| {
+                            app.view.activate_process_sort(ProcessSort::Pid);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(format!("{count} {}", self.tr("processes.sorted_by_cpu"))),
+                    ),
+            )
+            .child(
+                panel(theme).px_4().py_2().child(header).child(
+                    uniform_list(
+                        "process-rows",
+                        count,
+                        cx.processor(move |_this, range: std::ops::Range<usize>, _window, _cx| {
+                            range
+                                .map(|index| process_row(&theme_for_rows, &rows[index]))
+                                .collect::<Vec<gpui::Div>>()
+                        }),
+                    )
+                    .h(px(540.0)),
+                ),
+            )
+    }
+
+    // ------------------------------------------------------------------ System
+
+    fn page_system(&self, theme: &Theme) -> impl IntoElement {
+        let os = &self.inventory.os;
+        let rows = vec![
+            (
+                "system.os",
+                os.name.clone().unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.os_version",
+                os.version.clone().unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            (
+                "system.kernel",
+                os.kernel.clone().unwrap_or_else(|| "unavailable".into()),
+                true,
+            ),
+            ("system.architecture", os.architecture.clone(), true),
+            (
+                "system.desktop",
+                os.desktop.clone().unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.session",
+                os.session_type
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.boot_mode",
+                self.inventory
+                    .dmi
+                    .boot_mode
+                    .clone()
+                    .unwrap_or_else(|| "unavailable".into()),
+                false,
+            ),
+            (
+                "system.virtualization",
+                os.virtualization
+                    .clone()
+                    .unwrap_or_else(|| self.tr("system.no_virtualization").to_string()),
+                false,
+            ),
+            (
+                "system.container",
+                os.container
+                    .clone()
+                    .unwrap_or_else(|| self.tr("system.no_virtualization").to_string()),
+                false,
+            ),
+            ("system.uptime", duration_text(self.uptime_seconds()), true),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(theme, self.tr("nav.system"), "Targeted read-only discovery. Hostname, username and machine identifiers are not collected."))
+            .child(self.kv_panel(theme, "nav.system", rows))
+    }
+
+    // --------------------------------------------------------------- Benchmarks
+
+    fn page_benchmarks(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = self.benchmark.running;
+        let workload = self.benchmark.workload;
+        let progress = self
+            .benchmark
+            .progress
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut workload_chips = div().flex().flex_wrap().gap_2();
+        for item in Workload::all() {
+            workload_chips = workload_chips.child(chip(
+                theme,
+                self.tr(item.label_key()),
+                workload == item,
+                cx.listener(move |app, _, _, cx| {
+                    app.benchmark.workload = item;
+                    app.benchmark.storage_confirmed = false;
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut duration_chips = div().flex().gap_2();
+        for seconds in [1u64, 5, 10, 30] {
+            duration_chips = duration_chips.child(chip(
+                theme,
+                format!("{seconds}s"),
+                self.benchmark.duration_s == seconds,
+                cx.listener(move |app, _, _, cx| {
+                    app.benchmark.duration_s = seconds;
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut thread_chips = div().flex().gap_2();
+        let max_threads = std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(4)
+            .min(8);
+        for threads in [1usize, 2, 4, 8] {
+            if threads > max_threads && threads != 1 {
+                continue;
+            }
+            thread_chips = thread_chips.child(chip(
+                theme,
+                format!("{threads}T"),
+                self.benchmark.threads == threads,
+                cx.listener(move |app, _, _, cx| {
+                    app.benchmark.threads = threads;
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut file_chips = div().flex().gap_2();
+        for megabytes in [16u64, 64, 256] {
+            file_chips = file_chips.child(chip(
+                theme,
+                format!("{megabytes} MiB"),
+                self.benchmark.file_mb == megabytes,
+                cx.listener(move |app, _, _, cx| {
+                    app.benchmark.file_mb = megabytes;
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let storage_controls = workload.is_storage().then(|| {
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(section_title(
+                    theme,
+                    self.tr("benchmarks.destination_directory"),
+                ))
+                .child(
+                    div()
+                        .font_family(theme.mono_font.clone())
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .child(std::env::temp_dir().display().to_string()),
+                )
+                .child(chip(
+                    theme,
+                    if self.benchmark.storage_confirmed {
+                        "CONFIRMED"
+                    } else {
+                        "CONFIRM"
+                    },
+                    self.benchmark.storage_confirmed,
+                    cx.listener(|app, _, _, cx| {
+                        app.benchmark.storage_confirmed = !app.benchmark.storage_confirmed;
+                        cx.notify();
+                    }),
+                ))
+                .child(file_chips)
+        });
+
+        let mut results = div().flex().flex_col().gap_3();
+        if self.benchmark.results.is_empty() {
+            results = results.child(empty_state(theme, self.tr("benchmarks.no_results")));
+        }
+        for result in self.benchmark.results.iter().take(8) {
+            let rows = vec![
+                (
+                    "benchmarks.throughput",
+                    result
+                        .throughput_ops_per_sec
+                        .map(|v| format!("{v:.0} {}/s", result.operation_unit))
+                        .or_else(|| {
+                            result
+                                .throughput_bytes_per_sec
+                                .map(|v| Unit::BytesPerSecond.format(v))
+                        })
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                ("benchmarks.operations", result.operations.to_string(), true),
+                (
+                    "benchmarks.latency",
+                    result
+                        .latency_ns
+                        .map(|v| format!("{v:.1} ns"))
+                        .unwrap_or_else(|| "unavailable".into()),
+                    true,
+                ),
+                (
+                    "benchmarks.duration",
+                    format!("{} ms", result.duration_ms),
+                    true,
+                ),
+                ("benchmarks.threads", result.threads.to_string(), true),
+                (
+                    "benchmarks.cpu_model",
+                    result
+                        .cpu_model
+                        .clone()
+                        .unwrap_or_else(|| "unavailable".into()),
+                    false,
+                ),
+                ("benchmarks.app_version", result.app_version.clone(), true),
+            ];
+            results = results.child(
+                panel(theme)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(self.tr(result.workload.label_key())),
+                            )
+                            .child(badge(
+                                theme,
+                                if result.cancelled {
+                                    self.tr("benchmarks.cancelled")
+                                } else if result.error.is_some() {
+                                    self.tr("benchmarks.failed")
+                                } else {
+                                    self.tr("benchmarks.completed")
+                                },
+                                if result.error.is_some() {
+                                    theme.danger
+                                } else if result.cancelled {
+                                    theme.warning
+                                } else {
+                                    theme.success
+                                },
+                            )),
+                    )
+                    .child(self.kv_panel_inner(theme, rows))
+                    .when_some(result.error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme.danger)
+                                .child(error),
+                        )
+                    })
+                    .when(!result.notes.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.text_faint)
+                                .child(result.notes.join(" · ")),
+                        )
+                    }),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.benchmarks"),
+                self.tr("benchmarks.explicit_note"),
+            ))
+            .child(
+                panel(theme)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(section_title(theme, self.tr("benchmarks.workload")))
+                    .child(workload_chips)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(section_title(theme, self.tr("benchmarks.duration")))
+                            .child(duration_chips)
+                            .child(div().w(px(10.0)))
+                            .child(section_title(theme, self.tr("benchmarks.threads")))
+                            .child(thread_chips),
+                    )
+                    .when_some(storage_controls, |this, controls| this.child(controls))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(if running {
+                                action_button(
+                                    theme,
+                                    self.tr("benchmarks.cancel"),
+                                    cx.listener(|app, _, _, cx| {
+                                        app.cancel_benchmark();
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element()
+                            } else {
+                                primary_button(
+                                    theme,
+                                    self.tr("benchmarks.run"),
+                                    cx.listener(|app, _, _, cx| {
+                                        app.start_benchmark();
+                                        cx.notify();
+                                    }),
+                                )
+                                .into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(div().flex_1().child(bar(
+                                        theme,
+                                        Some(progress as f64 / 100.0),
+                                        theme.accent,
+                                    )))
+                                    .child(
+                                        div()
+                                            .font_family(theme.mono_font.clone())
+                                            .text_size(px(10.0))
+                                            .text_color(theme.text_faint)
+                                            .child(format!("{progress} %")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_faint)
+                            .child(self.tr("benchmarks.safety_note")),
+                    ),
+            )
+            .child(self.panel_with(theme, "benchmarks.results", None, results))
+    }
+
+    // ------------------------------------------------------------------ History
+
+    fn page_history(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let recording = self.recording.is_some();
+        let database_size = self
+            .storage
+            .as_ref()
+            .map(|storage| storage.usage_bytes())
+            .unwrap_or(0);
+        let mut sessions = div().flex().flex_col();
+        if self.sessions.is_empty() {
+            sessions = sessions.child(empty_state(theme, self.tr("history.no_sessions")));
+        }
+        for session in self.sessions.iter().take(20) {
+            let id = session.id;
+            sessions = sessions.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(46.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(format!("#{id}")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.5))
+                            .text_color(theme.text)
+                            .text_ellipsis()
+                            .child(session.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(80.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(format!("{} samples", session.sample_count)),
+                    )
+                    .child(div().w(px(80.0)).child(availability_badge(
+                        theme,
+                        match session.status {
+                            hardwarescope::storage::SessionStatus::Completed => {
+                                Availability::Available
+                            }
+                            hardwarescope::storage::SessionStatus::Interrupted => {
+                                Availability::Stale
+                            }
+                            hardwarescope::storage::SessionStatus::Active => {
+                                Availability::NotSampled
+                            }
+                        },
+                    )))
+                    .child(chip(
+                        theme,
+                        "CSV",
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.export_session(id, ReportFormat::Csv);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        theme,
+                        "JSON",
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.export_session(id, ReportFormat::Json);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        theme,
+                        "DEL",
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.delete_session(id);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.history"),
+                self.tr("history.recording_note"),
+            ))
+            .child(
+                panel(theme)
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(section_title(theme, self.tr("history.recording")))
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(10.5))
+                                    .text_color(if recording {
+                                        theme.success
+                                    } else {
+                                        theme.text_faint
+                                    })
+                                    .child(if recording {
+                                        self.tr("history.active")
+                                    } else {
+                                        self.tr("common.stop")
+                                    }),
+                            ),
+                    )
+                    .child(primary_button(
+                        theme,
+                        if recording {
+                            self.tr("history.stop_recording")
+                        } else {
+                            self.tr("history.start_recording")
+                        },
+                        cx.listener(|app, _, _, cx| {
+                            app.toggle_recording();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .child(kv_value(
+                        theme,
+                        self.tr("history.database_size"),
+                        Unit::Bytes.format(database_size as f64),
+                    ))
+                    .child(kv_value(
+                        theme,
+                        self.tr("history.retention"),
+                        format!("{} days", self.settings.recording_retention_days),
+                    )),
+            )
+            .child(self.panel_with(
+                theme,
+                "history.sessions",
+                Some(format!("{} total", self.sessions.len())),
+                sessions,
+            ))
+    }
+
+    // ------------------------------------------------------------------ Reports
+
+    fn page_reports(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut scope_row = div().flex().flex_wrap().gap_2();
+        let scopes = [
+            (
+                "reports.hardware_inventory",
+                self.report.scope.inventory,
+                0u8,
+            ),
+            ("reports.telemetry_snapshot", self.report.scope.telemetry, 1),
+            ("reports.sensors", self.report.scope.sensors, 2),
+            ("reports.benchmarks", self.report.scope.benchmarks, 3),
+            ("reports.history_summary", self.report.scope.history, 4),
+        ];
+        for (label, active, index) in scopes {
+            scope_row = scope_row.child(chip(
+                theme,
+                self.tr(label),
+                active,
+                cx.listener(move |app, _, _, cx| {
+                    match index {
+                        0 => app.report.scope.inventory = !app.report.scope.inventory,
+                        1 => app.report.scope.telemetry = !app.report.scope.telemetry,
+                        2 => app.report.scope.sensors = !app.report.scope.sensors,
+                        3 => app.report.scope.benchmarks = !app.report.scope.benchmarks,
+                        _ => app.report.scope.history = !app.report.scope.history,
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut format_row = div().flex().gap_2();
+        for format in ReportFormat::all() {
+            format_row = format_row.child(chip(
+                theme,
+                match format {
+                    ReportFormat::Text => self.tr("reports.text"),
+                    ReportFormat::Json => self.tr("reports.json"),
+                    ReportFormat::Csv => self.tr("reports.csv"),
+                    ReportFormat::Html => self.tr("reports.html"),
+                },
+                self.report.format == format,
+                cx.listener(move |app, _, _, cx| {
+                    app.report.format = format;
+                    cx.notify();
+                }),
+            ));
+        }
+        let preview = self
+            .report
+            .preview
+            .clone()
+            .unwrap_or_else(|| self.tr("reports.no_preview").to_string());
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.reports"),
+                self.tr("reports.privacy_note"),
+            ))
+            .child(
+                panel(theme)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(section_title(theme, self.tr("reports.scope")))
+                    .child(scope_row)
+                    .child(section_title(theme, self.tr("reports.format")))
+                    .child(format_row)
+                    .child(chip(
+                        theme,
+                        self.tr("settings.redact"),
+                        self.settings.report_redact,
+                        cx.listener(|app, _, _, cx| {
+                            app.settings.report_redact = !app.settings.report_redact;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(primary_button(
+                                theme,
+                                self.tr("reports.generate"),
+                                cx.listener(|app, _, _, cx| {
+                                    app.generate_report();
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(action_button(
+                                theme,
+                                self.tr("reports.save"),
+                                cx.listener(|app, _, _, cx| {
+                                    app.save_report();
+                                    cx.notify();
+                                }),
+                            ))
+                            .when_some(self.report.message.clone(), |this, message| {
+                                this.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(theme.text_muted)
+                                        .child(message),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                self.panel_with(
+                    theme,
+                    "reports.preview",
+                    None,
+                    div()
+                        .id("report-preview")
+                        .max_h(px(420.0))
+                        .overflow_y_scroll()
+                        .font_family(theme.mono_font.clone())
+                        .text_size(px(9.5))
+                        .text_color(theme.text_muted)
+                        .child(preview),
+                ),
+            )
+    }
+
+    // ----------------------------------------------------------------- Settings
+
+    fn page_settings(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows = div().flex().flex_col();
+        let settings_rows = [
+            (
+                "settings.theme",
+                match self.settings.theme {
+                    hardwarescope::config::ThemePreference::System => {
+                        self.tr("settings.system_theme")
+                    }
+                    hardwarescope::config::ThemePreference::Dark => self.tr("settings.dark"),
+                    hardwarescope::config::ThemePreference::Light => self.tr("settings.light"),
+                },
+                0u8,
+            ),
+            (
+                "settings.language",
+                match self.settings.language {
+                    hardwarescope::config::Language::English => self.tr("settings.english"),
+                    hardwarescope::config::Language::Romanian => self.tr("settings.romanian"),
+                },
+                1,
+            ),
+            ("settings.interval", "", 2),
+            (
+                "settings.gpu_policy",
+                match self.settings.gpu_policy {
+                    hardwarescope::platform::linux::gpu::GpuPollingPolicy::Conservative => {
+                        self.tr("settings.conservative")
+                    }
+                    hardwarescope::platform::linux::gpu::GpuPollingPolicy::Aggressive => {
+                        self.tr("settings.aggressive")
+                    }
+                },
+                3,
+            ),
+            (
+                "settings.temperature_unit",
+                match self.settings.temperature_unit {
+                    hardwarescope::config::TemperatureUnit::Celsius => self.tr("settings.celsius"),
+                    hardwarescope::config::TemperatureUnit::Fahrenheit => {
+                        self.tr("settings.fahrenheit")
+                    }
+                },
+                4,
+            ),
+            (
+                "settings.data_unit",
+                match self.settings.data_unit {
+                    hardwarescope::config::DataUnit::Binary => self.tr("settings.binary"),
+                    hardwarescope::config::DataUnit::Decimal => self.tr("settings.decimal"),
+                },
+                5,
+            ),
+            ("settings.history_points", "", 6),
+            ("settings.retention_days", "", 7),
+            (
+                "settings.redact",
+                if self.settings.report_redact {
+                    self.tr("common.enabled")
+                } else {
+                    self.tr("common.disabled")
+                },
+                8,
+            ),
+            (
+                "settings.sidebar",
+                if self.view.sidebar_collapsed {
+                    self.tr("common.enabled")
+                } else {
+                    self.tr("common.disabled")
+                },
+                9,
+            ),
+        ];
+        for (label, value, index) in settings_rows {
+            let display = match index {
+                2 => format!("{} ms", self.settings.sampling_interval_ms),
+                6 => self.settings.history_window_points.to_string(),
+                7 => format!("{} days", self.settings.recording_retention_days),
+                _ => value.to_string(),
+            };
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(240.0))
+                            .text_size(px(11.5))
+                            .text_color(theme.text)
+                            .child(self.tr(label)),
+                    )
+                    .child(div().flex_1())
+                    .child(chip(
+                        theme,
+                        display,
+                        true,
+                        cx.listener(move |app, _, _, cx| {
+                            match index {
+                                0 => app.cycle_theme(),
+                                1 => app.cycle_language(),
+                                2 => app.cycle_interval(),
+                                3 => app.cycle_gpu_policy(),
+                                4 => app.cycle_temperature_unit(),
+                                5 => app.cycle_data_unit(),
+                                6 => {
+                                    app.settings.history_window_points =
+                                        if app.settings.history_window_points >= 3600 {
+                                            300
+                                        } else {
+                                            app.settings.history_window_points * 2
+                                        };
+                                    app.settings.validate();
+                                }
+                                7 => {
+                                    app.settings.recording_retention_days =
+                                        if app.settings.recording_retention_days >= 30 {
+                                            1
+                                        } else {
+                                            app.settings.recording_retention_days + 1
+                                        };
+                                }
+                                8 => app.settings.report_redact = !app.settings.report_redact,
+                                _ => app.toggle_sidebar(),
+                            }
+                            let _ = app
+                                .settings
+                                .save_to(&hardwarescope::config::settings_path());
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+
+        let mut alerts = div().flex().flex_col();
+        if self.settings.alerts.is_empty() {
+            alerts = alerts.child(empty_state(theme, self.tr("alert.none")));
+        }
+        for (index, rule) in self.settings.alerts.iter().enumerate() {
+            alerts = alerts.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(170.0))
+                            .text_size(px(11.0))
+                            .text_color(theme.text)
+                            .child(self.tr(rule.metric.label_key())),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .child(format!(
+                                "{:.1} {}",
+                                rule.threshold,
+                                rule.metric.unit().symbol()
+                            )),
+                    )
+                    .child(chip(
+                        theme,
+                        "-5",
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.adjust_alert(index, -5.0);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        theme,
+                        "+5",
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.adjust_alert(index, 5.0);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        theme,
+                        if rule.enabled {
+                            self.tr("common.enabled")
+                        } else {
+                            self.tr("common.disabled")
+                        },
+                        rule.enabled,
+                        cx.listener(move |app, _, _, cx| {
+                            app.toggle_alert(index);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(chip(
+                        theme,
+                        self.tr("settings.remove"),
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.remove_alert(index);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        let mut alert_history = div().flex().flex_col();
+        for event in self.alert_events.iter().rev().take(6) {
+            alert_history = alert_history.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .py_1()
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(10.0))
+                    .text_color(theme.warning)
+                    .child(self.tr(event.metric.label_key()))
+                    .child(format!("{:.1} >= {:.1}", event.value, event.threshold))
+                    .child(format!("@{}", event.at_ms)),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(page_header(
+                theme,
+                self.tr("nav.settings"),
+                self.tr("settings.threshold_note"),
+            ))
+            .child(self.panel_with(theme, "common.settings", None, rows))
+            .child(
+                self.panel_with(
+                    theme,
+                    "alert.title",
+                    None,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(alerts)
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(action_button(
+                                    theme,
+                                    self.tr("settings.add_alert"),
+                                    cx.listener(|app, _, _, cx| {
+                                        app.add_alert();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(action_button(
+                                    theme,
+                                    self.tr("settings.reset_settings"),
+                                    cx.listener(|app, _, _, cx| {
+                                        app.reset_settings();
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .when(!self.alert_events.is_empty(), |this| {
+                            this.child(section_title(theme, self.tr("alert.history")))
+                                .child(alert_history)
+                        }),
+                ),
+            )
+    }
+}
+
+fn kv_value(theme: &Theme, key: &'static str, value: String) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(10.0))
+                .text_color(theme.text_faint)
+                .child(key),
+        )
+        .child(
+            div()
+                .font_family(theme.mono_font.clone())
+                .text_size(px(10.5))
+                .text_color(theme.text)
+                .child(value),
+        )
+}
+
+fn process_row(theme: &Theme, process: &ProcessSample) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .h(px(26.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .w(px(66.0))
+                .font_family(theme.mono_font.clone())
+                .text_size(px(10.0))
+                .text_color(theme.text_faint)
+                .child(process.pid.to_string()),
+        )
+        .child(
+            div()
+                .w(px(230.0))
+                .min_w_0()
+                .text_size(px(11.0))
+                .text_color(theme.text)
+                .text_ellipsis()
+                .child(process.name.clone()),
+        )
+        .child(
+            div()
+                .w(px(80.0))
+                .font_family(theme.mono_font.clone())
+                .text_size(px(10.5))
+                .text_color(theme.chart_cpu)
+                .child(
+                    process
+                        .cpu_percent
+                        .map(|value| format!("{value:.1} %"))
+                        .unwrap_or_else(|| "unavailable".into()),
+                ),
+        )
+        .child(
+            div()
+                .w(px(110.0))
+                .font_family(theme.mono_font.clone())
+                .text_size(px(10.5))
+                .text_color(theme.text_muted)
+                .child(
+                    process
+                        .rss_bytes
+                        .map(|value| Unit::Bytes.format(value as f64))
+                        .unwrap_or_else(|| "unavailable".into()),
+                ),
+        )
+        .child(
+            div()
+                .w(px(90.0))
+                .font_family(theme.mono_font.clone())
+                .text_size(px(10.0))
+                .text_color(theme.text_faint)
+                .child(
+                    process
+                        .threads
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(10.0))
+                .text_color(theme.text_faint)
+                .child(process.state.clone().unwrap_or_default()),
+        )
+}

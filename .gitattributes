@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.rs text diff=rust
+*.toml text
+*.json text
+*.md text
+*.svg text
+Cargo.lock text eol=lf
+*.png binary
+*.jpg binary
+*.webp binary

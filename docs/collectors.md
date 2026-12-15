@@ -1,0 +1,191 @@
+# Collectors and metric definitions
+
+Every collector is read-only. Values are stored in canonical base units and formatted only at
+the presentation layer. A missing reading becomes an availability state, never a zero.
+
+## CPU
+
+| Property | Detail |
+| --- | --- |
+| Interfaces | `/proc/stat`, `/proc/cpuinfo`, `/proc/loadavg`, `/sys/devices/system/cpu/*` |
+| Inventory | vendor, model, family/model/stepping, microcode, topology, caches, NUMA nodes, flags, frequency driver/governor, min/max frequency |
+| Topology | sysfs `topology/physical_package_id`, `core_id`; logical processors counted from `/proc/cpuinfo` |
+| Core classes | Only when the kernel exposes `cpu_core`/`cpu_atom` PMUs; never inferred from numbering |
+| Permissions | World-readable on standard Linux |
+
+Utilization is computed from cumulative jiffies (`USER_HZ = 100`, documented for mainstream
+architectures). Guest time is subtracted from `user` and `guest_nice` from `nice`, because Linux
+already includes them there. The first sample, counter resets and zero-length intervals yield
+`None` (not sampled / invalid) instead of a fabricated percentage.
+
+Per-processor frequency is read from `cpufreq/scaling_cur_freq` (falling back to
+`cpuinfo_cur_freq`) and converted from kHz to Hz. The average is explicitly labeled as the
+operating system's reported/requested frequency, not an effective measured clock.
+
+| Metric ID | Kind | Unit | Notes |
+| --- | --- | --- | --- |
+| `cpu.usage.total` | derived rate | % | Busy = total − idle − iowait |
+| `cpu.usage.user` | derived rate | % | Includes nice, excludes guest |
+| `cpu.usage.system` | derived rate | % | Includes steal |
+| `cpu.usage.idle` | derived rate | % | |
+| `cpu.usage.iowait` | derived rate | % | |
+| `cpu.usage.irq` | derived rate | % | IRQ + softirq |
+| `cpu.frequency.average` | instantaneous | Hz | Mean of per-logical-processor reported frequencies |
+| `cpu.core.N.usage` | derived rate | % | Per logical processor |
+| `cpu.core.N.frequency` | instantaneous | Hz | Per logical processor |
+| `cpu.load.1` | instantaneous | load | `/proc/loadavg` |
+
+Context-switch and interrupt rates are derived from the cumulative `ctxt` and `intr` counters.
+
+## Memory
+
+| Property | Detail |
+| --- | --- |
+| Interfaces | `/proc/meminfo`, `/proc/vmstat`, `/proc/pressure/memory` |
+| Permissions | World-readable |
+
+`MemAvailable` is used as the kernel's estimate of memory available for new work; it is never
+replaced by `MemFree`. Used memory is `MemTotal − MemAvailable`. Cached memory is
+`Cached + SReclaimable − Shmem` (saturating). Swap activity converts `pswpin`/`pswpout` pages
+using the real kernel page size obtained from `sysconf(_SC_PAGESIZE)`.
+
+| Metric ID | Kind | Unit |
+| --- | --- | --- |
+| `memory.total` | instantaneous | B |
+| `memory.available` | instantaneous | B |
+| `memory.used` | instantaneous | B |
+| `memory.cached` | instantaneous | B |
+| `memory.swap.used` | instantaneous | B |
+| `memory.pressure.some` | instantaneous | % (PSI avg10) |
+
+## Storage
+
+| Property | Detail |
+| --- | --- |
+| Inventory | `/sys/class/block/*`, `/proc/mounts`, mounted-space enumeration |
+| Activity | `/proc/diskstats` |
+| Permissions | Mostly world-readable; some devices may be restricted |
+
+`/proc/diskstats` sector counters are always in **512-byte units**, independent of the device's
+logical or physical sector size; HardwareScope never substitutes the drive sector size.
+
+Rates use monotonic intervals. Counter resets produce unavailable derived fields while
+instantaneous queue depth and lifetime totals remain valid. Utilization is
+`Δ(time_io) / wall_time`, clamped to 100 % because multiple in-flight requests can make
+`time_io` exceed wall time. Average latency is `Δ(time_io) / Δ(completed requests)`.
+
+Partitions, device-mapper, MD and loop devices are inventoried but excluded from the activity
+list, so the same I/O is not counted at several layers.
+
+| Metric ID | Kind | Unit | Notes |
+| --- | --- | --- | --- |
+| `disk.NAME.read` | derived rate | B/s | Host-issued reads, 512-byte sector accounting |
+| `disk.NAME.write` | derived rate | B/s | Host-issued writes |
+| `disk.NAME.utilization` | derived rate | % | Clamped to 100 |
+
+These are **host** I/O counters. They do not measure internal NAND writes. SMART lifetime counters
+are a separate category and are deferred in 0.1.0.
+
+## Network
+
+| Property | Detail |
+| --- | --- |
+| Interfaces | `/sys/class/net/*` |
+| Counters | `/proc/net/dev` |
+| Privacy | MAC addresses, IP addresses and Wi-Fi names are never read |
+
+Throughput is derived from byte/packet counter deltas. Aggregates include only physical,
+non-loopback interfaces, so bridged, container and VPN traffic is not double counted. Counter
+resets and zero intervals yield unavailable rates.
+
+| Metric ID | Kind | Unit |
+| --- | --- | --- |
+| `network.NAME.rx` | derived rate | B/s |
+| `network.NAME.tx` | derived rate | B/s |
+
+## Sensors (hwmon and thermal)
+
+| Property | Detail |
+| --- | --- |
+| Interfaces | `/sys/class/hwmon/hwmon*/`, `/sys/class/thermal/thermal_zone*/` |
+| Identity | chip name + category + label (+ occurrence suffix) |
+| Permissions | Usually world-readable; restricted attributes are marked `permission_restricted` |
+
+| Attribute | Normalization | Unit | Plausibility range |
+| --- | --- | --- | --- |
+| `tempN_input` | ÷ 1000 | °C | −100 … 250 |
+| `fanN_input` | unchanged | RPM | 0 … 100 000 |
+| `inN_input` | ÷ 1000 | V | −100 … 100 |
+| `currN_input` | ÷ 1000 | A | −1000 … 1000 |
+| `powerN_input` / `powerN_average` | ÷ 1 000 000 | W | −1000 … 1000 |
+| `energyN_input` | ÷ 1 000 000 | J | 0 … 10¹⁵ |
+| `freqN_input` | unchanged | Hz | 0 … 100 GHz |
+| `humidityN_input` | ÷ 1000 | % | 0 … 100 |
+| `gpu_busy_percent`, `mem_busy_percent` | unchanged | % | 0 … 100 |
+
+Negative temperatures and voltages are valid and preserved. Values outside the ranges above are
+marked `invalid_reading`; they are never clamped or replaced. Averages are preferred over
+instantaneous power when a driver exposes both. `_max`, `_crit`, `_alarm`, `_enable` and PWM
+control attributes are not treated as measurements (PWM is a control value and is not read).
+
+Thermal zones are listed separately with their zone type. They may mirror a hwmon sensor; both
+are kept because they are distinct kernel interfaces, and each retains its provenance.
+
+## Graphics
+
+| Source | Vendor | Metrics |
+| --- | --- | --- |
+| DRM sysfs | AMD/Intel | utilization, VRAM used/total, PCIe link |
+| hwmon (attached to DRM device) | AMD/Intel | temperature (edge/junction/memory by label), power, fan, frequency |
+| `pp_dpm_sclk` | AMD | current shader clock (marked entry) |
+| `gt_cur_freq_mhz` | Intel | current GT frequency |
+| NVML | NVIDIA | utilization, memory utilization, VRAM, temperature, power, clocks, fan, P-state, PCIe generation/width |
+
+### GPU wake policy
+
+A suspended discrete GPU can consume extra power if queried. HardwareScope reads
+`/sys/bus/pci/devices/<addr>/power/runtime_status` first. Under the default **conservative**
+policy, NVML is not initialized or queried unless the GPU is already `active`. The user can
+explicitly select **aggressive** polling in Settings. Runtime power management is never
+disabled or modified.
+
+NVML is initialized lazily and only if the policy permits. Missing libraries produce
+unavailable metrics, never a crash.
+
+## Power and battery
+
+| Property | Detail |
+| --- | --- |
+| Interfaces | `/sys/class/power_supply/*`, `/sys/class/powercap/*` |
+| Permissions | Energy counters are commonly root-only; reported as `permission_restricted` |
+
+Energy is read from `energy_*` (µWh) or derived as `charge (µAh) × voltage (µV) / 10¹²` Wh.
+Power is `power_now` (µW) or `current × voltage`. Health is
+`energy_full / energy_full_design × 100`, explicitly an estimate. Remaining time requires a
+positive power value and is an estimate, never a guarantee.
+
+RAPL average power uses energy deltas over a monotonic interval. Wraparound adds
+`max_energy_range_uj` when the counter decreases. Invalid intervals, missing range information
+and implausible deltas are rejected. Overlapping domains are displayed separately and never
+summed into "total system power".
+
+## Processes
+
+| Property | Detail |
+| --- | --- |
+| Interfaces | `/proc/<pid>/stat`, `/proc/<pid>/io` (if readable) |
+| Never read | command line, environment, memory contents |
+| CPU scale | Per logical processor: 100 % = one fully busy CPU; multi-threaded processes can exceed 100 % |
+
+RSS is the resident set size from the kernel (pages × page size) and is not claimed to be exact
+unique physical memory. Disappearing PIDs are removed from the delta map. I/O byte counters may
+be permission-restricted.
+
+## System, DMI and OS
+
+`/etc/os-release`, `/proc/sys/kernel/osrelease`, `/proc/uptime`, targeted
+`/sys/class/dmi/id/*` fields and a few standard locale/session environment variables. Serial
+numbers, machine IDs, hostnames and usernames are never read. Placeholder DMI strings
+("To Be Filled By O.E.M.", "Default string", ...) are treated as unavailable. Virtualization is
+reported only from known DMI signatures or the CPU hypervisor flag; containers only from
+well-known markers (`/.dockerenv`, `/run/systemd/container`, cgroup names).

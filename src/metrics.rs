@@ -1,0 +1,408 @@
+//! Flatten a snapshot into self-describing metrics for recording, reports and
+//! CSV/JSON export. Process details are intentionally excluded.
+
+use crate::model::snapshot::Snapshot;
+use crate::model::{Availability, Metric, MetricKind, Unit};
+
+fn push(metrics: &mut Vec<Metric>, metric: Metric) {
+    metrics.push(metric);
+}
+
+/// Flatten one snapshot. Unavailable fields become explicitly unavailable
+/// metrics, never zeros.
+pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
+    let mut metrics = Vec::new();
+    let cpu = &snapshot.cpu;
+    push(
+        &mut metrics,
+        Metric::new(
+            "cpu.usage.total",
+            "CPU total utilization",
+            Unit::Percent,
+            MetricKind::DerivedRate,
+            "/proc/stat",
+            cpu.total_usage_percent,
+            timestamp_ms,
+        ),
+    );
+    for (id, label, value) in [
+        ("cpu.usage.user", "CPU user time", cpu.user_percent),
+        ("cpu.usage.system", "CPU system time", cpu.system_percent),
+        ("cpu.usage.idle", "CPU idle time", cpu.idle_percent),
+        ("cpu.usage.iowait", "CPU I/O wait", cpu.iowait_percent),
+        ("cpu.usage.irq", "CPU IRQ time", cpu.irq_percent),
+    ] {
+        push(
+            &mut metrics,
+            Metric::new(
+                id,
+                label,
+                Unit::Percent,
+                MetricKind::DerivedRate,
+                "/proc/stat",
+                value,
+                timestamp_ms,
+            ),
+        );
+    }
+    push(
+        &mut metrics,
+        Metric::new(
+            "cpu.frequency.average",
+            "CPU average reported frequency",
+            Unit::Hertz,
+            MetricKind::Instantaneous,
+            "/sys/devices/system/cpu/*/cpufreq/scaling_cur_freq",
+            cpu.average_frequency_hz,
+            timestamp_ms,
+        ),
+    );
+    for core in &cpu.per_core {
+        push(
+            &mut metrics,
+            Metric::new(
+                format!("cpu.core.{}.usage", core.id),
+                format!("Logical processor {} utilization", core.id),
+                Unit::Percent,
+                MetricKind::DerivedRate,
+                "/proc/stat",
+                core.usage_percent,
+                timestamp_ms,
+            ),
+        );
+        if let Some(frequency) = core.frequency_hz {
+            push(
+                &mut metrics,
+                Metric::new(
+                    format!("cpu.core.{}.frequency", core.id),
+                    format!("Logical processor {} reported frequency", core.id),
+                    Unit::Hertz,
+                    MetricKind::Instantaneous,
+                    "/sys/devices/system/cpu/cpufreq",
+                    Some(frequency),
+                    timestamp_ms,
+                ),
+            );
+        }
+    }
+    push(
+        &mut metrics,
+        Metric::new(
+            "cpu.load.1",
+            "Load average (1 minute)",
+            Unit::LoadAverage,
+            MetricKind::Instantaneous,
+            "/proc/loadavg",
+            Some(cpu.load_average.one),
+            timestamp_ms,
+        ),
+    );
+
+    let memory = &snapshot.memory;
+    for (id, label, unit, value) in [
+        (
+            "memory.total",
+            "Memory total",
+            Unit::Bytes,
+            Some(memory.total_bytes as f64),
+        ),
+        (
+            "memory.available",
+            "Memory available (MemAvailable)",
+            Unit::Bytes,
+            memory.available_bytes.map(|value| value as f64),
+        ),
+        (
+            "memory.used",
+            "Memory used",
+            Unit::Bytes,
+            memory.used_bytes.map(|value| value as f64),
+        ),
+        (
+            "memory.cached",
+            "Memory cached",
+            Unit::Bytes,
+            memory.cached_bytes.map(|value| value as f64),
+        ),
+        (
+            "memory.swap.used",
+            "Swap used",
+            Unit::Bytes,
+            memory.swap_used_bytes.map(|value| value as f64),
+        ),
+    ] {
+        push(
+            &mut metrics,
+            Metric::new(
+                id,
+                label,
+                unit,
+                MetricKind::Instantaneous,
+                "/proc/meminfo",
+                value,
+                timestamp_ms,
+            ),
+        );
+    }
+    push(
+        &mut metrics,
+        Metric::new(
+            "memory.pressure.some",
+            "Memory pressure (some, 10 s average)",
+            Unit::Percent,
+            MetricKind::Instantaneous,
+            "/proc/pressure/memory",
+            memory.pressure_some_avg10,
+            timestamp_ms,
+        ),
+    );
+
+    for disk in &snapshot.disks {
+        for (suffix, label, unit, value) in [
+            (
+                "read",
+                "read",
+                Unit::BytesPerSecond,
+                disk.read_bytes_per_sec,
+            ),
+            (
+                "write",
+                "write",
+                Unit::BytesPerSecond,
+                disk.write_bytes_per_sec,
+            ),
+            (
+                "utilization",
+                "utilization",
+                Unit::Percent,
+                disk.utilization_percent,
+            ),
+        ] {
+            push(
+                &mut metrics,
+                Metric::new(
+                    format!("disk.{}.{}", disk.name, suffix),
+                    format!("Disk {} {label}", disk.name),
+                    unit,
+                    MetricKind::DerivedRate,
+                    "/proc/diskstats",
+                    value,
+                    timestamp_ms,
+                )
+                .with_device(disk.name.clone()),
+            );
+        }
+    }
+
+    for network in &snapshot.networks {
+        for (suffix, label, value) in [
+            ("rx", "receive", network.rx_bytes_per_sec),
+            ("tx", "transmit", network.tx_bytes_per_sec),
+        ] {
+            push(
+                &mut metrics,
+                Metric::new(
+                    format!("network.{}.{suffix}", network.name),
+                    format!("Network {} {label}", network.name),
+                    Unit::BytesPerSecond,
+                    MetricKind::DerivedRate,
+                    "/proc/net/dev",
+                    value,
+                    timestamp_ms,
+                )
+                .with_device(network.name.clone()),
+            );
+        }
+    }
+
+    for sensor in &snapshot.sensors {
+        let mut metric = Metric::unavailable(
+            sensor.id.clone(),
+            format!("{} · {}", sensor.chip, sensor.label),
+            sensor.unit,
+            MetricKind::Instantaneous,
+            &sensor.source,
+            sensor.availability,
+            timestamp_ms,
+        );
+        if sensor.availability.is_available() {
+            metric.value = sensor.value;
+        }
+        if let Some(device) = &sensor.device {
+            metric = metric.with_device(device.clone());
+        }
+        metrics.push(metric);
+    }
+
+    for gpu in &snapshot.gpus {
+        for (suffix, label, unit, value) in [
+            (
+                "utilization",
+                "utilization",
+                Unit::Percent,
+                gpu.utilization_percent,
+            ),
+            (
+                "memory_utilization",
+                "memory utilization",
+                Unit::Percent,
+                gpu.memory_utilization_percent,
+            ),
+            (
+                "temperature",
+                "temperature",
+                Unit::Celsius,
+                gpu.temperature_c,
+            ),
+            ("power", "power", Unit::Watts, gpu.power_watts),
+            (
+                "vram_used",
+                "VRAM used",
+                Unit::Bytes,
+                gpu.vram_used_bytes.map(|value| value as f64),
+            ),
+        ] {
+            push(
+                &mut metrics,
+                Metric::new(
+                    format!("gpu.{}.{}", gpu.id, suffix),
+                    format!("GPU {label}"),
+                    unit,
+                    MetricKind::VendorReported,
+                    &gpu.source,
+                    value,
+                    timestamp_ms,
+                )
+                .with_device(gpu.id.clone()),
+            );
+        }
+    }
+
+    for battery in &snapshot.batteries {
+        push(
+            &mut metrics,
+            Metric::new(
+                format!("battery.{}.charge", battery.name),
+                format!("Battery {} charge", battery.name),
+                Unit::Percent,
+                MetricKind::Instantaneous,
+                "/sys/class/power_supply",
+                battery.capacity_percent,
+                timestamp_ms,
+            )
+            .with_device(battery.name.clone()),
+        );
+        push(
+            &mut metrics,
+            Metric::new(
+                format!("battery.{}.power", battery.name),
+                format!("Battery {} power", battery.name),
+                Unit::Watts,
+                MetricKind::Instantaneous,
+                "/sys/class/power_supply",
+                battery.power_w,
+                timestamp_ms,
+            )
+            .with_device(battery.name.clone()),
+        );
+    }
+
+    for domain in &snapshot.power_domains {
+        push(
+            &mut metrics,
+            Metric::new(
+                format!("powercap.{}.power", domain.id),
+                format!("RAPL {} average power", domain.name),
+                Unit::Watts,
+                MetricKind::Estimated,
+                "/sys/class/powercap",
+                domain.average_power_w,
+                timestamp_ms,
+            )
+            .with_device(domain.id.clone()),
+        );
+    }
+
+    metrics
+}
+
+/// Count metrics by availability state, for summary lines.
+pub fn availability_counts(metrics: &[Metric]) -> std::collections::BTreeMap<Availability, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for metric in metrics {
+        *counts.entry(metric.availability).or_insert(0) += 1;
+    }
+    counts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::snapshot::{
+        CpuSample, DiskSample, MemorySample, SensorCategory, SensorReading,
+    };
+
+    #[test]
+    fn flattening_keeps_unavailable_distinct_from_zero() {
+        let snapshot = Snapshot {
+            cpu: CpuSample::default(),
+            memory: MemorySample {
+                total_bytes: 1000,
+                available_bytes: None,
+                ..Default::default()
+            },
+            disks: vec![DiskSample {
+                name: "nvme0n1".into(),
+                read_bytes_per_sec: Some(1234.0),
+                ..Default::default()
+            }],
+            sensors: vec![SensorReading {
+                id: "chip:temp:core".into(),
+                chip: "chip".into(),
+                device: None,
+                label: "core".into(),
+                category: SensorCategory::Temperature,
+                unit: Unit::Celsius,
+                availability: Availability::PermissionRestricted,
+                value: None,
+                source: "test".into(),
+                timestamp_ms: 0,
+            }],
+            ..Default::default()
+        };
+        let metrics = flatten_snapshot(&snapshot, 42);
+        let cpu = metrics.iter().find(|m| m.id == "cpu.usage.total").unwrap();
+        assert_eq!(cpu.availability, Availability::Unsupported);
+        assert_eq!(cpu.value, None);
+        let available = metrics.iter().find(|m| m.id == "memory.available").unwrap();
+        assert_eq!(available.value, None);
+        assert_ne!(available.value, Some(0.0));
+        let sensor = metrics.iter().find(|m| m.id == "chip:temp:core").unwrap();
+        assert_eq!(sensor.availability, Availability::PermissionRestricted);
+        let disk = metrics
+            .iter()
+            .find(|m| m.id == "disk.nvme0n1.read")
+            .unwrap();
+        assert_eq!(disk.value, Some(1234.0));
+        assert_eq!(disk.availability, Availability::Available);
+    }
+
+    #[test]
+    fn metric_ids_are_unique_for_a_snapshot() {
+        let snapshot = Snapshot::default();
+        let metrics = flatten_snapshot(&snapshot, 1);
+        let mut ids: Vec<&str> = metrics.iter().map(|metric| metric.id.as_str()).collect();
+        ids.sort();
+        let count = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), count);
+    }
+
+    #[test]
+    fn availability_counts_sum_to_metric_count() {
+        let snapshot = Snapshot::default();
+        let metrics = flatten_snapshot(&snapshot, 1);
+        let total: usize = availability_counts(&metrics).values().sum();
+        assert_eq!(total, metrics.len());
+    }
+}

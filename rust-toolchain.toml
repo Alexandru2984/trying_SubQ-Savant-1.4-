@@ -1,0 +1,5 @@
+[toolchain]
+# Same toolchain as upstream GPUI 0.3.0 (see its rust-toolchain.toml).
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

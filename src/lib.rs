@@ -1,0 +1,19 @@
+//! HardwareScope core library: hardware discovery, telemetry, history,
+//! benchmarking and reporting, independent of the graphical interface.
+
+pub mod alerts;
+pub mod benchmark;
+pub mod config;
+pub mod history;
+pub mod i18n;
+pub mod inventory;
+pub mod metrics;
+pub mod model;
+pub mod platform;
+pub mod report;
+pub mod sampling;
+pub mod storage;
+pub mod ui_state;
+
+/// Application version as declared in `Cargo.toml`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

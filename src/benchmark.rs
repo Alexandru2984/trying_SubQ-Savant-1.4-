@@ -1,0 +1,744 @@
+//! Bounded, explicitly initiated benchmark workloads.
+//!
+//! Safety rules enforced here:
+//! - CPU/memory work is capped by `BenchmarkLimits` and can be cancelled.
+//! - Memory buffers are small, explicitly allocated and checked against the
+//!   available memory before use.
+//! - Storage benchmarks only touch a uniquely created file inside a directory
+//!   the user selected, never a raw block device, and always remove exactly
+//!   that file, including after cancellation or failure.
+//! - Nothing runs automatically.
+
+use std::fs::{File, OpenOptions};
+use std::hint::black_box;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::unix_millis;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Workload {
+    CpuInteger,
+    CpuFloat,
+    CpuHash,
+    MemoryCopy,
+    MemoryLatency,
+    StorageSequential,
+}
+
+impl Workload {
+    pub fn all() -> [Self; 6] {
+        [
+            Self::CpuInteger,
+            Self::CpuFloat,
+            Self::CpuHash,
+            Self::MemoryCopy,
+            Self::MemoryLatency,
+            Self::StorageSequential,
+        ]
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::CpuInteger => "benchmarks.cpu_integer",
+            Self::CpuFloat => "benchmarks.cpu_float",
+            Self::CpuHash => "benchmarks.cpu_hash",
+            Self::MemoryCopy => "benchmarks.memory_copy",
+            Self::MemoryLatency => "benchmarks.memory_latency",
+            Self::StorageSequential => "benchmarks.storage_sequential",
+        }
+    }
+
+    pub fn is_storage(self) -> bool {
+        self == Self::StorageSequential
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CpuInteger => "cpu_integer",
+            Self::CpuFloat => "cpu_float",
+            Self::CpuHash => "cpu_hash",
+            Self::MemoryCopy => "memory_copy",
+            Self::MemoryLatency => "memory_latency",
+            Self::StorageSequential => "storage_sequential",
+        }
+    }
+}
+
+/// Hard safety limits applied to every run, regardless of user input.
+#[derive(Debug, Clone, Copy)]
+pub struct BenchmarkLimits {
+    pub max_duration: Duration,
+    pub max_threads: usize,
+    pub max_memory_bytes: u64,
+    pub max_storage_file_bytes: u64,
+}
+
+impl Default for BenchmarkLimits {
+    fn default() -> Self {
+        Self {
+            max_duration: Duration::from_secs(30),
+            max_threads: 8,
+            max_memory_bytes: 64 * 1024 * 1024,
+            max_storage_file_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkConfig {
+    pub workload: Workload,
+    pub duration: Duration,
+    pub threads: usize,
+    /// Destination directory for storage benchmarks (must be a directory).
+    pub storage_dir: Option<PathBuf>,
+    pub storage_file_bytes: u64,
+}
+
+impl Default for BenchmarkConfig {
+    fn default() -> Self {
+        Self {
+            workload: Workload::CpuInteger,
+            duration: Duration::from_secs(2),
+            threads: 1,
+            storage_dir: None,
+            storage_file_bytes: 16 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BenchmarkResult {
+    pub workload: Workload,
+    pub started_at_ms: u64,
+    pub duration_ms: u64,
+    pub threads: usize,
+    pub operations: u64,
+    pub operation_unit: String,
+    pub bytes: Option<u64>,
+    pub throughput_ops_per_sec: Option<f64>,
+    pub throughput_bytes_per_sec: Option<f64>,
+    pub latency_ns: Option<f64>,
+    pub cancelled: bool,
+    pub error: Option<String>,
+    pub notes: Vec<String>,
+    pub cpu_model: Option<String>,
+    pub app_version: String,
+}
+
+impl BenchmarkResult {
+    fn empty(workload: Workload, threads: usize) -> Self {
+        Self {
+            workload,
+            started_at_ms: unix_millis(),
+            duration_ms: 0,
+            threads,
+            operations: 0,
+            operation_unit: "ops".to_string(),
+            bytes: None,
+            throughput_ops_per_sec: None,
+            throughput_bytes_per_sec: None,
+            latency_ns: None,
+            cancelled: false,
+            error: None,
+            notes: Vec::new(),
+            cpu_model: cpu_model(),
+            app_version: crate::VERSION.to_string(),
+        }
+    }
+}
+
+/// Read the CPU model name from `/proc/cpuinfo` (read-only, one line).
+pub fn cpu_model() -> Option<String> {
+    let contents = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    contents
+        .lines()
+        .find_map(|line| line.strip_prefix("model name"))
+        .and_then(|rest| rest.split_once(':'))
+        .map(|(_, value)| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Effective configuration after applying limits.
+pub fn bounded_config(config: &BenchmarkConfig, limits: &BenchmarkLimits) -> BenchmarkConfig {
+    let max_threads = limits.max_threads.max(1);
+    let mut bounded = config.clone();
+    bounded.duration = config
+        .duration
+        .min(limits.max_duration)
+        .max(Duration::from_millis(10));
+    bounded.threads = config.threads.clamp(1, max_threads);
+    bounded.storage_file_bytes = config
+        .storage_file_bytes
+        .min(limits.max_storage_file_bytes)
+        .max(4096);
+    bounded
+}
+
+fn set_progress(progress: &AtomicU8, value: u8) {
+    progress.store(value.min(100), Ordering::Relaxed);
+}
+
+/// Run one bounded benchmark synchronously. Callers that need responsiveness
+/// run it on a worker thread and poll the progress/cancel handles.
+pub fn run_benchmark(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<AtomicU8>,
+) -> BenchmarkResult {
+    let config = bounded_config(config, limits);
+    let started = Instant::now();
+    let mut result = match config.workload {
+        Workload::CpuInteger | Workload::CpuFloat | Workload::CpuHash => {
+            run_cpu(&config, &cancel, &progress)
+        }
+        Workload::MemoryCopy => run_memory_copy(&config, limits, &cancel, &progress),
+        Workload::MemoryLatency => run_memory_latency(&config, limits, &cancel, &progress),
+        Workload::StorageSequential => run_storage(&config, limits, &cancel, &progress),
+    };
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result.cancelled = cancel.load(Ordering::Relaxed);
+    set_progress(&progress, 100);
+    result
+}
+
+fn cpu_work(workload: Workload, deadline: Instant, cancel: &AtomicBool, seed: u64) -> u64 {
+    let mut operations = 0u64;
+    let mut x = seed | 1;
+    let mut float = 1.0f64;
+    let hash_buffer = [0x5au8; 64];
+    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+        for _ in 0..2048 {
+            match workload {
+                Workload::CpuInteger => {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+                }
+                Workload::CpuFloat => {
+                    float = (float * 1.000_000_1 + 0.5).sqrt();
+                }
+                Workload::CpuHash => {
+                    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+                    for byte in hash_buffer {
+                        hash ^= byte as u64;
+                        hash = hash.wrapping_mul(0x100_0000_01b3);
+                    }
+                    x ^= hash;
+                }
+                _ => break,
+            }
+            operations += 1;
+        }
+    }
+    black_box(x);
+    black_box(float);
+    operations
+}
+
+fn run_cpu(
+    config: &BenchmarkConfig,
+    cancel: &Arc<AtomicBool>,
+    progress: &Arc<AtomicU8>,
+) -> BenchmarkResult {
+    let deadline = Instant::now() + config.duration;
+    let started = Instant::now();
+    let mut handles = Vec::new();
+    for thread_index in 0..config.threads {
+        let workload = config.workload;
+        let cancel = Arc::clone(cancel);
+        let progress = Arc::clone(progress);
+        let duration = config.duration;
+        handles.push(std::thread::spawn(move || {
+            let local_deadline = Instant::now() + duration;
+            let operations = cpu_work(
+                workload,
+                local_deadline,
+                &cancel,
+                0x9e37_79b9_7f4a_7c15 ^ thread_index as u64,
+            );
+            let elapsed = started.elapsed().as_secs_f64().max(0.001);
+            set_progress(&progress, (elapsed / duration.as_secs_f64() * 100.0) as u8);
+            operations
+        }));
+    }
+    let operations: u64 = handles
+        .into_iter()
+        .filter_map(|handle| handle.join().ok())
+        .sum();
+    let elapsed = started.elapsed().as_secs_f64().max(0.001);
+    let mut result = BenchmarkResult::empty(config.workload, config.threads);
+    result.operations = operations;
+    result.operation_unit = if config.workload == Workload::CpuHash {
+        "blocks".to_string()
+    } else {
+        "ops".to_string()
+    };
+    result.bytes = (config.workload == Workload::CpuHash).then_some(operations * 64);
+    result.throughput_ops_per_sec = Some(operations as f64 / elapsed);
+    result.throughput_bytes_per_sec = result.bytes.map(|bytes| bytes as f64 / elapsed);
+    result.notes.push(
+        "Synthetic workload; results are only comparable within the same build and parameters."
+            .to_string(),
+    );
+    let _ = deadline;
+    result
+}
+
+/// Available bytes for the filesystem containing `path`, from the system's
+/// mounted filesystems (longest mount point wins). No privileged call.
+fn available_space(path: &Path) -> Option<u64> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    let mut best: Option<(usize, u64)> = None;
+    for disk in &disks {
+        let mount = disk.mount_point();
+        if canonical.starts_with(mount) {
+            let length = mount.as_os_str().len();
+            if best.is_none_or(|(best_length, _)| length > best_length) {
+                best = Some((length, disk.available_space()));
+            }
+        }
+    }
+    best.map(|(_, available)| available)
+}
+
+/// Owns a uniquely created benchmark file and deletes exactly that file.
+struct BenchmarkFile {
+    path: PathBuf,
+}
+
+impl BenchmarkFile {
+    fn create(
+        directory: &Path,
+        size: u64,
+        limits: &BenchmarkLimits,
+    ) -> Result<(Self, File), String> {
+        if !directory.is_dir() {
+            return Err("destination must be an existing directory".to_string());
+        }
+        if directory.starts_with("/dev") {
+            return Err("raw device paths are not allowed".to_string());
+        }
+        let available = available_space(directory)
+            .ok_or_else(|| "cannot determine free space for the destination".to_string())?;
+        let size = size.min(limits.max_storage_file_bytes);
+        if available < size.saturating_mul(10).max(64 * 1024 * 1024) {
+            return Err(format!(
+                "not enough free space: need at least {}, available {}",
+                crate::model::Unit::Bytes.format((size * 10) as f64),
+                crate::model::Unit::Bytes.format(available as f64)
+            ));
+        }
+        let unique = format!(
+            "hardwarescope-bench-{}-{}.tmp",
+            std::process::id(),
+            unix_millis()
+        );
+        let path = directory.join(unique);
+        let file = OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|error| format!("cannot create benchmark file: {error}"))?;
+        Ok((Self { path }, file))
+    }
+}
+
+impl Drop for BenchmarkFile {
+    fn drop(&mut self) {
+        // Only the exact file created by this run is removed.
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn run_storage(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::StorageSequential, 1);
+    let Some(directory) = config.storage_dir.as_deref() else {
+        result.error = Some("no destination directory selected".to_string());
+        return result;
+    };
+    let size = config.storage_file_bytes.min(limits.max_storage_file_bytes);
+    let (guard, mut file) = match BenchmarkFile::create(directory, size, limits) {
+        Ok(value) => value,
+        Err(error) => {
+            result.error = Some(error);
+            return result;
+        }
+    };
+    result.notes.push(format!(
+        "Working set {}; buffered reads may be served from the page cache.",
+        crate::model::Unit::Bytes.format(size as f64)
+    ));
+    result.notes.push(
+        "Writes are synchronized before measuring; only the created file is removed.".to_string(),
+    );
+
+    let buffer = vec![0xa5u8; 1024 * 1024];
+    let write_started = Instant::now();
+    let mut written = 0u64;
+    while written < size {
+        if cancel.load(Ordering::Relaxed) {
+            return result;
+        }
+        let chunk = (size - written).min(buffer.len() as u64) as usize;
+        if let Err(error) = file.write_all(&buffer[..chunk]) {
+            result.error = Some(format!("write failed: {error}"));
+            return result;
+        }
+        written += chunk as u64;
+        set_progress(progress, (written as f64 / size as f64 * 40.0) as u8);
+    }
+    if let Err(error) = file.sync_all() {
+        result.error = Some(format!("synchronization failed: {error}"));
+        return result;
+    }
+    let write_seconds = write_started.elapsed().as_secs_f64().max(0.001);
+    result.bytes = Some(written);
+    result.throughput_bytes_per_sec = Some(written as f64 / write_seconds);
+    result.operations = written;
+
+    if cancel.load(Ordering::Relaxed) {
+        return result;
+    }
+    if let Err(error) = file.seek(SeekFrom::Start(0)) {
+        result.error = Some(format!("seek failed: {error}"));
+        return result;
+    }
+    let read_started = Instant::now();
+    let mut read = 0u64;
+    let mut read_buffer = vec![0u8; 1024 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return result;
+        }
+        match file.read(&mut read_buffer) {
+            Ok(0) => break,
+            Ok(count) => {
+                read += count as u64;
+                black_box(&read_buffer[..count]);
+                set_progress(progress, 40 + (read as f64 / size as f64 * 60.0) as u8);
+            }
+            Err(error) => {
+                result.error = Some(format!("read failed: {error}"));
+                return result;
+            }
+        }
+    }
+    let read_seconds = read_started.elapsed().as_secs_f64().max(0.001);
+    result.notes.push(format!(
+        "Sequential read: {} at {}",
+        crate::model::Unit::Bytes.format(read as f64),
+        crate::model::Unit::BytesPerSecond.format(read as f64 / read_seconds)
+    ));
+    drop(guard);
+    result
+}
+
+fn run_memory_copy(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::MemoryCopy, 1);
+    let size = (limits.max_memory_bytes.min(32 * 1024 * 1024) as usize).max(1024 * 1024);
+    if let Some(available) = available_memory()
+        && (size as u64) * 3 > available / 2
+    {
+        result.error =
+            Some("not enough available memory for the requested working set".to_string());
+        return result;
+    }
+    let source = vec![0x5au8; size];
+    let mut destination = vec![0u8; size];
+    let deadline = Instant::now() + config.duration;
+    let mut copied = 0u64;
+    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+        destination.copy_from_slice(&source);
+        black_box(&destination);
+        copied += size as u64;
+    }
+    let elapsed = config.duration.as_secs_f64().max(0.001);
+    result.bytes = Some(copied);
+    result.operations = copied;
+    result.operation_unit = "bytes".to_string();
+    result.throughput_bytes_per_sec = Some(copied as f64 / elapsed);
+    result.notes.push(format!(
+        "Working set {} (two buffers), cache-sensitive; this is not a DRAM bandwidth claim.",
+        crate::model::Unit::Bytes.format((size * 2) as f64)
+    ));
+    set_progress(progress, 100);
+    result
+}
+
+fn available_memory() -> Option<u64> {
+    let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
+    contents.lines().find_map(|line| {
+        line.strip_prefix("MemAvailable:")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(|kib| kib * 1024)
+    })
+}
+
+fn run_memory_latency(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: &AtomicBool,
+    progress: &AtomicU8,
+) -> BenchmarkResult {
+    let mut result = BenchmarkResult::empty(Workload::MemoryLatency, 1);
+    let bytes = (limits.max_memory_bytes.min(16 * 1024 * 1024) as usize).max(64 * 1024);
+    let entries = bytes / std::mem::size_of::<usize>();
+    let mut order: Vec<usize> = (0..entries).collect();
+    let mut state = 0x1234_5678_9abc_def0u64;
+    for index in (1..entries).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let swap = (state as usize) % (index + 1);
+        order.swap(index, swap);
+    }
+    let mut next = vec![0usize; entries];
+    for index in 0..entries {
+        next[order[index]] = order[(index + 1) % entries];
+    }
+    let deadline = Instant::now() + config.duration;
+    let mut cursor = order[0];
+    let mut accesses = 0u64;
+    let started = Instant::now();
+    while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+        for _ in 0..4096 {
+            cursor = next[cursor];
+            accesses += 1;
+        }
+        black_box(cursor);
+    }
+    let elapsed = started.elapsed().as_secs_f64().max(0.000_001);
+    result.operations = accesses;
+    result.operation_unit = "accesses".to_string();
+    result.latency_ns = (accesses > 0).then_some(elapsed * 1e9 / accesses as f64);
+    result.throughput_ops_per_sec = Some(accesses as f64 / elapsed);
+    result.notes.push(format!(
+        "Pointer-chasing over {}; includes cache effects of the working set.",
+        crate::model::Unit::Bytes.format(bytes as f64)
+    ));
+    set_progress(progress, 100);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(config: BenchmarkConfig, limits: BenchmarkLimits) -> BenchmarkResult {
+        run_benchmark(
+            &config,
+            &limits,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU8::new(0)),
+        )
+    }
+
+    fn fast_limits() -> BenchmarkLimits {
+        BenchmarkLimits {
+            max_duration: Duration::from_millis(60),
+            max_threads: 2,
+            max_memory_bytes: 8 * 1024 * 1024,
+            max_storage_file_bytes: 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn cpu_benchmark_produces_operations() {
+        for workload in [Workload::CpuInteger, Workload::CpuFloat, Workload::CpuHash] {
+            let result = run(
+                BenchmarkConfig {
+                    workload,
+                    duration: Duration::from_millis(30),
+                    ..Default::default()
+                },
+                fast_limits(),
+            );
+            assert!(result.error.is_none(), "{:?}", result.error);
+            assert!(result.operations > 0, "{workload:?} produced no operations");
+            assert!(result.throughput_ops_per_sec.unwrap() > 0.0);
+            assert!(!result.cancelled);
+        }
+    }
+
+    #[test]
+    fn multi_thread_operations_are_summed_and_bounded() {
+        let result = run(
+            BenchmarkConfig {
+                workload: Workload::CpuInteger,
+                duration: Duration::from_millis(30),
+                threads: 999,
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert_eq!(result.threads, 2, "thread count must be clamped");
+        assert!(result.operations > 0);
+    }
+
+    #[test]
+    fn duration_is_clamped_by_limits() {
+        let started = Instant::now();
+        let result = run(
+            BenchmarkConfig {
+                workload: Workload::CpuInteger,
+                duration: Duration::from_secs(3600),
+                ..Default::default()
+            },
+            BenchmarkLimits {
+                max_duration: Duration::from_millis(50),
+                ..fast_limits()
+            },
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(result.duration_ms < 5000);
+    }
+
+    #[test]
+    fn pre_cancelled_benchmark_stops_quickly() {
+        let cancel = Arc::new(AtomicBool::new(true));
+        let started = Instant::now();
+        let result = run_benchmark(
+            &BenchmarkConfig {
+                duration: Duration::from_secs(5),
+                ..Default::default()
+            },
+            &fast_limits(),
+            Arc::clone(&cancel),
+            Arc::new(AtomicU8::new(0)),
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(result.cancelled);
+    }
+
+    #[test]
+    fn memory_benchmarks_are_bounded() {
+        let copy = run(
+            BenchmarkConfig {
+                workload: Workload::MemoryCopy,
+                duration: Duration::from_millis(30),
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert!(copy.error.is_none());
+        assert!(copy.bytes.unwrap() > 0);
+
+        let latency = run(
+            BenchmarkConfig {
+                workload: Workload::MemoryLatency,
+                duration: Duration::from_millis(30),
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert!(latency.latency_ns.unwrap() > 0.0);
+        assert!(latency.operations > 0);
+    }
+
+    #[test]
+    fn storage_benchmark_creates_and_removes_only_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("keep-me.txt");
+        std::fs::write(&sentinel, b"do not delete").unwrap();
+        let result = run(
+            BenchmarkConfig {
+                workload: Workload::StorageSequential,
+                duration: Duration::from_millis(10),
+                storage_dir: Some(dir.path().to_path_buf()),
+                storage_file_bytes: 256 * 1024,
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert!(result.bytes.unwrap() > 0);
+        assert!(sentinel.exists(), "unrelated files must be preserved");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("hardwarescope-bench-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "benchmark file was not cleaned up");
+    }
+
+    #[test]
+    fn storage_rejects_raw_devices_and_missing_directories() {
+        for directory in [PathBuf::from("/dev"), PathBuf::from("/definitely/not/here")] {
+            let result = run(
+                BenchmarkConfig {
+                    workload: Workload::StorageSequential,
+                    storage_dir: Some(directory),
+                    ..Default::default()
+                },
+                fast_limits(),
+            );
+            assert!(result.error.is_some());
+        }
+    }
+
+    #[test]
+    fn storage_cancellation_still_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = Arc::new(AtomicBool::new(true));
+        let result = run_benchmark(
+            &BenchmarkConfig {
+                workload: Workload::StorageSequential,
+                storage_dir: Some(dir.path().to_path_buf()),
+                storage_file_bytes: 256 * 1024,
+                ..Default::default()
+            },
+            &fast_limits(),
+            cancel,
+            Arc::new(AtomicU8::new(0)),
+        );
+        assert!(result.cancelled);
+        let leftovers = std::fs::read_dir(dir.path()).unwrap().flatten().count();
+        assert_eq!(leftovers, 0, "cancelled benchmark left files behind");
+    }
+
+    #[test]
+    fn existing_file_names_are_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        // create_new is used; an existing benchmark-looking file is untouched.
+        let existing = dir.path().join("hardwarescope-bench-existing.tmp");
+        std::fs::write(&existing, b"precious").unwrap();
+        let result = run(
+            BenchmarkConfig {
+                workload: Workload::StorageSequential,
+                storage_dir: Some(dir.path().to_path_buf()),
+                storage_file_bytes: 4096,
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert!(result.error.is_none());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"precious");
+    }
+}

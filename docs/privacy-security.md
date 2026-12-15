@@ -1,0 +1,83 @@
+# Privacy and security
+
+## Data collected
+
+HardwareScope reads local hardware and operating-system metadata to display it:
+
+- CPU, GPU, memory, storage, network-interface, battery and firmware inventory
+- live utilization, temperature, power, frequency, throughput and process counters
+- the user's own settings, favorites and optional recordings
+
+It stores data locally under the XDG configuration directory. Nothing leaves the machine.
+
+## Never collected
+
+- Credentials, SSH/API keys, shell history, environment dumps
+- Browser profiles, password managers, personal documents or photos
+- Process command lines, process environments or process memory
+- MAC addresses, IP addresses, Wi-Fi network names or packet contents
+- Hostname, username, machine ID or hardware serial numbers
+- Telemetry, analytics or crash reports
+
+Process names and PIDs are shown locally but are not persisted by default.
+
+## Redaction in reports and exports
+
+Reports redact by default:
+
+| Category | Handling |
+| --- | --- |
+| Personal paths (`/home/...`, `/root/...`, removable media, temporary paths) | Replaced with `<redacted-path>` |
+| IPv4/MAC-shaped tokens in free text | Replaced with `<redacted>` |
+| Serial numbers, GPU UUIDs, machine IDs, hostnames, usernames | Never collected |
+| Command lines | Never collected |
+| Metric source paths | Omitted when redaction is enabled |
+
+The user may explicitly disable redaction, in which case the report is their responsibility.
+
+## Output safety
+
+- Every value placed in HTML is escaped (`& < > " '`), including device-derived strings.
+- CSV fields that start with `=`, `+`, `-`, `@`, tab or carriage return are prefixed with `'`
+  unless they are valid numbers, preventing spreadsheet formula injection without corrupting
+  negative numeric values.
+- JSON is produced through `serde_json`.
+- Report and export files are written only to application-owned directories; benchmarks use
+  `create_new` and never overwrite existing files.
+- No report is uploaded automatically.
+
+## Hardware access safety
+
+- All hardware access is read-only: `/proc`, `/sys`, documented hwmon/DRM/powercap/power-supply
+  interfaces and NVML read-only queries.
+- No `sudo`, setuid binary, capability, kernel module, udev rule or privileged daemon is
+  required or installed.
+- Device state writes, fan control, overclocking, MSR access and raw memory access are not
+  implemented.
+- A suspended NVIDIA GPU is not queried by default.
+- SMART self-tests and NVMe administrative commands are not implemented.
+
+## Threat model and defensive measures
+
+| Risk | Mitigation |
+| --- | --- |
+| Malformed kernel text | Length checks, field validation, `None` on parse failure, no panics in data paths |
+| Untrusted device strings | Sanitization, HTML escaping, CSV guards, bounded lengths |
+| Extreme numeric values | Finiteness checks and plausibility ranges per sensor category |
+| Cyclic sysfs links | Canonical-path visited set and depth limit in RAPL discovery |
+| Disappearing devices/processes | Per-item error isolation, stale-entry cleanup |
+| SQL injection | Parameterized rusqlite statements |
+| Unsafe output paths | Directory validation, raw-device rejection, `create_new`, exact-file cleanup |
+| Unbounded resource use | Bounded queues, ring buffers, alert history, benchmark limits |
+| Privilege escalation | No elevation path exists in the application |
+
+## Permissions
+
+Some kernel attributes are privileged (for example RAPL `energy_uj` on many systems, some
+process I/O counters). HardwareScope reports them as `permission_restricted` and never asks for
+elevation or changes permissions.
+
+## Limitations
+
+Passing automated tests does not constitute a complete security audit. HardwareScope is a
+local desktop application with a small attack surface, but no formal audit has been performed.

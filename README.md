@@ -1,1 +1,290 @@
-# trying_SubQ-Savant-1.4-
+# HardwareScope
+
+**Native hardware monitoring, diagnostics and benchmarking for Linux.**
+
+HardwareScope is a desktop application written in Rust with [GPUI](https://gpui.rs/). It reads
+documented, read-only kernel interfaces (`/proc`, `/sys`, hwmon, DRM, powercap, power-supply,
+DMI, NVML) and presents the result as a single native workspace: live telemetry, hardware
+inventory, a unified sensor browser, process monitoring, bounded benchmarks, local recordings
+and privacy-conscious diagnostic reports.
+
+[![CI](https://github.com/Alexandru2984/trying_SubQ-Savant-1.4-/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Alexandru2984/trying_SubQ-Savant-1.4-/actions/workflows/ci.yml)
+
+## Product objectives
+
+- Be useful on a real machine, with real readings, without a cloud service or account.
+- Never fabricate a value: an unavailable sensor is an explicit availability state, never `0`.
+- Stay lightweight: bounded buffers, one sampling worker, no disk writes when recording is off.
+- Keep hardware access strictly read-only and never require root for ordinary operation.
+- Offer a coherent, modern native interface rather than a collection of demo pages.
+
+## Implemented in 0.1.0
+
+| Area | What is implemented |
+| --- | --- |
+| Workspace | One native GPUI window, collapsible sidebar, 15 sections, dark/light/system theme, English/Romanian localization |
+| CPU | Inventory, topology, caches, flags, per-logical-processor utilization, frequencies, load average, context switches/interrupts |
+| Memory | `MemAvailable`-based usage, cache/reclaimable accounting, swap, swap activity, PSI pressure |
+| Storage | Block-device inventory, partitions and mounts, diskstats activity with fixed 512-byte sector semantics, latency and utilization |
+| Network | Interface inventory, link state/speed/MTU, delta-based throughput, errors and drops; no packet contents or addresses |
+| Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, stable identities, min/max/avg, favorites and hiding |
+| Graphics | DRM/PCI inventory, AMD/Intel hwmon telemetry, NVIDIA NVML telemetry with a conservative no-wake policy |
+| Power | Battery/AC state, estimates clearly labeled, RAPL domains with wraparound-safe average power |
+| Processes | Read-only `/proc` monitor, searchable/sortable, virtualized rows, per-core CPU scale |
+| Sampling | Central worker, monotonic timing, bounded queue, pause/resume, configurable interval |
+| Charts | Live multi-series line/area charts drawn with GPUI canvas; gaps are not interpolated |
+| History | Bounded in-memory ring buffers; optional SQLite recording with versioned schema, batching and interrupted-session recovery |
+| Benchmarks | CPU integer/float/hash, memory copy/latency, safe file-based storage; explicit start, progress, cancellation, bounded limits |
+| Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
+| CLI | `inventory`, `snapshot`, `metrics`, `collectors` reusing the same collectors as the GUI |
+| Tests | 132 automated tests: parsers, calculations, storage, reports, alerts, benchmarks, UI state and localization |
+
+## Not implemented / explicitly deferred
+
+These are documented limitations, not hidden placeholders:
+
+- SMART/NVMe health attributes and PCI/USB device inventory beyond graphics adapters.
+- GPU compute benchmarks and any additional rendering framework.
+- Windows, macOS and FreeBSD collectors.
+- A native directory picker for storage benchmarks (the system temporary directory must be
+  explicitly confirmed before a run).
+- Full accessibility-standard conformance (basic focus and keyboard search exist; no audit has
+  been performed).
+- IME/complex-script text input in the search field (ASCII/Latin keyboard input only).
+
+See [docs/roadmap.md](docs/roadmap.md) for the longer-term direction.
+
+## Supported platforms
+
+| Platform | Status |
+| --- | --- |
+| Linux (Ubuntu/Debian-compatible, Wayland or X11) | Supported and verified |
+| Other Linux distributions | Expected to work; not individually verified |
+| Windows, macOS, FreeBSD | Not implemented |
+
+## Hardware vendor support
+
+| Vendor | Inventory | Live telemetry | Notes |
+| --- | --- | --- | --- |
+| AMD CPU | `/proc/cpuinfo`, sysfs topology | `/proc/stat`, cpufreq | `k10temp` temperatures appear through hwmon |
+| Intel CPU | Same | Same | `coretemp` temperatures appear through hwmon |
+| AMD GPU | DRM/PCI | `amdgpu` hwmon, `gpu_busy_percent`, VRAM info | Metrics vary by driver |
+| Intel GPU | DRM/PCI | `i915`/`xe` hwmon, GT frequency where exposed | Metrics vary by driver |
+| NVIDIA GPU | DRM/PCI | NVML | Skipped while the GPU is runtime-suspended (conservative default) |
+| NVMe/SATA/USB storage | `/sys/class/block` | `/proc/diskstats` | SMART deferred |
+| Battery/AC | power-supply | power-supply | Multiple batteries supported |
+
+## Sensor availability semantics
+
+Every metric carries one of these states. Only `available` has a numeric value.
+
+| State | Meaning |
+| --- | --- |
+| `available` | A finite value was read successfully |
+| `unsupported` | The platform/driver does not expose this measurement |
+| `permission_restricted` | The interface exists but cannot be read without privileges |
+| `temporarily_unavailable` | The interface exists but could not be read this time |
+| `stale` | The last value is older than the acceptable freshness window |
+| `device_disconnected` | The device disappeared |
+| `invalid_reading` | Malformed or physically implausible data was rejected |
+| `not_sampled` | No sample yet |
+| `disabled` | Disabled by the user |
+
+## Technology stack
+
+- Rust 2024 edition, pinned to the toolchain required by GPUI (`rust-toolchain.toml`).
+- GPUI 0.3.0 for the native, GPU-accelerated interface.
+- `rusqlite` (bundled SQLite) for opt-in local history.
+- `nvml-wrapper` for documented NVIDIA telemetry.
+- `sysinfo` only for mounted-filesystem capacity enumeration.
+- `serde`, `thiserror`, `tracing`, `clap`, `csv`, `directories`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    OS["/proc, /sys, hwmon, DRM, powercap, DMI, NVML<br/>(read-only)"] --> COL["Linux collectors"]
+    COL --> MOD["Inventory & Snapshot models"]
+    MOD --> ENG["Sampling engine<br/>(one worker thread)"]
+    ENG --> Q["Bounded snapshot channel"]
+    Q --> UI["GPUI workspace"]
+    MOD --> HIST["Bounded history buffers"]
+    HIST --> UI
+    MOD --> DB["SQLite<br/>opt-in recording"]
+    MOD --> REP["Reports<br/>text / JSON / CSV / HTML"]
+    MOD --> CLI["Headless CLI"]
+    BEN["Benchmark engine<br/>explicit + cancellable"] --> UI
+    BEN --> DB
+```
+
+Collectors never touch GPU state, never write to hardware interfaces, and never run on the UI
+thread. The UI consumes structured snapshots only.
+
+## Repository structure
+
+```
+.
+├── AGENTS.md                  Permanent engineering rules
+├── Cargo.toml / Cargo.lock     Reproducible Rust build
+├── rust-toolchain.toml         Pinned official GPUI toolchain
+├── locales/                   English and Romanian UI strings
+├── src/
+│   ├── main.rs                GUI entry point and CLI dispatch
+│   ├── app.rs                 GPUI state, lifecycle, sampling integration
+│   ├── cli.rs                 Headless commands reusing collectors
+│   ├── ui/                    Theme, reusable components, pages
+│   ├── model/                 Availability, units, metrics, snapshots
+│   ├── platform/linux/        Read-only Linux collectors
+│   ├── inventory.rs           Inventory assembly and Sampler
+│   ├── sampling.rs            Background sampling engine
+│   ├── history.rs             Ring buffers, statistics, downsampling
+│   ├── storage.rs             SQLite schema, recordings, results
+│   ├── report.rs              Report generation and sanitization
+│   ├── benchmark.rs           Bounded benchmark workloads
+│   ├── alerts.rs              Threshold rules with hysteresis
+│   ├── config.rs              Validated persisted settings
+│   ├── i18n.rs                Localization loader
+│   ├── metrics.rs             Snapshot flattening
+│   └── ui_state.rs            Pure, tested interface state
+└── docs/                      Architecture, collectors, testing, privacy, ...
+```
+
+## Prerequisites
+
+- Linux with Rust installed through rustup. `rust-toolchain.toml` selects the exact toolchain.
+- Native GPUI build dependencies (Debian/Ubuntu names):
+
+```bash
+sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev \
+  libvulkan-dev libfontconfig-dev libssl-dev cmake
+```
+
+`clang` is not required on this project's verified toolchain. A Vulkan-capable driver is
+required at runtime for GPUI rendering.
+
+## Build and run
+
+```bash
+# Debug build and launch
+cargo run
+
+# Release build and launch
+cargo build --release
+./target/release/hardwarescope
+
+# Formatting, lints and tests
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+Build concurrency is intentionally modest in constrained environments:
+
+```bash
+CARGO_BUILD_JOBS=4 cargo build
+```
+
+## Headless CLI
+
+```bash
+hardwarescope inventory            # sanitized hardware inventory
+hardwarescope inventory --json
+hardwarescope snapshot --count 2   # real metrics after two samples
+hardwarescope metrics
+hardwarescope collectors          # which read-only interfaces exist
+```
+
+The CLI uses the same collectors as the GUI; it starts no server and makes no network calls.
+
+## Configuration and local data
+
+Settings and the optional database live in the XDG configuration directory
+(`~/.config/hardwarescope` by default, resolved through the `directories` crate). Set
+`HARDWARESCOPE_PROFILE_DIR` to use an isolated profile (tests and portable runs do this).
+Recordings are opt-in. The database uses WAL mode; `-wal`/`-shm` files are gitignored.
+
+## History and recording
+
+- Live charts use bounded in-memory ring buffers (default 900 points per metric).
+- Recording to SQLite starts only from the History page.
+- Samples are batched in transactions; the schema is versioned through `PRAGMA user_version`.
+- A session left active by a crash is marked `interrupted` on the next start.
+- Retention deletes old, non-active sessions; deleting a session is always an explicit action.
+- No writes occur during ordinary monitoring when recording is disabled.
+
+## Benchmark methodology
+
+All benchmarks require an explicit click, run with bounded limits and can be cancelled.
+
+| Workload | Method |
+| --- | --- |
+| CPU integer | Deterministic xorshift/multiply loop, `black_box`-protected |
+| CPU floating point | Dependent `sqrt`/multiply-add loop |
+| CPU hashing | FNV-1a over a fixed block |
+| Memory copy | Fixed-size allocated buffers, repeated `copy_from_slice` |
+| Memory latency | Deterministic shuffled pointer chase over a bounded working set |
+| Storage sequential | Unique file created with `create_new`, synchronized writes, buffered reads, exact file cleanup |
+
+Results record workload, parameters, duration, thread count, CPU model, application version and
+notes. No universal score is fabricated. Storage benchmarks never open a raw block device and
+never overwrite an existing file. See [docs/benchmarking.md](docs/benchmarking.md).
+
+## Privacy
+
+HardwareScope collects no telemetry, has no accounts and performs no network access. It never
+reads credentials, environment dumps, browser data or process command lines. Reports redact
+identifying data by default: serial numbers, GPU UUIDs, machine IDs, hostnames, usernames,
+MAC/IP addresses, Wi-Fi names, personal paths and command lines. See
+[docs/privacy-security.md](docs/privacy-security.md).
+
+## Read-only hardware access guarantee
+
+HardwareScope reads hardware state and never writes it. It does not overclock, undervolt,
+control fans, change power/thermal limits, governors, firmware, MSRs, PCI configuration, kernel
+modules, partitions or network settings. It never runs as root or requests elevation. If a
+metric requires privileges, it is reported as `permission_restricted`.
+
+Limitations: some kernel interfaces are privileged (for example RAPL `energy_uj` on many
+systems); those readings are simply unavailable. NVML queries can keep an already-awake GPU
+awake, which is why suspended GPUs are skipped by default.
+
+## Troubleshooting
+
+| Symptom | Cause / action |
+| --- | --- |
+| Window does not open | Verify a Wayland or X11 session and Vulkan drivers; run from a terminal to see logs |
+| Build fails on a GPUI API | Ensure `rust-toolchain.toml` is honored (`rustup show`) |
+| Temperatures missing | The hwmon driver may not be loaded; HardwareScope does not load kernel modules |
+| RAPL power unavailable | `energy_uj` is often root-only; HardwareScope does not request elevation |
+| NVIDIA telemetry unavailable | The GPU is runtime-suspended (by design) or NVML is not installed |
+| SMART health absent | Deferred in 0.1.0 |
+
+## Known limitations
+
+- Real-hardware verification was performed on one AMD/NVIDIA laptop; other vendors are
+  covered by fixture tests only.
+- Storage-device activity intentionally excludes partitions and stacked devices to avoid double
+  counting; per-partition activity is not shown.
+- Battery health and remaining time are estimates derived from kernel values.
+- The system theme is resolved from `GTK_THEME`/`COLORFGBG` with a dark fallback, because no
+  reliable portal-independent query is used yet.
+- GPU marketing names are not invented from PCI IDs; adapters are shown factually.
+- GUI rendering is verified by startup smoke tests and manual visual inspection, not automated
+  pixel tests.
+
+## Roadmap
+
+See [docs/roadmap.md](docs/roadmap.md): SMART/NVMe health, PCI/USB inventory, GPU benchmarks with
+defensible methodology, richer recording browser, accessibility audit, and additional platforms.
+
+## Third-party components
+
+GPUI and the Rust crates listed in `Cargo.lock` are used under their respective licenses. System
+fonts are loaded at runtime and not redistributed. See
+[docs/third-party-components.md](docs/third-party-components.md).
+
+## Licensing
+
+The project license decision is **pending**. No `LICENSE` file is included and no license is
+declared in `Cargo.toml`, so no project license is granted by default. Third-party components
+retain their own licenses.
