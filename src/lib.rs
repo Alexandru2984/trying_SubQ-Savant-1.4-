@@ -8,6 +8,8 @@ pub mod config;
 pub mod destination;
 pub mod diagnostics;
 pub mod export;
+#[cfg(feature = "gpu-compute")]
+pub mod gpu_compute;
 pub mod history;
 pub mod i18n;
 pub mod inventory;

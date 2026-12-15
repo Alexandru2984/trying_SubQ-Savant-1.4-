@@ -36,6 +36,9 @@ tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 zstd = "0.14.5"
 
+wgpu = { version = "31", optional = true, default-features = false, features = ["vulkan", "wgsl"] }
+pollster = { version = "0.2", optional = true }
+
 [dev-dependencies]
 # Official GPUI test harness (TestAppContext, simulated input).
 gpui = { version = "0.3.0", features = ["test-support"] }
@@ -47,3 +50,8 @@ codegen-units = 4
 
 [profile.bench]
 inherits = "release"
+
+[features]
+default = []
+# Optional GPU compute correctness fixture (never enabled in mandatory CI).
+gpu-compute = ["dep:wgpu", "dep:pollster"]

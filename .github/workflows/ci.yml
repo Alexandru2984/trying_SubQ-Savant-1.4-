@@ -53,6 +53,9 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
+      - name: Optional GPU compute feature build
+        run: cargo check --locked --features gpu-compute --all-targets
+
       - name: Headless collector smoke test
         run: cargo run --locked -- collectors
 

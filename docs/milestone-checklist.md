@@ -47,7 +47,7 @@ Status values: **Done**, **Partial**, **Not done**, **Blocked** (with a concrete
 | Separate random read/write/mixed storage | **Partial** | Random 4 KiB mixed workload with latency percentiles | No separate read/write/mixed variants |
 | Direct I/O | **Not done** | - | Requires alignment handling; no unsafe code added without need |
 | Benchmark telemetry correlation | **Not done** | - | - |
-| GPU compute backend | **Not done** | Feasibility data gathered: `wgpu 31.0.1` is already in `Cargo.lock` through GPUI, `pollster 0.2.5` is present, and `/usr/share/vulkan/icd.d/lvp_icd.json` provides a software Vulkan adapter (lavapipe) for a correctness fixture without initializing the runtime-suspended NVIDIA GPU. | The optional `gpu-compute` feature and the bounded vector-add fixture were not implemented in this session. No GPU performance is claimed |
+| GPU compute backend | **Partial (correctness only)** | Optional `gpu-compute` feature using the already-present `wgpu 31.0.1`; bounded vector-add fixture on the explicitly selected llvmpipe software Vulkan adapter, output compared with the CPU reference (`max_error=0`). The suspended NVIDIA GPU is never selected or initialized. | No physical-GPU workload, transfer benchmark or performance claim. Adapter selection is software-only. |
 | Restart-and-reopen acceptance | **Not done** | Settings/SQLite round-trip tests exist | No process-restart workflow test |
 | End-to-end recording workflow | **Partial** | Storage/export tests with 1200 synthetic rows | No chart inspection in the automated workflow |
 | End-to-end benchmark workflow | **Partial** | Benchmark correctness/cancellation and persistence tests | No suite or restart comparison workflow |

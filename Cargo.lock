@@ -2510,6 +2510,7 @@ dependencies = [
  "gpui_platform",
  "libc",
  "nvml-wrapper",
+ "pollster 0.2.5",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2519,6 +2520,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "wgpu",
  "zstd",
 ]
 
