@@ -11,9 +11,9 @@ marked with its actual status and the evidence that supports it. Version remains
 | Branch | `main` |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
-| Latest verified code commit | `b04ad93` |
-| Latest verified CI run | `49666356213` (passed) |
-| Local suite at that commit | 347 tests: 289 library + 56 binary + 2 integration, zero failures |
+| Latest verified code commit | `9ed5d99` |
+| Latest verified CI run | `49669674982` (passed) |
+| Local suite at that commit | 348 tests: 289 library + 57 binary + 2 integration, zero failures |
 
 ## Gate matrix
 
@@ -106,3 +106,13 @@ implementation work recorded in this matrix.
 - `app.rs` is 3319 lines, with the window shell in `app/shell.rs` and GPUI tests in
   `app/gpui_tests.rs`.
 - CI passed on `b04ad93` (run `49666356213`).
+
+## Latest checkpoint
+
+- `9ed5d99`: user-defined recording names in the recording configuration; the recording
+  start now uses the application's configured database path. CI passed (run `49669674982`).
+- Module split is complete: `ui/pages.rs` is 166 lines (page dispatch and shared helpers) with
+  page groups in nine submodules; `app.rs` is 3319 lines with `app/shell.rs` and
+  `app/gpui_tests.rs`.
+- No testable implementation gap is recorded as open. The remaining items are the platform
+  blockers below.

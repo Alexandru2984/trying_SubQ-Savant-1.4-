@@ -269,3 +269,13 @@ and font caches. A finite run cannot prove the absence of memory leaks.
 
 Remaining documented limits are unchanged: screen-reader output, real input-method-engine
 IME behavior, and the `MinimizeToTray` window call in `TestPlatform`.
+
+## Final checkpoint
+
+- Latest verified code commit: `9ed5d99`; CI run `49669674982` passed.
+- Local suite: 348 tests (289 library + 57 binary + 2 integration), zero failures.
+- Added since the previous checkpoint: tray decision/window-command seam, compact-window
+  shared-entity assertion, alert metric editing, user-defined recording names, and further
+  module splits (`ui/pages.rs` down to 166 lines).
+- Remaining limitations are the documented platform blockers: screen-reader output, real
+  input-method-engine IME behavior, and the `MinimizeToTray` window call in `TestPlatform`.
