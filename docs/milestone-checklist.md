@@ -123,3 +123,10 @@ profile ownership and recording reliability.
 - **Native History analysis**: session OPEN action, metric chips from the stored session, interactive historical chart reusing the Phase A component, exact per-metric summary (samples/valid/missing/min/max/mean), and two-session comparison with independent summaries. Queries use the read-only SQLite connection on a worker thread.
 - Still missing from Phase B: recording metric selection before recording, raw CSV/JSON/HTML comparison exports, storage-management preview, restart acceptance.
 - Latest suite: 255 tests (230 library + 25 binary), all passing.
+
+## Latest continuation
+
+- CI verified: `53d846b` run `49577259947` passed; `8885557` run `49578545514` passed.
+- Automatic rediscovery implemented: conservative 5-minute background inventory refresh, single-flight, `inventory_is_rediscovered_automatically_without_overlap`.
+- Tray investigation: `org.kde.StatusNotifierWatcher` and `org.freedesktop.Notifications` are present on this GNOME session; `ksni 0.3.9` (Unlicense, MSRV 1.80) is the candidate adapter. The D-Bus service and minimize-to-tray lifecycle are **not implemented** yet.
+- Process history UI implemented (pin/unpin, bounded panel, GPUI test).
