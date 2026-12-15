@@ -1281,6 +1281,7 @@ impl HardwareScopeApp {
 
     fn handle_tray_action(&mut self, action: TrayAction, cx: &mut Context<Self>) {
         use hardwarescope::tray::{TrayEffect, effect};
+        tracing::info!(?action, "tray action received");
         match effect(action, self.view.paused) {
             TrayEffect::SetPaused(value) => {
                 if self.view.paused != value {

@@ -210,7 +210,9 @@ Remaining or explicitly limited:
   `app/gpui_tests.rs`.
 - Tray: registration is runtime-verified (`org.kde.StatusNotifierItem-<pid>-1` owned), menu
   callbacks are unit-tested (Open/Pause/MinimizeToTray/Exit, Resume after pause), and the action
-  channel is GPUI-tested. Actual D-Bus click delivery from the tray host is not simulated.
+  channel is GPUI-tested. Actual D-Bus menu dispatch was verified by invoking
+  `com.canonical.dbusmenu.Event(2, "clicked", ...)` on the running service: the application
+  received `TrayAction::Pause` and then `TrayAction::Resume` (logged).
 - `MinimizeToTray` uses `Window::minimize_window`, which the GPUI TestPlatform does not
   implement (it panics); the decision is covered through `TrayEffect` instead.
 - Screen-reader output and real input-method-engine IME behavior cannot be exercised without
