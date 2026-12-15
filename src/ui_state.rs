@@ -171,6 +171,39 @@ impl TextInput {
     pub fn paste(&mut self, value: &str) {
         self.insert(value);
     }
+
+    /// Replace a byte range with committed text (used by IME commits).
+    ///
+    /// Bounds are clamped to character boundaries and reversed ranges are
+    /// normalized. Returns the removed text.
+    pub fn replace_range(&mut self, start: usize, end: usize, value: &str) -> String {
+        let mut start = self.clamp(start);
+        let mut end = self.clamp(end);
+        if end < start {
+            std::mem::swap(&mut start, &mut end);
+        }
+        let removed = self.text[start..end].to_string();
+        self.text.replace_range(start..end, value);
+        self.cursor = start + value.len();
+        self.anchor = None;
+        removed
+    }
+
+    /// Selection as UTF-16 offsets plus the head direction, as required by
+    /// GPUI's input handler. Collapsed selections have an empty range.
+    pub fn utf16_selection(&self) -> (std::ops::Range<usize>, bool) {
+        match self.selection() {
+            Some((start, end)) => (
+                crate::text::utf16_index_from_byte(&self.text, start)
+                    ..crate::text::utf16_index_from_byte(&self.text, end),
+                self.anchor.is_some_and(|anchor| anchor > self.cursor),
+            ),
+            None => {
+                let cursor = crate::text::utf16_index_from_byte(&self.text, self.cursor);
+                (cursor..cursor, false)
+            }
+        }
+    }
 }
 
 /// Smallest span a chart can zoom to.
@@ -930,6 +963,39 @@ mod tests {
         assert!(input.has_selection());
         input.insert("x");
         assert_eq!(input.text, "x");
+    }
+
+    #[test]
+    fn text_input_range_replacement_is_boundary_safe() {
+        let mut input = TextInput::new("Hardware ăâîșț");
+        let removed = input.replace_range(9, 9 + "ăâ".len(), "XX");
+        assert_eq!(removed, "ăâ");
+        assert_eq!(input.text, "Hardware XXîșț");
+        assert_eq!(input.cursor, 11);
+        // Mid-character bounds clamp to the preceding boundary.
+        input.replace_range(10, 11, "Y");
+        assert!(input.text.is_char_boundary(input.cursor));
+        // Reversed range is normalized.
+        let mut reversed = TextInput::new("abcdef");
+        reversed.replace_range(4, 2, "-");
+        assert_eq!(reversed.text, "ab-ef");
+    }
+
+    #[test]
+    fn utf16_selection_matches_the_stored_selection() {
+        let mut input = TextInput::new("a😀șb");
+        input.home(false);
+        input.move_right(false); // after "a"
+        input.move_right(true); // select the emoji (2 UTF-16 units)
+        let (range, reversed) = input.utf16_selection();
+        assert_eq!(range, 1..3);
+        assert!(!reversed);
+        input.home(false);
+        input.select_all();
+        assert_eq!(input.utf16_selection().0, 0..5);
+        input.anchor = None;
+        input.cursor = 0;
+        assert_eq!(input.utf16_selection().0, 0..0);
     }
 
     #[test]
