@@ -841,6 +841,10 @@ async fn tray_actions_pause_and_resume_monitoring(cx: &mut TestAppContext) {
         app.poll(cx);
     });
     assert!(!app.read_with(cx, |app, _| app.view.paused));
+    sender.send(TrayAction::Open).unwrap();
+    app.update(cx, |app, cx| {
+        app.poll(cx);
+    });
 }
 
 #[gpui::test]
