@@ -4669,6 +4669,103 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    async fn graphical_restart_restores_persisted_state(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let settings_path = profile.join("settings.json");
+        let database = profile.join("hardwarescope.sqlite3");
+
+        {
+            let settings = Settings {
+                language: Language::English,
+                ..Settings::default()
+            };
+            let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+            app.update(cx, |app, _| {
+                app.profile_owned = true;
+                app.settings_path = settings_path.clone();
+                app.database_path = database.clone();
+                app.profile_path = profile.clone();
+                app.storage = Some(Storage::open(&database).unwrap());
+            });
+
+            // Preferences and a workspace.
+            click(cx, "chip-DARK");
+            click(cx, "chip-DARK");
+            click(cx, "ws-new");
+            // User-defined alert.
+            click(cx, "nav-SET");
+            click(cx, "action-Add alert");
+            // Benchmark suite.
+            click(cx, "nav-BEN");
+            click(cx, "action-Save suite");
+            // Hardware snapshot.
+            click(cx, "nav-OS");
+            click(cx, "action-Save snapshot");
+            // A real persisted recording session (written through the same
+            // storage layer the recording engine uses).
+            app.update(cx, |app, _| {
+                let storage = app.storage.as_mut().unwrap();
+                let id = storage
+                    .start_session_with_metadata("Restart recording", "description", 1_000, 1_000)
+                    .unwrap();
+                storage
+                    .insert_samples(
+                        id,
+                        &[hardwarescope::storage::SampleRow {
+                            metric_id: "cpu.usage".to_string(),
+                            timestamp_ms: 1_000,
+                            value: Some(1.0),
+                        }],
+                    )
+                    .unwrap();
+                storage
+                    .finish_session(id, hardwarescope::storage::SessionStatus::Completed, 2_000)
+                    .unwrap();
+            });
+            // Language last so earlier selectors stay English.
+            click(cx, "compact-LNG");
+        }
+
+        // Independent reopen from the persisted profile.
+        let restored = Settings::load_from(&settings_path);
+        assert_eq!(restored.theme, ThemePreference::Light);
+        assert_eq!(restored.language, Language::Romanian);
+        assert!(
+            restored.workspaces.len() >= 7,
+            "created workspace persisted"
+        );
+        assert_eq!(restored.alerts.len(), 1);
+        assert!(
+            restored.benchmark_suites.len() >= 4,
+            "saved suite persisted"
+        );
+
+        let storage = Storage::open_read_only(&database).unwrap();
+        assert!(
+            !storage.sessions().unwrap().is_empty(),
+            "recording persisted"
+        );
+        assert!(
+            !storage.snapshots().unwrap().is_empty(),
+            "snapshot persisted"
+        );
+
+        let (app2, _cx2) = cx.add_window_view(|_, cx| {
+            let mut app = test_app(restored.clone(), Snapshot::default(), cx);
+            app.storage = Some(Storage::open_read_only(&database).unwrap());
+            app.sessions = app.storage.as_ref().unwrap().sessions().unwrap();
+            app.saved_snapshots = app.storage.as_ref().unwrap().snapshots().unwrap();
+            app
+        });
+        assert!(app2.read_with(_cx2, |app, _| app.settings.theme == ThemePreference::Light));
+        assert!(app2.read_with(_cx2, |app, _| app.settings.language == Language::Romanian));
+        assert!(app2.read_with(_cx2, |app, _| !app.sessions.is_empty()));
+        assert!(app2.read_with(_cx2, |app, _| !app.saved_snapshots.is_empty()));
+    }
+
+    #[gpui::test]
     async fn secondary_instance_does_not_persist_settings(cx: &mut TestAppContext) {
         let settings = Settings {
             language: Language::English,
