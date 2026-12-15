@@ -1280,31 +1280,29 @@ impl HardwareScopeApp {
     }
 
     fn handle_tray_action(&mut self, action: TrayAction, cx: &mut Context<Self>) {
-        match action {
-            TrayAction::Open => {
+        use hardwarescope::tray::{TrayEffect, effect};
+        match effect(action, self.view.paused) {
+            TrayEffect::SetPaused(value) => {
+                if self.view.paused != value {
+                    self.toggle_pause();
+                }
+            }
+            TrayEffect::Activate => {
                 for handle in cx.windows() {
                     let _ = handle.update(cx, |_, window, _| window.activate_window());
                 }
             }
-            TrayAction::Pause => {
-                if !self.view.paused {
-                    self.toggle_pause();
-                }
-            }
-            TrayAction::Resume => {
-                if self.view.paused {
-                    self.toggle_pause();
-                }
-            }
-            TrayAction::Exit => cx.quit(),
-            TrayAction::Unavailable => {
-                self.status_message = self.tr("tray.unavailable").to_string();
-            }
-            TrayAction::MinimizeToTray => {
+            TrayEffect::Minimize => {
                 // Explicit and opt-in only: ordinary close still exits.
                 self.minimize_to_tray = true;
                 for handle in cx.windows() {
                     let _ = handle.update(cx, |_, window, _| window.minimize_window());
+                }
+            }
+            TrayEffect::Quit => cx.quit(),
+            TrayEffect::None => {
+                if action == TrayAction::Unavailable {
+                    self.status_message = self.tr("tray.unavailable").to_string();
                 }
             }
         }

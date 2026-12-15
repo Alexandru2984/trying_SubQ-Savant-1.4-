@@ -24,6 +24,43 @@ pub struct TrayEntry {
     pub enabled: bool,
 }
 
+/// Effect of one tray action, independent of GPUI window calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayEffect {
+    /// Set monitoring paused to this value.
+    SetPaused(bool),
+    /// Bring the application windows forward.
+    Activate,
+    /// Explicitly minimize to the tray.
+    Minimize,
+    Quit,
+    /// The tray service failed; the application keeps running.
+    None,
+}
+
+/// Map an action (and current monitoring state) to its effect.
+pub fn effect(action: TrayAction, paused: bool) -> TrayEffect {
+    match action {
+        TrayAction::Open => TrayEffect::Activate,
+        TrayAction::Pause => TrayEffect::SetPaused(true),
+        TrayAction::Resume => TrayEffect::SetPaused(false),
+        TrayAction::MinimizeToTray => TrayEffect::Minimize,
+        TrayAction::Exit => TrayEffect::Quit,
+        TrayAction::Unavailable => TrayEffect::None,
+    }
+    .with_current(action, paused)
+}
+
+impl TrayEffect {
+    /// Pause/Resume are idempotent with respect to the current state.
+    fn with_current(self, action: TrayAction, paused: bool) -> Self {
+        match (action, paused) {
+            (TrayAction::Pause, true) | (TrayAction::Resume, false) => TrayEffect::None,
+            _ => self,
+        }
+    }
+}
+
 /// Observed state used to build the menu.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TrayModel {
@@ -107,6 +144,27 @@ mod tests {
         model.apply(TrayAction::Resume);
         assert!(!model.paused);
         assert_eq!(model.entries()[1].action, TrayAction::Pause);
+    }
+
+    #[test]
+    fn action_effects_are_explicit_and_idempotent() {
+        assert_eq!(effect(TrayAction::Open, false), TrayEffect::Activate);
+        assert_eq!(
+            effect(TrayAction::Pause, false),
+            TrayEffect::SetPaused(true)
+        );
+        assert_eq!(
+            effect(TrayAction::Resume, true),
+            TrayEffect::SetPaused(false)
+        );
+        assert_eq!(effect(TrayAction::Pause, true), TrayEffect::None);
+        assert_eq!(effect(TrayAction::Resume, false), TrayEffect::None);
+        assert_eq!(
+            effect(TrayAction::MinimizeToTray, false),
+            TrayEffect::Minimize
+        );
+        assert_eq!(effect(TrayAction::Exit, false), TrayEffect::Quit);
+        assert_eq!(effect(TrayAction::Unavailable, false), TrayEffect::None);
     }
 
     #[test]
