@@ -212,6 +212,11 @@ Executable path: `target/release/hardwarescope` (or `target/debug/hardwarescope`
 
 ## 0.5.0 reconciliation
 
+At `b5f3e89` the local suite measured 341 tests (289 library, 50 binary, 2 integration), all
+passing; CI passed on `b5f3e89` (run `49642255768`). The figures below are retained from the
+previous verified checkpoint (339 tests at `b68b1ef`); the A/B statistics table and its tests
+were added afterwards.
+
 At `b68b1ef` the local suite measured 339 tests (289 library, 48 binary including 30 GPUI
 interaction tests, 2 integration), all passing, with `cargo fmt --check` and Clippy
 (`-D warnings`) clean. CI passed on `b68b1ef` (run `49640073570`), including the optional

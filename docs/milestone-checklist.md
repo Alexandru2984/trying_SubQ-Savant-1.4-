@@ -199,3 +199,4 @@ Remaining or explicitly limited:
   TestPlatform (documented), and real tray menu clicks are not simulated.
 - Screen-reader and real input-method-engine verification remain impossible in this
   environment without desktop automation; documented, not claimed.
+- CI: `b5f3e89` run `49642255768` passed (A/B recording statistics table; 341 local tests).
