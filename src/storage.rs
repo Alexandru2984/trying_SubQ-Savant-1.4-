@@ -117,6 +117,13 @@ pub struct SessionFilter {
     pub status: Option<SessionStatus>,
 }
 
+/// Sessions that a retention policy would remove.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetentionPreview {
+    pub sessions: Vec<SessionRow>,
+    pub total_samples: u64,
+}
+
 /// One bounded page of sessions plus the total matching count.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionPage {
@@ -462,6 +469,55 @@ impl Storage {
     ///
     /// Active sessions are protected at the persistence boundary, not only in
     /// the interface, so a stale selection cannot delete a live recording.
+    /// Non-active sessions older than the retention window, without deleting
+    /// anything. Active recordings are never eligible.
+    pub fn retention_preview(
+        &self,
+        days: u32,
+        now_ms: u64,
+    ) -> Result<RetentionPreview, StorageError> {
+        let cutoff = now_ms.saturating_sub(days.max(1) as u64 * 86_400_000);
+        let mut statement = self.connection.prepare(
+            "SELECT s.id, s.label, s.started_at_ms, s.ended_at_ms, s.status, s.interval_ms,
+                    (SELECT COUNT(*) FROM samples WHERE session_id = s.id)
+             FROM sessions s
+             WHERE s.started_at_ms < ?1 AND s.status != 'active'
+             ORDER BY s.started_at_ms ASC, s.id ASC",
+        )?;
+        let rows = statement.query_map([i64::try_from(cutoff).unwrap_or(i64::MAX)], |row| {
+            Ok(SessionRow {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                started_at_ms: row.get::<_, i64>(2)? as u64,
+                ended_at_ms: row.get::<_, Option<i64>>(3)?.map(|value| value as u64),
+                status: SessionStatus::from_str(&row.get::<_, String>(4)?),
+                interval_ms: row.get::<_, i64>(5)? as u64,
+                sample_count: row.get::<_, i64>(6)? as u64,
+            })
+        })?;
+        let sessions: Vec<SessionRow> = rows.collect::<Result<Vec<_>, _>>()?;
+        let total_samples = sessions.iter().map(|session| session.sample_count).sum();
+        Ok(RetentionPreview {
+            sessions,
+            total_samples,
+        })
+    }
+
+    /// Delete an explicit set of sessions. Active sessions in the set are
+    /// skipped and reported by the returned count.
+    pub fn delete_sessions(&mut self, ids: &[i64]) -> Result<usize, StorageError> {
+        let transaction = self.connection.transaction()?;
+        let mut deleted = 0;
+        for id in ids {
+            deleted += transaction.execute(
+                "DELETE FROM sessions WHERE id = ?1 AND status != 'active'",
+                [id],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(deleted)
+    }
+
     pub fn delete_session(&mut self, session_id: i64) -> Result<DeleteOutcome, StorageError> {
         let transaction = self.connection.transaction()?;
         let status: Option<String> = transaction
@@ -1717,6 +1773,36 @@ mod tests {
                 .len()
                 <= 100
         );
+    }
+
+    #[test]
+    fn retention_preview_excludes_active_and_recent_sessions() {
+        let mut storage = Storage::in_memory().unwrap();
+        let now = 1_000 * 86_400_000u64;
+        let old = storage.start_session("old", 0, 1000).unwrap();
+        storage
+            .insert_samples(old, &[sample("m", 1, Some(1.0))])
+            .unwrap();
+        storage
+            .finish_session(old, SessionStatus::Completed, 2)
+            .unwrap();
+        let active = storage.start_session("active", 0, 1000).unwrap();
+        let recent = storage
+            .start_session("recent", now - 86_400_000, 1000)
+            .unwrap();
+        storage
+            .finish_session(recent, SessionStatus::Completed, now)
+            .unwrap();
+
+        let preview = storage.retention_preview(30, now).unwrap();
+        assert_eq!(preview.sessions.len(), 1);
+        assert_eq!(preview.sessions[0].id, old);
+        assert_eq!(preview.total_samples, 1);
+
+        let deleted = storage.delete_sessions(&[old, active, recent]).unwrap();
+        assert_eq!(deleted, 2, "the active session is protected");
+        assert_eq!(storage.sessions().unwrap().len(), 1);
+        assert_eq!(storage.sessions().unwrap()[0].id, active);
     }
 
     #[test]

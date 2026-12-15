@@ -4296,7 +4296,44 @@ impl HardwareScopeApp {
                                 theme,
                                 self.tr("history.retention"),
                                 format!("{} days", self.settings.recording_retention_days),
-                            )),
+                            ))
+                            .child(tagged_chip(
+                                theme,
+                                self.tr("history.preview_cleanup"),
+                                "retention-preview".to_string(),
+                                false,
+                                cx.listener(|app, _, _, cx| {
+                                    app.preview_retention();
+                                    cx.notify();
+                                }),
+                            ))
+                            .when_some(self.retention_preview.clone(), |this, preview| {
+                                this.child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(theme.text_muted)
+                                        .child(format!(
+                                            "{}: {} sessions · {} samples",
+                                            self.tr("history.eligible"),
+                                            preview.sessions.len(),
+                                            preview.total_samples
+                                        )),
+                                )
+                                .child(tagged_chip(
+                                    theme,
+                                    if self.retention_armed {
+                                        self.tr("history.confirm_cleanup")
+                                    } else {
+                                        self.tr("history.delete_eligible")
+                                    },
+                                    "retention-delete".to_string(),
+                                    self.retention_armed,
+                                    cx.listener(|app, _, _, cx| {
+                                        app.delete_retention();
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
                     )
                     .when_some(self.recording_status.error.clone(), |this, error| {
                         this.child(

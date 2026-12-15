@@ -222,6 +222,8 @@ pub struct HardwareScopeApp {
     inventory_handle: Option<JoinHandle<()>>,
     settings_path: std::path::PathBuf,
     pub(crate) analysis: RecordingAnalysis,
+    pub(crate) retention_preview: Option<hardwarescope::storage::RetentionPreview>,
+    pub(crate) retention_armed: bool,
     history_pending: Option<(Receiver<HistoryQuery>, JoinHandle<()>)>,
     pub(crate) database_path: PathBuf,
     pub(crate) report: ReportUi,
@@ -352,6 +354,8 @@ impl HardwareScopeApp {
             inventory_handle: None,
             settings_path: settings_path(),
             analysis: RecordingAnalysis::default(),
+            retention_preview: None,
+            retention_armed: false,
             history_pending: None,
             database_path: database_path(),
             report: ReportUi::new(),
@@ -1171,6 +1175,52 @@ impl HardwareScopeApp {
             .as_ref()
             .and_then(|storage| storage.sessions().ok())
             .unwrap_or_default();
+    }
+
+    pub(crate) fn preview_retention(&mut self) {
+        let Some(storage) = &self.storage else {
+            return;
+        };
+        match storage.retention_preview(self.settings.recording_retention_days, unix_millis()) {
+            Ok(preview) => {
+                self.status_message = format!(
+                    "{}: {} sessions, {} samples",
+                    self.tr("history.retention_preview"),
+                    preview.sessions.len(),
+                    preview.total_samples
+                );
+                self.retention_preview = Some(preview);
+            }
+            Err(error) => self.status_message = format!("Retention preview failed: {error}"),
+        }
+    }
+
+    pub(crate) fn delete_retention(&mut self) {
+        if !self.profile_owned {
+            self.status_message = self.tr("history.read_only_secondary").to_string();
+            return;
+        }
+        if !self.retention_armed {
+            self.retention_armed = true;
+            return;
+        }
+        self.retention_armed = false;
+        let Some(preview) = self.retention_preview.take() else {
+            return;
+        };
+        let ids: Vec<i64> = preview.sessions.iter().map(|session| session.id).collect();
+        let Some(storage) = &mut self.storage else {
+            return;
+        };
+        match storage.delete_sessions(&ids) {
+            Ok(deleted) => {
+                self.status_message = format!("{} {deleted}", self.tr("history.retention_deleted"));
+                self.reload_sessions();
+            }
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("history.delete_failed"))
+            }
+        }
     }
 
     pub(crate) fn delete_session(&mut self, session_id: i64) {
@@ -2188,6 +2238,8 @@ mod gpui_tests {
                 std::process::id()
             )),
             analysis: RecordingAnalysis::default(),
+            retention_preview: None,
+            retention_armed: false,
             history_pending: None,
             database_path: std::env::temp_dir().join("hardwarescope-gpui-test.sqlite3"),
             report: ReportUi::new(),
