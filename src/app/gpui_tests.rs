@@ -1382,3 +1382,28 @@ async fn import_snapshot_and_compare_works(cx: &mut TestAppContext) {
     );
     assert!(app.read_with(cx, |app, _| app.status_message.contains("Import failed")));
 }
+
+#[gpui::test]
+async fn closing_the_compact_window_keeps_the_application_alive(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "compact-open");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 2);
+
+    cx.update(|_, cx| {
+        let windows = cx.windows();
+        windows[1]
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+
+    // The main window and its shared state remain usable.
+    click(cx, "nav-SNS");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Sensors);
+}
