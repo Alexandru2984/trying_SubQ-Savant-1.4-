@@ -115,3 +115,19 @@ No `continue-on-error`, no hidden skips and no privileged hardware access.
 - Keep `Cargo.lock` committed for reproducible application builds.
 - Any `unsafe` block must be narrowly justified; the only one in the project is the
   `sysconf(_SC_PAGESIZE)` call used for page-counter conversion.
+
+## Accessibility review (0.5.0)
+
+Reviewed in code and with automated checks:
+
+- Navigation entries and chips expose an accesskit `Button` role and an accessible
+  label; the search field has a visible accent focus border.
+- WCAG AA contrast for primary, muted, accent and danger text on the background
+  and surfaces is asserted for both themes in a unit test.
+- Charts expose axis labels, a multi-series value tooltip and explicit gaps
+  instead of relying on color.
+- Severity is shown as text as well as color.
+
+Not verified: full keyboard traversal (chips are not tab stops with activation),
+screen-reader output, IME support, or any accessibility-standard conformance. No
+compliance is claimed.

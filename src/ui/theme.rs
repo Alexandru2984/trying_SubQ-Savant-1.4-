@@ -113,6 +113,49 @@ impl Theme {
 mod tests {
     use super::*;
 
+    fn channel(value: f32) -> f64 {
+        let value = value as f64;
+        if value <= 0.039_28 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(color: Rgba) -> f64 {
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    }
+
+    fn contrast(a: Rgba, b: Rgba) -> f64 {
+        let (first, second) = (luminance(a), luminance(b));
+        let (high, low) = if first > second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        (high + 0.05) / (low + 0.05)
+    }
+
+    #[test]
+    fn primary_text_meets_wcag_aa_contrast_in_both_themes() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for (foreground, background, name) in [
+                (theme.text, theme.bg, "text/bg"),
+                (theme.text, theme.surface, "text/surface"),
+                (theme.text_muted, theme.surface, "muted/surface"),
+                (theme.accent, theme.surface, "accent/surface"),
+                (theme.danger, theme.surface, "danger/surface"),
+            ] {
+                let ratio = contrast(foreground, background);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} contrast {ratio:.2} is below WCAG AA in {:?}",
+                    theme.mode
+                );
+            }
+        }
+    }
+
     #[test]
     fn palettes_differ_but_define_every_role() {
         let dark = Theme::dark();

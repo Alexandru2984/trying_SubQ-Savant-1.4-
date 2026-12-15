@@ -310,6 +310,7 @@ fn chip_inner(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let debug_label = label.clone();
+    let accessible_label = label.clone();
     let (background, text_color) = if active {
         (theme.accent_soft, theme.accent)
     } else {
@@ -317,6 +318,8 @@ fn chip_inner(
     };
     div()
         .id(SharedString::from(format!("chip-{}", label)))
+        .role(gpui::Role::Button)
+        .aria_label(accessible_label)
         .debug_selector(move || format!("chip-{debug_label}"))
         .when_some(selector, |this, selector| {
             this.debug_selector(move || selector.clone())
@@ -346,10 +349,13 @@ pub fn nav_item(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label: SharedString = label.into();
+    let accessible_label = label.clone();
     let hover = theme.surface_hover;
     let accent = theme.accent;
     div()
         .id(SharedString::from(format!("nav-{}", label)))
+        .role(gpui::Role::Button)
+        .aria_label(accessible_label)
         .debug_selector(move || format!("nav-{marker}"))
         .flex()
         .items_center()
