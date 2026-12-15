@@ -11,9 +11,9 @@ marked with its actual status and the evidence that supports it. Version remains
 | Branch | `main` |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
-| Latest verified code commit | `e6c7c3a` |
-| Latest verified CI run | `49655124113` (passed) |
-| Local suite at that commit | 344 tests: 289 library + 53 binary + 2 integration, zero failures |
+| Latest verified code commit | `6fa023e` |
+| Latest verified CI run | `49662352061` (passed) |
+| Local suite at that commit | 346 tests: 289 library + 55 binary + 2 integration, zero failures |
 
 ## Gate matrix
 
@@ -77,3 +77,14 @@ implementation work recorded in this matrix.
 2. Check `git status`; never discard uncommitted work.
 3. Remaining work is limited to the accepted blockers above or a new milestone. Run the full
    suite before declaring any further release.
+
+## Latest checkpoint
+
+- `6fa023e`: compact window now exposes its shared `Entity<HardwareScopeApp>`; a GPUI test
+  asserts the same entity id and that state changed through the main window is visible through
+  the compact window's handle.
+- `b3c3f90`: application shell (sidebar, search field, top/status bars, `Render`) split into
+  `app/shell.rs`; `app.rs` is 3319 lines.
+- `54a8a89`: analysis panel and command palette split into `ui/pages/analysis.rs`;
+  `ui/pages.rs` is 794 lines.
+- CI on all three commits passed.
