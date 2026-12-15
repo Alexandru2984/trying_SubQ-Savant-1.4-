@@ -82,7 +82,7 @@ instead of rereading the repository.
 - Real hardware: CPU/memory/sensors/battery/disk cross-checked; PCI 45 and USB 11 match
   `lspci`/`lsusb`; SMART query reports `permission_restricted` without data, as expected
   without root.
-- CI: final run recorded in `docs/implementation-report.md` after push.
+- CI: run `49439587524` on `41d72cc` passed.
 
 ## Deferred / blocked, with reasons
 

@@ -18,7 +18,7 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.1.0
+## Implemented in 0.2.0
 
 | Area | What is implemented |
 | --- | --- |

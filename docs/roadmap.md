@@ -1,6 +1,6 @@
 # Roadmap
 
-The 0.1.0 release prioritizes monitoring correctness, a coherent native interface and honest
+HardwareScope prioritizes monitoring correctness, a coherent native interface and honest
 availability reporting. The following items are deliberately deferred.
 
 ## Completed in 0.2.0

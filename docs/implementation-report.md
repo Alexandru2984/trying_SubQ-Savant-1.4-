@@ -8,7 +8,8 @@
 | Repository | `Alexandru2984/trying_SubQ-Savant-1.4-` |
 | Branch | `main` |
 | Starting commit | `6a216ce` |
-| Final commit | Recorded by `git log` on `main`; this report is updated after the verified push |
+| Verified code commit | `41d72cc` (`Show collector freshness in the UI`) |
+| CI | Run `49439587524` for `41d72cc`: **passed** |
 | Working tree | Clean after the final push |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI stack | GPUI 0.3.0, gpui_platform 0.3.0 (Wayland/X11) |
@@ -59,7 +60,7 @@ Additionally, benchmark cleanup now verifies the inode before deletion, so a mov
 - `cargo fmt --all -- --check`: pass.
 - `cargo clippy --all-targets -- -D warnings`: pass, no warnings.
 - `cargo build --release`: pass.
-- `cargo doc --no-deps` with `-D warnings`: pass (0.1.0 baseline; documentation set updated).
+- `cargo doc --no-deps` with `-D warnings`: pass.
 
 ### Real GPUI startup
 

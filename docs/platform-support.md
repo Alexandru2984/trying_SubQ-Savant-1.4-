@@ -53,4 +53,4 @@ whatever the hypervisor exposes.
 GPUI itself supports several platforms, but HardwareScope has only Linux collectors. No other
 platform is claimed. Platform-neutral models and UI code are kept separate from
 `src/platform/linux` so future ports do not require rewriting the interface, but no Windows,
-macOS or FreeBSD collector exists in 0.1.0.
+macOS or FreeBSD collector exists in 0.2.0.

@@ -83,8 +83,8 @@ list, so the same I/O is not counted at several layers.
 | `disk.NAME.write` | derived rate | B/s | Host-issued writes |
 | `disk.NAME.utilization` | derived rate | % | Clamped to 100 |
 
-These are **host** I/O counters. They do not measure internal NAND writes. SMART lifetime counters
-are a separate category and are deferred in 0.1.0.
+These are **host** I/O counters. They do not measure internal NAND writes. SMART lifetime host
+counters are a separate category available through the manual health query.
 
 ## Network
 
