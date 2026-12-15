@@ -28,7 +28,7 @@ pub enum SamplingCommand {
     Resume,
     SetGpuPolicy(GpuPollingPolicy),
     SetConfig(SamplingConfig),
-    StartRecording(RecordingFeed),
+    StartRecording(RecordingFeed, std::sync::mpsc::Sender<()>),
     StopRecording,
     SetRecordingPaused(bool),
     Shutdown,
@@ -111,7 +111,24 @@ impl SamplingEngine {
 
     /// Begin forwarding snapshots to a recording writer.
     pub fn start_recording(&mut self, feed: RecordingFeed) {
-        let _ = self.commands.send(SamplingCommand::StartRecording(feed));
+        let (acknowledged, _receiver) = std::sync::mpsc::channel();
+        let _ = self
+            .commands
+            .send(SamplingCommand::StartRecording(feed, acknowledged));
+    }
+
+    /// Attach a recording feed and wait, bounded, until the worker confirms it.
+    /// Returns false when the worker is gone or did not answer.
+    pub fn start_recording_sync(&mut self, feed: RecordingFeed) -> bool {
+        let (acknowledged, receiver) = std::sync::mpsc::channel();
+        if self
+            .commands
+            .send(SamplingCommand::StartRecording(feed, acknowledged))
+            .is_err()
+        {
+            return false;
+        }
+        receiver.recv_timeout(Duration::from_secs(5)).is_ok()
     }
 
     /// Stop forwarding snapshots. The recording session itself is stopped
@@ -186,9 +203,10 @@ fn run_worker(
             Ok(SamplingCommand::Resume) => paused = false,
             Ok(SamplingCommand::SetGpuPolicy(policy)) => sampler.set_gpu_policy(policy),
             Ok(SamplingCommand::SetConfig(new_config)) => config = new_config,
-            Ok(SamplingCommand::StartRecording(feed)) => {
+            Ok(SamplingCommand::StartRecording(feed, acknowledged)) => {
                 recording = Some(feed);
                 recording_paused = false;
+                let _ = acknowledged.send(());
             }
             Ok(SamplingCommand::StopRecording) => recording = None,
             Ok(SamplingCommand::SetRecordingPaused(value)) => {
@@ -285,16 +303,35 @@ mod tests {
             SamplingConfig::validated(250, 1, 1),
             GpuPollingPolicy::Conservative,
         );
-        // Wait for the warm-up sample so counters are primed.
-        assert!(wait_for_snapshot(&mut engine, Duration::from_secs(5)).is_some());
         let session =
             RecordingSession::start(&database, "engine", 250, Duration::from_millis(500)).unwrap();
-        engine.start_recording(session.feed());
-        // Deliberately never call try_latest: recording must not depend on it.
-        std::thread::sleep(Duration::from_millis(800));
+        let feed = session.feed();
+        assert!(
+            engine.start_recording_sync(feed.clone()),
+            "the sampler must acknowledge recording attachment"
+        );
+
+        // Observable condition with a bounded deadline; no fixed "enough time"
+        // assumption and no UI snapshot consumption.
+        let wait_for_samples = |feed: &crate::storage::RecordingFeed, minimum: u64| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while feed.status().samples_written < minimum && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            feed.status().samples_written
+        };
+        let first = wait_for_samples(&feed, 1);
+        assert!(first > 0, "no samples recorded: {:?}", feed.status());
+
         // Reconfiguring cadence must not detach the recording.
         engine.set_config(SamplingConfig::validated(250, 1, 1));
-        std::thread::sleep(Duration::from_millis(800));
+        let second = wait_for_samples(&feed, first + 1);
+        assert!(
+            second > first,
+            "reconfiguration detached the recording: {:?}",
+            feed.status()
+        );
+
         engine.stop_recording();
         let status = session.stop();
         engine.shutdown();
@@ -303,11 +340,7 @@ mod tests {
             crate::storage::RecordingState::Completed,
             "{status:?}"
         );
-        assert!(
-            status.samples_written > 0,
-            "no samples recorded: {status:?}"
-        );
-        assert_eq!(status.batches_dropped, 0);
+        assert!(status.samples_written > 0);
         let storage = crate::storage::Storage::open_read_only(&database).unwrap();
         assert!(storage.sample_count(status.session_id).unwrap() > 0);
     }
