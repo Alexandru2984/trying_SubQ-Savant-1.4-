@@ -18,7 +18,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Number of buffered samples before an automatic flush.
 pub const DEFAULT_FLUSH_EVERY: usize = 120;
@@ -68,6 +68,20 @@ pub struct SessionRow {
     pub status: SessionStatus,
     pub interval_ms: u64,
     pub sample_count: u64,
+}
+
+/// Exact statistics for one metric in one session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricSummary {
+    pub metric: String,
+    pub samples: u64,
+    pub valid: u64,
+    pub missing: u64,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub average: Option<f64>,
+    pub first_ms: Option<u64>,
+    pub last_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -204,6 +218,14 @@ impl Storage {
                 "#,
             )?;
             transaction.commit()?;
+        }
+        if version < 2 {
+            // Metric/time-range queries for historical analysis.
+            self.connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS samples_session_metric_time
+                     ON samples (session_id, metric_id, timestamp_ms);
+                 PRAGMA user_version = 2;",
+            )?;
         }
         Ok(())
     }
@@ -357,6 +379,50 @@ impl Storage {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Metrics present in a session with their sample counts.
+    pub fn session_metrics(&self, session_id: i64) -> Result<Vec<(String, u64)>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT metric_id, COUNT(*) FROM samples WHERE session_id = ?1
+             GROUP BY metric_id ORDER BY metric_id",
+        )?;
+        let rows = statement.query_map([session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Bounded, peak-preserving series for one metric and time range.
+    ///
+    /// Each time bucket contributes its real minimum and maximum samples (in
+    /// timestamp order); a bucket containing only missing values contributes an
+    /// explicit gap. No intermediate value is fabricated.
+    pub fn query_series(
+        &self,
+        session_id: i64,
+        metric: &str,
+        start_ms: u64,
+        end_ms: u64,
+        max_points: usize,
+    ) -> Result<Vec<crate::history::SeriesPoint>, StorageError> {
+        let span = end_ms.saturating_sub(start_ms).max(1);
+        let bucket_ms = (span / max_points.max(3) as u64).max(1);
+        let mut aggregator = crate::history::BucketAggregator::new(bucket_ms);
+        let mut statement = self.connection.prepare(
+            "SELECT timestamp_ms, value FROM samples
+             WHERE session_id = ?1 AND metric_id = ?2 AND timestamp_ms BETWEEN ?3 AND ?4
+             ORDER BY timestamp_ms",
+        )?;
+        let mut rows =
+            statement.query(params![session_id, metric, start_ms as i64, end_ms as i64])?;
+        while let Some(row) = rows.next()? {
+            aggregator.push(crate::history::SeriesPoint {
+                at_ms: row.get::<_, i64>(0)? as u64,
+                value: row.get(1)?,
+            });
+        }
+        Ok(aggregator.finish())
+    }
+
     /// Stream samples in bounded batches without loading a whole session.
     ///
     /// The callback returns `Ok(true)` to continue. Returns the number of rows
@@ -394,6 +460,36 @@ impl Storage {
             callback(&batch)?;
         }
         Ok(delivered)
+    }
+
+    /// Exact min/max/mean and counts; `average` is sample-weighted, not
+    /// time-weighted.
+    pub fn metric_summary(
+        &self,
+        session_id: i64,
+        metric: &str,
+    ) -> Result<MetricSummary, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT COUNT(*), COUNT(value), MIN(value), MAX(value), AVG(value),
+                    MIN(timestamp_ms), MAX(timestamp_ms)
+             FROM samples WHERE session_id = ?1 AND metric_id = ?2",
+            params![session_id, metric],
+            |row| {
+                let samples: i64 = row.get(0)?;
+                let valid: i64 = row.get(1)?;
+                Ok(MetricSummary {
+                    metric: metric.to_string(),
+                    samples: samples as u64,
+                    valid: valid as u64,
+                    missing: (samples - valid) as u64,
+                    min: row.get(2)?,
+                    max: row.get(3)?,
+                    average: row.get(4)?,
+                    first_ms: row.get::<_, Option<i64>>(5)?.map(|value| value as u64),
+                    last_ms: row.get::<_, Option<i64>>(6)?.map(|value| value as u64),
+                })
+            },
+        )?)
     }
 
     pub fn sample_count(&self, session_id: i64) -> Result<u64, StorageError> {
@@ -1074,6 +1170,100 @@ mod tests {
             .unwrap();
         storage.delete_session(id).unwrap();
         assert!(storage.session_samples(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn historical_queries_are_bounded_and_preserve_peaks() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage.start_session("history", 0, 1000).unwrap();
+        let mut rows = Vec::new();
+        for index in 0..10_000u64 {
+            let value = if index == 4321 {
+                Some(999.0)
+            } else if index == 8000 {
+                None
+            } else {
+                Some((index % 50) as f64)
+            };
+            rows.push(sample("cpu.usage", index * 1000, value));
+        }
+        for chunk in rows.chunks(500) {
+            storage.insert_samples(id, chunk).unwrap();
+        }
+        let metrics = storage.session_metrics(id).unwrap();
+        assert_eq!(metrics, vec![("cpu.usage".to_string(), 10_000)]);
+
+        let summary = storage.metric_summary(id, "cpu.usage").unwrap();
+        assert_eq!(summary.samples, 10_000);
+        assert_eq!(summary.valid, 9_999);
+        assert_eq!(summary.missing, 1);
+        assert_eq!(summary.min, Some(0.0));
+        assert_eq!(summary.max, Some(999.0));
+        assert_eq!(summary.first_ms, Some(0));
+        assert_eq!(summary.last_ms, Some(9_999_000));
+
+        let series = storage
+            .query_series(id, "cpu.usage", 0, 9_999_000, 100)
+            .unwrap();
+        assert!(series.len() <= 202, "bounded output, got {}", series.len());
+        assert!(
+            series.iter().any(|point| point.value == Some(999.0)),
+            "peak preserved"
+        );
+        assert!(series.windows(2).all(|pair| pair[0].at_ms <= pair[1].at_ms));
+        // A narrow range around the missing sample keeps the explicit gap.
+        let gap = storage
+            .query_series(id, "cpu.usage", 8_000_000, 8_001_500, 100)
+            .unwrap();
+        assert!(
+            gap.iter().any(|point| point.value.is_none()),
+            "gap preserved: {gap:?}"
+        );
+        // A metric with no data returns an empty series, not a fabricated zero.
+        assert!(
+            storage
+                .query_series(id, "missing.metric", 0, u64::MAX, 100)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn version_1_database_migrates_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v1.sqlite3");
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL,
+                        started_at_ms INTEGER NOT NULL, ended_at_ms INTEGER, status TEXT NOT NULL,
+                        interval_ms INTEGER NOT NULL);
+                     CREATE TABLE samples (session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                        metric_id TEXT NOT NULL, timestamp_ms INTEGER NOT NULL, value REAL,
+                        PRIMARY KEY (session_id, metric_id, timestamp_ms));
+                     CREATE TABLE benchmark_results (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        created_at_ms INTEGER NOT NULL, workload TEXT NOT NULL,
+                        parameters_json TEXT NOT NULL, result_json TEXT NOT NULL);
+                     INSERT INTO sessions (label, started_at_ms, status, interval_ms) VALUES ('old', 1, 'completed', 1000);
+                     INSERT INTO samples VALUES (1, 'm', 1, 2.5);
+                     PRAGMA user_version = 1;",
+                )
+                .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(storage.schema_version().unwrap(), 2);
+        assert_eq!(storage.sessions().unwrap()[0].label, "old");
+        assert_eq!(storage.session_samples(1).unwrap()[0].value, Some(2.5));
+        let index: i64 = storage
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'samples_session_metric_time'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
     }
 
     #[test]

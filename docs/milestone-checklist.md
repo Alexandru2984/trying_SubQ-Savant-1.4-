@@ -27,7 +27,7 @@ Status values: **Done**, **Partial**, **Not done**, **Blocked** (with a concrete
 | SVG navigation icons | **Not done** | Typographic markers remain | No icon assets |
 | Complete native text input | **Not done** | Search supports typing/backspace through `on_key_down` | No selection, clipboard, IME |
 | Command palette | **Not done** | - | - |
-| Historical recording visualization | **Not done** | Browser lists/export/delete sessions | No chart view of a recording |
+| Historical recording visualization | **Partial** | Storage query layer: bounded metric/time-range queries, exact summaries, peak-preserving bucket downsampling, schema v2 metric index, migration test (`storage.rs`, `history.rs`) | Recording-browser chart UI, metric selection and comparison are still pending |
 | Historical recording comparison | **Not done** | - | - |
 | Recording storage management | **Partial** | Database size, retention setting, explicit delete, streaming exports | No cleanup preview or export-before-delete flow |
 | Hardware snapshots + comparison | **Not done** | - | - |
@@ -63,7 +63,7 @@ profile ownership and recording reliability.
 
 ## Verification in this milestone
 
-- 242 automated tests: 217 library + 25 binary (15 GPUI interaction tests), zero failed,
+- 244 automated tests: 220 library + 24 binary (15 GPUI interaction tests), zero failed,
   zero ignored.
 - Formatting, Clippy with warnings denied, release build, native startup: verified.
 - Real hardware: CPU topology, idle states, memory, AMD iGPU, sensors, battery, storage,

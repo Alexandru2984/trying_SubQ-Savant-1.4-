@@ -238,6 +238,92 @@ pub fn timestamp_at_fraction(fraction: f32, start_ms: u64, end_ms: u64) -> u64 {
     start_ms + ((end_ms - start_ms) as f64 * fraction) as u64
 }
 
+/// Aggregates a chronological stream into time buckets, preserving each
+/// bucket's minimum and maximum and emitting an explicit gap when a bucket
+/// contains only missing values. Memory is bounded by the number of buckets.
+#[derive(Debug)]
+pub struct BucketAggregator {
+    bucket_ms: u64,
+    current: Option<u64>,
+    min: Option<SeriesPoint>,
+    max: Option<SeriesPoint>,
+    last: Option<SeriesPoint>,
+    any_valid: bool,
+    output: Vec<SeriesPoint>,
+}
+
+impl BucketAggregator {
+    pub fn new(bucket_ms: u64) -> Self {
+        Self {
+            bucket_ms: bucket_ms.max(1),
+            current: None,
+            min: None,
+            max: None,
+            last: None,
+            any_valid: false,
+            output: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, point: SeriesPoint) {
+        let index = point.at_ms / self.bucket_ms;
+        if self.current.is_some_and(|current| current != index) {
+            self.flush();
+        }
+        self.current = Some(index);
+        self.last = Some(point);
+        if let Some(value) = point.value.filter(|value| value.is_finite()) {
+            self.any_valid = true;
+            if self
+                .min
+                .is_none_or(|min| value < min.value.unwrap_or(f64::INFINITY))
+            {
+                self.min = Some(point);
+            }
+            if self
+                .max
+                .is_none_or(|max| value > max.value.unwrap_or(f64::NEG_INFINITY))
+            {
+                self.max = Some(point);
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        if self.current.is_none() {
+            return;
+        }
+        if self.any_valid {
+            if let (Some(min), Some(max)) = (self.min, self.max) {
+                if min.at_ms <= max.at_ms {
+                    self.output.push(min);
+                    if max.at_ms != min.at_ms {
+                        self.output.push(max);
+                    }
+                } else {
+                    self.output.push(max);
+                    self.output.push(min);
+                }
+            }
+        } else if let Some(last) = self.last {
+            self.output.push(SeriesPoint {
+                at_ms: last.at_ms,
+                value: None,
+            });
+        }
+        self.current = None;
+        self.min = None;
+        self.max = None;
+        self.last = None;
+        self.any_valid = false;
+    }
+
+    pub fn finish(mut self) -> Vec<SeriesPoint> {
+        self.flush();
+        self.output
+    }
+}
+
 /// Peak-preserving downsampling: each bucket keeps its minimum and maximum
 /// and a trailing gap marker, so missing data is never bridged.
 pub fn downsample_points(all: &[SeriesPoint], max_points: usize) -> Vec<SeriesPoint> {
@@ -369,6 +455,30 @@ mod tests {
         }
         let reduced = history.downsample(10);
         assert_eq!(reduced.last().unwrap().value, None);
+    }
+
+    #[test]
+    fn bucket_aggregation_preserves_peaks_and_gaps() {
+        let mut aggregator = BucketAggregator::new(100);
+        for (at, value) in [
+            (10u64, Some(5.0)),
+            (20, Some(1.0)),
+            (30, Some(9.0)),
+            (110, None),
+            (120, None),
+            (210, Some(3.0)),
+        ] {
+            aggregator.push(SeriesPoint { at_ms: at, value });
+        }
+        let points = aggregator.finish();
+        // Bucket 0 keeps min then max; bucket 1 is an explicit gap; bucket 2 has one value.
+        assert_eq!(points.len(), 4, "{points:?}");
+        assert_eq!(points[0].value, Some(1.0));
+        assert_eq!(points[1].value, Some(9.0));
+        assert_eq!(points[2].value, None);
+        assert_eq!(points[3].at_ms, 210);
+        assert_eq!(points[3].value, Some(3.0));
+        assert!(points.windows(2).all(|pair| pair[0].at_ms <= pair[1].at_ms));
     }
 
     #[test]

@@ -69,7 +69,7 @@ configurable dashboard, sensor groups and multi-GPU selection.
 | Interactive chart inspection | **Done** (crosshair, nearest sample, tooltips, axes, min/max markers, gaps) |
 | Chart zoom / pan / freeze | **Done** (button-driven, clamped; drag selection not implemented) |
 | Workspace profiles | Not done |
-| Historical recording visualization / comparison | Not done |
+| Historical recording visualization / comparison | Partial (bounded query layer and downsampling; no browser chart UI yet) |
 | Hardware snapshots / comparison | Not done |
 | Diagnostic center | Not done |
 | Compression benchmarks | **Done** |
@@ -109,9 +109,9 @@ buffered result is relabeled as direct I/O.
 
 | Suite | Executed | Passed | Failed | Ignored |
 | --- | --- | --- | --- | --- |
-| Library | 217 | 217 | 0 | 0 |
-| Binary (4 unit + 15 GPUI + 2 device-tree + 4 chart) | 25 | 25 | 0 | 0 |
-| **Total** | **242** | **242** | **0** | **0** |
+| Library | 220 | 220 | 0 | 0 |
+| Binary (4 unit + 15 GPUI + 2 device-tree + 3 chart) | 24 | 24 | 0 | 0 |
+| **Total** | **244** | **244** | **0** | **0** |
 
 - `cargo fmt --all -- --check`: pass.
 - `cargo clippy --all-targets -- -D warnings`: pass, no warnings.
