@@ -471,5 +471,8 @@
   "usb.none": "No USB devices detected",
   "system.inventory_refreshed": "Device inventory refreshed",
   "benchmarks.cpu_fnv1a": "CPU FNV-1a (non-cryptographic)",
-  "benchmarks.cpu_sha256": "CPU SHA-256 (cryptographic)"
+  "benchmarks.cpu_sha256": "CPU SHA-256 (cryptographic)",
+  "freshness.now": "updated this tick",
+  "freshness.pending": "not sampled this tick",
+  "freshness.stale": "stale"
 }

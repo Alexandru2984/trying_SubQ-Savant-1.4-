@@ -173,6 +173,22 @@ impl HardwareScopeApp {
         self.inventory.uptime_s + elapsed
     }
 
+    fn freshness_text(&self, fresh: bool, sampled_at_ms: Option<u64>) -> String {
+        let Some(at) = sampled_at_ms else {
+            return self.tr("common.not_sampled").to_string();
+        };
+        let age_s = hardwarescope::model::unix_millis().saturating_sub(at) / 1000;
+        let stale_after = (self.settings.sampling_interval_ms / 1000).max(1) * 3;
+        let state = if fresh {
+            self.tr("freshness.now")
+        } else if age_s > stale_after {
+            self.tr("freshness.stale")
+        } else {
+            self.tr("freshness.pending")
+        };
+        format!("{state} · {age_s}s")
+    }
+
     fn temperature_text(&self, celsius: Option<f64>) -> String {
         celsius
             .map(|value| {
@@ -1034,6 +1050,15 @@ impl HardwareScopeApp {
                 self.tr("nav.graphics"),
                 self.tr("gpu.wake_policy_note"),
             ))
+            .child(div().flex().items_center().gap_2().child(badge(
+                theme,
+                self.freshness_text(self.snapshot.gpu_fresh, self.snapshot.gpu_sampled_at_ms),
+                if self.snapshot.gpu_fresh {
+                    theme.success
+                } else {
+                    theme.warning
+                },
+            )))
             .child(list)
     }
 
@@ -2510,6 +2535,18 @@ impl HardwareScopeApp {
                 self.tr("nav.processes"),
                 self.tr("processes.cpu_scale_note"),
             ))
+            .child(div().flex().items_center().gap_2().child(badge(
+                theme,
+                self.freshness_text(
+                    self.snapshot.process_fresh,
+                    self.snapshot.process_sampled_at_ms,
+                ),
+                if self.snapshot.process_fresh {
+                    theme.success
+                } else {
+                    theme.warning
+                },
+            )))
             .child(
                 div()
                     .flex()

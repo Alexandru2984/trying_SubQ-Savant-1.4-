@@ -471,5 +471,8 @@
   "usb.none": "Nu au fost detectate dispozitive USB",
   "system.inventory_refreshed": "Inventarul dispozitivelor a fost reîmprospătat",
   "benchmarks.cpu_fnv1a": "CPU FNV-1a (non-criptografic)",
-  "benchmarks.cpu_sha256": "CPU SHA-256 (criptografic)"
+  "benchmarks.cpu_sha256": "CPU SHA-256 (criptografic)",
+  "freshness.now": "actualizat în acest ciclu",
+  "freshness.pending": "neeșantionat în acest ciclu",
+  "freshness.stale": "învechit"
 }
