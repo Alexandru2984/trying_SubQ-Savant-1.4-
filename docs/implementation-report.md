@@ -8,7 +8,8 @@
 | Repository | `Alexandru2984/trying_SubQ-Savant-1.4-` |
 | Branch | `main` |
 | Starting commit | `f918359` |
-| Final commit | Recorded by `git log` on `main`; CI status below is from the actual run |
+| Verified code commit | `bee5ffd` (`Release HardwareScope 0.4.0`) |
+| CI | Run `49450725825` for `bee5ffd`: **passed** |
 | Working tree | Clean after the final push |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI stack | GPUI 0.3.0, gpui_platform 0.3.0 (Wayland/X11) |
