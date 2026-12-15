@@ -37,8 +37,8 @@ Status values: **Done**, **Partial**, **Not done**, **Blocked** (with a concrete
 | System pressure workspace | **Partial** | PSI memory pressure, CPU/I/O counters, load average are collected | No dedicated workspace or sustained-observation rules |
 | Automatic hardware rediscovery | **Not done** | Explicit background inventory refresh exists | No udev event source or debouncing |
 | Advanced alert configuration | **Partial** | Rules with threshold/hysteresis/duration/cooldown, enable/disable/delete, acknowledgment, opt-in notifications | No per-rule device/metric editor or active/resolved state |
-| System tray | **Not done** | - | Optional; GNOME StatusNotifier support varies |
-| Compact monitoring window | **Not done** | - | - |
+| System tray | **Not done** | - | No tray dependency was added; GNOME exposes StatusNotifier only with desktop support. Ordinary window behavior is unchanged |
+| Compact monitoring window | **Not done** | - | Would need a second GPUI window sharing the existing app entity/sampler |
 | Process tree / details / pinned history | **Not done** | Flat virtualized read-only process list | - |
 | Benchmark suites | **Not done** | - | - |
 | Benchmark result explorer / comparison | **Partial** | Results reload after restart, CSV/JSON export, two-step delete | No compatibility-aware comparison UI |
@@ -47,7 +47,7 @@ Status values: **Done**, **Partial**, **Not done**, **Blocked** (with a concrete
 | Separate random read/write/mixed storage | **Partial** | Random 4 KiB mixed workload with latency percentiles | No separate read/write/mixed variants |
 | Direct I/O | **Not done** | - | Requires alignment handling; no unsafe code added without need |
 | Benchmark telemetry correlation | **Not done** | - | - |
-| GPU compute backend | **Not done** | - | No compatible compute backend was added; GPUI's renderer is not a benchmark API. No GPU performance claimed |
+| GPU compute backend | **Not done** | Feasibility data gathered: `wgpu 31.0.1` is already in `Cargo.lock` through GPUI, `pollster 0.2.5` is present, and `/usr/share/vulkan/icd.d/lvp_icd.json` provides a software Vulkan adapter (lavapipe) for a correctness fixture without initializing the runtime-suspended NVIDIA GPU. | The optional `gpu-compute` feature and the bounded vector-add fixture were not implemented in this session. No GPU performance is claimed |
 | Restart-and-reopen acceptance | **Not done** | Settings/SQLite round-trip tests exist | No process-restart workflow test |
 | End-to-end recording workflow | **Partial** | Storage/export tests with 1200 synthetic rows | No chart inspection in the automated workflow |
 | End-to-end benchmark workflow | **Partial** | Benchmark correctness/cancellation and persistence tests | No suite or restart comparison workflow |
