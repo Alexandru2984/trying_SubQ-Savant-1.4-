@@ -237,6 +237,76 @@ impl ChartWindow {
     }
 }
 
+/// One named dashboard configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceProfile {
+    pub name: String,
+    pub cards: Vec<DashboardCard>,
+    pub pinned: Vec<DashboardCard>,
+    pub density: DashboardDensity,
+    pub chart_window: ChartWindow,
+    pub selected_gpu_id: Option<String>,
+}
+
+impl WorkspaceProfile {
+    pub fn from_settings(name: impl Into<String>, settings: &Settings) -> Self {
+        Self {
+            name: name.into(),
+            cards: settings.dashboard_cards.clone(),
+            pinned: settings.dashboard_pinned.clone(),
+            density: settings.dashboard_density,
+            chart_window: settings.chart_window,
+            selected_gpu_id: settings.selected_gpu_id.clone(),
+        }
+    }
+
+    fn template(name: &str, cards: &[DashboardCard]) -> Self {
+        Self {
+            name: name.to_string(),
+            cards: cards.to_vec(),
+            pinned: Vec::new(),
+            density: DashboardDensity::Comfortable,
+            chart_window: ChartWindow::S60,
+            selected_gpu_id: None,
+        }
+    }
+}
+
+/// Initial workspace templates. They reference only implemented metrics.
+pub fn default_workspaces(settings: &Settings) -> Vec<WorkspaceProfile> {
+    use DashboardCard::*;
+    vec![
+        WorkspaceProfile::from_settings("General monitoring", settings),
+        WorkspaceProfile::template(
+            "CPU diagnostics",
+            &[CpuUsage, CpuTemperature, CpuFrequency, MemoryUsage, Uptime],
+        ),
+        WorkspaceProfile::template(
+            "GPU monitoring",
+            &[GpuUsage, GpuTemperature, GpuPower, CpuUsage, Uptime],
+        ),
+        WorkspaceProfile::template(
+            "Storage monitoring",
+            &[StorageActivity, MemoryUsage, CpuUsage, Uptime],
+        ),
+        WorkspaceProfile::template(
+            "Power efficiency",
+            &[Battery, GpuPower, CpuFrequency, MemoryUsage],
+        ),
+        WorkspaceProfile::template(
+            "Benchmark observation",
+            &[
+                CpuUsage,
+                CpuTemperature,
+                GpuUsage,
+                GpuTemperature,
+                MemoryUsage,
+                StorageActivity,
+            ],
+        ),
+    ]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataUnit {
@@ -274,6 +344,9 @@ pub struct Settings {
     pub dashboard_pinned: Vec<DashboardCard>,
     pub dashboard_density: DashboardDensity,
     pub chart_window: ChartWindow,
+    /// Named dashboard workspaces; at least one always exists.
+    pub workspaces: Vec<WorkspaceProfile>,
+    pub active_workspace: usize,
     /// Disk recording is opt-in and off by default.
     pub recording_enabled: bool,
     pub recording_retention_days: u32,
@@ -298,7 +371,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self {
+        let mut settings = Self {
             theme: ThemePreference::System,
             language: Language::from_system(),
             sampling_interval_ms: 1000,
@@ -313,6 +386,8 @@ impl Default for Settings {
             dashboard_pinned: Vec::new(),
             dashboard_density: DashboardDensity::Comfortable,
             chart_window: ChartWindow::S60,
+            workspaces: Vec::new(),
+            active_workspace: 0,
             recording_enabled: false,
             recording_retention_days: 7,
             favorite_sensors: Vec::new(),
@@ -329,7 +404,9 @@ impl Default for Settings {
             report_redact: true,
             sidebar_collapsed: false,
             notifications_enabled: false,
-        }
+        };
+        settings.validate();
+        settings
     }
 }
 
@@ -370,6 +447,34 @@ impl Settings {
         self.dashboard_cards.truncate(24);
         self.dashboard_pinned
             .retain(|card| self.dashboard_cards.contains(card));
+        if self.workspaces.is_empty() {
+            // Migration: existing dashboard preferences become the first workspace.
+            self.workspaces = default_workspaces(self);
+        }
+        for workspace in &mut self.workspaces {
+            dedupe_dashboard(&mut workspace.cards);
+            dedupe_dashboard(&mut workspace.pinned);
+            workspace.cards.truncate(24);
+            workspace
+                .pinned
+                .retain(|card| workspace.cards.contains(card));
+            if workspace.name.trim().is_empty() {
+                workspace.name = "Workspace".to_string();
+            }
+        }
+        self.workspaces.truncate(24);
+        // Unique visible names.
+        let mut seen = std::collections::HashSet::new();
+        for workspace in &mut self.workspaces {
+            let mut name = workspace.name.clone();
+            let mut suffix = 2;
+            while !seen.insert(name.clone()) {
+                name = format!("{} ({suffix})", workspace.name);
+                suffix += 1;
+            }
+            workspace.name = name;
+        }
+        self.active_workspace = self.active_workspace.min(self.workspaces.len() - 1);
         self.alerts = self
             .alerts
             .drain(..)
@@ -581,6 +686,31 @@ mod tests {
             vec![DashboardCard::CpuUsage, DashboardCard::Network]
         );
         assert_eq!(settings.dashboard_pinned, vec![DashboardCard::Network]);
+    }
+
+    #[test]
+    fn workspace_templates_are_seeded_and_migrated() {
+        let settings = Settings::default();
+        assert_eq!(settings.workspaces.len(), 6);
+        assert_eq!(settings.workspaces[0].name, "General monitoring");
+        assert_eq!(settings.workspaces[0].cards, settings.dashboard_cards);
+
+        // An existing 0.3/0.4-era profile has no workspaces field: its custom
+        // dashboard becomes the first workspace.
+        let mut value = serde_json::to_value(Settings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("workspaces");
+        value.as_object_mut().unwrap().remove("active_workspace");
+        value["dashboard_cards"] = serde_json::json!(["network"]);
+        let mut migrated: Settings = serde_json::from_value(value).unwrap();
+        migrated.validate();
+        assert_eq!(migrated.workspaces[0].cards, vec![DashboardCard::Network]);
+
+        // Duplicate names become unique and the active index is clamped.
+        migrated.workspaces.push(migrated.workspaces[0].clone());
+        migrated.active_workspace = 999;
+        migrated.validate();
+        assert!(migrated.workspaces[1].name.ends_with("(2)"));
+        assert!(migrated.active_workspace < migrated.workspaces.len());
     }
 
     #[test]

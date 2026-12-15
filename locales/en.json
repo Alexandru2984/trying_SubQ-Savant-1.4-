@@ -555,5 +555,7 @@
   "history.session_deleted": "Recording deleted",
   "history.delete_active_refused": "An active recording cannot be deleted",
   "history.session_missing": "The recording no longer exists",
-  "history.delete_failed": "Delete failed:"
+  "history.delete_failed": "Delete failed:",
+  "workspace.title": "Workspaces",
+  "workspace.last_cannot_delete": "At least one workspace must remain"
 }

@@ -264,6 +264,8 @@ pub struct ViewState {
     pub dashboard_editing: bool,
     /// Two-step confirmation for deleting stored benchmark results.
     pub benchmark_delete_armed: bool,
+    /// Inline workspace rename: (index, edited name).
+    pub workspace_rename: Option<(usize, String)>,
     /// Logical processor selected in the topology view.
     pub selected_cpu: Option<u32>,
     /// Sensor whose detailed inspector is open.
@@ -292,6 +294,7 @@ impl Default for ViewState {
             history_page: 0,
             dashboard_editing: false,
             benchmark_delete_armed: false,
+            workspace_rename: None,
             selected_cpu: None,
             selected_sensor: None,
             charts: HashMap::new(),

@@ -661,7 +661,107 @@ impl HardwareScopeApp {
         self.theme = theme;
     }
 
+    /// Copy the live dashboard configuration into the active workspace so
+    /// edits survive switching workspaces.
+    fn capture_workspace(&mut self) {
+        let index = self.settings.active_workspace;
+        let cards = self.settings.dashboard_cards.clone();
+        let pinned = self.settings.dashboard_pinned.clone();
+        let density = self.settings.dashboard_density;
+        let window = self.settings.chart_window;
+        let gpu = self.settings.selected_gpu_id.clone();
+        if let Some(workspace) = self.settings.workspaces.get_mut(index) {
+            workspace.cards = cards;
+            workspace.pinned = pinned;
+            workspace.density = density;
+            workspace.chart_window = window;
+            workspace.selected_gpu_id = gpu;
+        }
+    }
+
+    pub(crate) fn select_workspace(&mut self, index: usize) {
+        let Some(workspace) = self.settings.workspaces.get(index).cloned() else {
+            return;
+        };
+        self.settings.active_workspace = index;
+        self.settings.dashboard_cards = workspace.cards;
+        self.settings.dashboard_pinned = workspace.pinned;
+        self.settings.dashboard_density = workspace.density;
+        self.settings.chart_window = workspace.chart_window;
+        self.settings.selected_gpu_id = workspace.selected_gpu_id;
+        self.settings.validate();
+        self.persist();
+    }
+
+    pub(crate) fn create_workspace(&mut self) {
+        let name = format!("Workspace {}", self.settings.workspaces.len() + 1);
+        let workspace =
+            hardwarescope::config::WorkspaceProfile::from_settings(name, &self.settings);
+        self.settings.workspaces.push(workspace);
+        self.settings.active_workspace = self.settings.workspaces.len() - 1;
+        self.persist();
+    }
+
+    pub(crate) fn duplicate_workspace(&mut self) {
+        let Some(workspace) = self
+            .settings
+            .workspaces
+            .get(self.settings.active_workspace)
+            .cloned()
+        else {
+            return;
+        };
+        let mut copy = workspace;
+        copy.name = format!("{} copy", copy.name);
+        self.settings.workspaces.push(copy);
+        self.settings.active_workspace = self.settings.workspaces.len() - 1;
+        self.persist();
+    }
+
+    pub(crate) fn delete_workspace(&mut self) {
+        if self.settings.workspaces.len() <= 1 {
+            self.status_message = self.tr("workspace.last_cannot_delete").to_string();
+            return;
+        }
+        self.settings
+            .workspaces
+            .remove(self.settings.active_workspace);
+        let index = self
+            .settings
+            .active_workspace
+            .saturating_sub(1)
+            .min(self.settings.workspaces.len() - 1);
+        self.select_workspace(index);
+    }
+
+    pub(crate) fn start_workspace_rename(&mut self) {
+        let name = self
+            .settings
+            .workspaces
+            .get(self.settings.active_workspace)
+            .map(|workspace| workspace.name.clone())
+            .unwrap_or_default();
+        self.view.workspace_rename = Some((self.settings.active_workspace, name));
+    }
+
+    pub(crate) fn commit_workspace_rename(&mut self) {
+        let Some((index, name)) = self.view.workspace_rename.take() else {
+            return;
+        };
+        if let Some(workspace) = self.settings.workspaces.get_mut(index) {
+            let trimmed = name.trim();
+            workspace.name = if trimmed.is_empty() {
+                "Workspace".to_string()
+            } else {
+                trimmed.to_string()
+            };
+        }
+        self.settings.validate();
+        self.persist();
+    }
+
     fn persist(&mut self) {
+        self.capture_workspace();
         if !self.profile_owned {
             self.status_message = self.tr("settings.read_only_secondary").to_string();
             return;
@@ -1752,6 +1852,37 @@ impl HardwareScopeApp {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((index, text)) = self.view.workspace_rename.clone() {
+            let mut text = text;
+            match event.keystroke.key.as_str() {
+                "enter" => {
+                    self.view.workspace_rename = Some((index, text));
+                    self.commit_workspace_rename();
+                    cx.notify();
+                    return;
+                }
+                "escape" => {
+                    self.view.workspace_rename = None;
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    text.pop();
+                }
+                "space" => text.push(' '),
+                _ => {
+                    if let Some(character) = &event.keystroke.key_char
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.alt
+                    {
+                        text.push_str(character);
+                    }
+                }
+            }
+            self.view.workspace_rename = Some((index, text));
+            cx.notify();
+            return;
+        }
         if !self.view.search_focused {
             return;
         }
@@ -2773,6 +2904,61 @@ mod gpui_tests {
         click(cx, "rec-all");
         assert!(app.read_with(cx, |app, _| app.settings.recording_record_all));
         assert!(app.read_with(cx, |app, _| app.settings.recording_metrics.is_empty()));
+    }
+
+    #[gpui::test]
+    async fn workspace_profiles_create_select_rename_and_delete(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        let initial = app.read_with(cx, |app, _| app.settings.workspaces.len());
+        assert!(initial >= 6);
+
+        click(cx, "ws-new");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.workspaces.len()),
+            initial + 1
+        );
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.active_workspace),
+            initial
+        );
+
+        click(cx, "ws-dup");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.workspaces.len()),
+            initial + 2
+        );
+
+        click(cx, "ws-0");
+        assert_eq!(app.read_with(cx, |app, _| app.settings.active_workspace), 0);
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.dashboard_cards.clone()),
+            app.read_with(cx, |app, _| app.settings.workspaces[0].cards.clone())
+        );
+
+        let old_name = app.read_with(cx, |app, _| app.settings.workspaces[0].name.clone());
+        click(cx, "ws-ren");
+        for _ in 0..old_name.chars().count() {
+            cx.simulate_keystrokes("backspace");
+        }
+        cx.simulate_input("Renamed");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.workspaces[0].name.clone()),
+            "Renamed"
+        );
+
+        click(cx, "ws-del");
+        assert_eq!(
+            app.read_with(cx, |app, _| app.settings.workspaces.len()),
+            initial + 1
+        );
+        assert!(!app.read_with(cx, |app, _| {
+            app.settings.workspaces.iter().any(|w| w.name == "Renamed")
+        }));
     }
 
     #[gpui::test]

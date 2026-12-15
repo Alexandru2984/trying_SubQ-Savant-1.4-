@@ -439,6 +439,84 @@ impl HardwareScopeApp {
                 self.tr("nav.overview"),
                 self.tr("app.tagline"),
             ))
+            .child({
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(section_title(theme, self.tr("workspace.title")));
+                for (index, workspace) in self.settings.workspaces.iter().take(8).enumerate() {
+                    row = row.child(tagged_chip(
+                        theme,
+                        workspace.name.clone(),
+                        format!("ws-{index}"),
+                        self.settings.active_workspace == index,
+                        cx.listener(move |app, _, _, cx| {
+                            app.select_workspace(index);
+                            cx.notify();
+                        }),
+                    ));
+                }
+                row = row
+                    .child(tagged_chip(
+                        theme,
+                        "NEW",
+                        "ws-new",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.create_workspace();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "DUP",
+                        "ws-dup",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.duplicate_workspace();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "REN",
+                        "ws-ren",
+                        false,
+                        cx.listener(|app, _, window, cx| {
+                            app.start_workspace_rename();
+                            window.focus(&app.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "DEL",
+                        "ws-del",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.delete_workspace();
+                            cx.notify();
+                        }),
+                    ));
+                if let Some((_, text)) = &self.view.workspace_rename {
+                    row = row.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(theme.surface_alt)
+                            .border_1()
+                            .border_color(theme.accent)
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .child(format!("{text}▌")),
+                    );
+                }
+                row
+            })
             .child(
                 div()
                     .flex()

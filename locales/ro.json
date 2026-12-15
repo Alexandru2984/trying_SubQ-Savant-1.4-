@@ -555,5 +555,7 @@
   "history.session_deleted": "Înregistrare ștearsă",
   "history.delete_active_refused": "O înregistrare activă nu poate fi ștearsă",
   "history.session_missing": "Înregistrarea nu mai există",
-  "history.delete_failed": "Ștergerea a eșuat:"
+  "history.delete_failed": "Ștergerea a eșuat:",
+  "workspace.title": "Spații de lucru",
+  "workspace.last_cannot_delete": "Trebuie să rămână cel puțin un spațiu de lucru"
 }
