@@ -632,6 +632,21 @@ impl HardwareScopeApp {
         self.persist();
     }
 
+    pub(crate) fn handle_chart_event(&mut self, id: &str, event: crate::ui::charts::ChartEvent) {
+        use crate::ui::charts::ChartEvent;
+        match event {
+            ChartEvent::Hover(hover) => {
+                self.view.set_chart_hover(id, hover);
+            }
+            ChartEvent::ZoomIn { full } => self.view.zoom_chart(id, full.as_tuple(), 0.5),
+            ChartEvent::ZoomOut { full } => self.view.zoom_chart(id, full.as_tuple(), 2.0),
+            ChartEvent::PanLeft { full } => self.view.pan_chart(id, full.as_tuple(), -1),
+            ChartEvent::PanRight { full } => self.view.pan_chart(id, full.as_tuple(), 1),
+            ChartEvent::ToggleFreeze { full } => self.view.toggle_chart_freeze(id, full.as_tuple()),
+            ChartEvent::Reset => self.view.reset_chart(id),
+        }
+    }
+
     pub(crate) fn toggle_dashboard_editing(&mut self) {
         self.view.dashboard_editing = !self.view.dashboard_editing;
     }
@@ -2224,6 +2239,52 @@ mod gpui_tests {
         let notifications = cx.shown_system_notifications();
         assert_eq!(notifications.len(), 1);
         assert!(notifications[0].body.contains("CPU"));
+    }
+
+    #[gpui::test]
+    async fn chart_pointer_inspection_and_zoom_change_state(cx: &mut TestAppContext) {
+        let settings = Settings {
+            language: Language::English,
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        let base = hardwarescope::model::unix_millis();
+        app.update(cx, |app, cx| {
+            for index in 0..10u64 {
+                app.push_history("cpu.usage.total", base + index * 1000, Some(index as f64));
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("overview-cpu").expect("CPU chart");
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        let key = format!(
+            "overview-cpu:{}",
+            hardwarescope::i18n::t(Language::English, "overview.chart_cpu")
+        );
+        let hover = app
+            .read_with(cx, |app, _| app.view.chart_state(&key).hover)
+            .expect("pointer inspection");
+        assert!(
+            hover.timestamp_ms.abs_diff(base + 4500) <= 50,
+            "expected the middle sample at {}, got {}",
+            base + 4500,
+            hover.timestamp_ms
+        );
+        assert!((hover.fraction - 0.5).abs() < 0.02);
+
+        click(cx, "chart-overview-cpu-zoom-in");
+        let state = app.read_with(cx, |app, _| app.view.chart_state(&key));
+        let zoom = state.zoom.expect("zoom range");
+        assert!(zoom.1 - zoom.0 < 9_000, "zoom must reduce the visible span");
+        assert!(state.frozen);
+        click(cx, "chart-overview-cpu-freeze");
+        assert!(!app.read_with(cx, |app, _| app.view.chart_state(&key).frozen));
+        assert_eq!(
+            app.read_with(cx, |app, _| app.view.chart_state(&key).zoom),
+            None
+        );
     }
 
     #[gpui::test]

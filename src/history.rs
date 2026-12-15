@@ -193,6 +193,51 @@ impl MetricHistory {
     }
 }
 
+/// Nearest sample by timestamp. Ties prefer the earlier sample.
+pub fn nearest_point(points: &[SeriesPoint], target_ms: u64) -> Option<SeriesPoint> {
+    if points.is_empty() {
+        return None;
+    }
+    match points.binary_search_by_key(&target_ms, |point| point.at_ms) {
+        Ok(index) => Some(points[index]),
+        Err(index) => {
+            let before = index.checked_sub(1).map(|index| points[index]);
+            let after = points.get(index).copied();
+            match (before, after) {
+                (Some(before), Some(after)) => Some(
+                    if target_ms.saturating_sub(before.at_ms)
+                        <= after.at_ms.saturating_sub(target_ms)
+                    {
+                        before
+                    } else {
+                        after
+                    },
+                ),
+                (Some(before), None) => Some(before),
+                (None, Some(after)) => Some(after),
+                (None, None) => None,
+            }
+        }
+    }
+}
+
+/// Map a timestamp into a 0..=1 position inside a time range.
+pub fn fraction_at(at_ms: u64, start_ms: u64, end_ms: u64) -> Option<f32> {
+    if end_ms <= start_ms {
+        return None;
+    }
+    Some(((at_ms.clamp(start_ms, end_ms) - start_ms) as f64 / (end_ms - start_ms) as f64) as f32)
+}
+
+/// Inverse of [`fraction_at`], clamped to the range.
+pub fn timestamp_at_fraction(fraction: f32, start_ms: u64, end_ms: u64) -> u64 {
+    if end_ms <= start_ms {
+        return start_ms;
+    }
+    let fraction = fraction.clamp(0.0, 1.0) as f64;
+    start_ms + ((end_ms - start_ms) as f64 * fraction) as u64
+}
+
 /// Peak-preserving downsampling: each bucket keeps its minimum and maximum
 /// and a trailing gap marker, so missing data is never bridged.
 pub fn downsample_points(all: &[SeriesPoint], max_points: usize) -> Vec<SeriesPoint> {
@@ -324,6 +369,46 @@ mod tests {
         }
         let reduced = history.downsample(10);
         assert_eq!(reduced.last().unwrap().value, None);
+    }
+
+    #[test]
+    fn nearest_point_uses_timestamps() {
+        let points = vec![
+            SeriesPoint {
+                at_ms: 100,
+                value: Some(1.0),
+            },
+            SeriesPoint {
+                at_ms: 300,
+                value: None,
+            },
+            SeriesPoint {
+                at_ms: 900,
+                value: Some(9.0),
+            },
+        ];
+        assert_eq!(nearest_point(&points, 90).unwrap().at_ms, 100);
+        assert_eq!(nearest_point(&points, 150).unwrap().at_ms, 100);
+        assert_eq!(
+            nearest_point(&points, 250).unwrap().at_ms,
+            300,
+            "a gap is still a sample"
+        );
+        assert_eq!(nearest_point(&points, 301).unwrap().at_ms, 300);
+        assert_eq!(nearest_point(&points, 10_000).unwrap().at_ms, 900);
+        assert!(nearest_point(&[], 1).is_none());
+    }
+
+    #[test]
+    fn fraction_and_timestamp_round_trip() {
+        assert_eq!(fraction_at(150, 100, 200), Some(0.5));
+        assert_eq!(fraction_at(0, 100, 200), Some(0.0));
+        assert_eq!(fraction_at(1000, 100, 200), Some(1.0));
+        assert_eq!(fraction_at(150, 200, 100), None);
+        assert_eq!(timestamp_at_fraction(0.5, 100, 200), 150);
+        assert_eq!(timestamp_at_fraction(-1.0, 100, 200), 100);
+        assert_eq!(timestamp_at_fraction(2.0, 100, 200), 200);
+        assert_eq!(timestamp_at_fraction(0.5, 200, 100), 200);
     }
 
     #[test]

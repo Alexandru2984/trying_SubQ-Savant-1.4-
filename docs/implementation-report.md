@@ -16,11 +16,13 @@
 | Build configuration | Debug for tests; release with thin LTO and 4 codegen units |
 
 **This milestone is not complete.** The full gate-by-gate status is in
-`docs/milestone-checklist.md`. Implemented in 0.5.0: collector-cadence optimization and
-Zstandard compression/decompression benchmarks. The remaining mandatory gates (interactive
-chart inspection, workspace profiles, recorded-session charts/comparison, hardware snapshots and
-comparison, diagnostic center, CPU scaling suite, benchmark suites, compatibility-aware
-comparison, restart acceptance) are explicitly **not done** and are not claimed here.
+`docs/milestone-checklist.md`. Implemented in 0.5.0: collector-cadence optimization,
+Zstandard compression/decompression benchmarks and the interactive chart system (crosshair,
+nearest-sample inspection, multi-series tooltips, axes, min/max markers, zoom, pan and freeze).
+The remaining mandatory gates (workspace profiles, recorded-session charts/comparison,
+hardware snapshots and comparison, diagnostic center, CPU scaling suite, benchmark suites,
+compatibility-aware comparison, restart acceptance) are explicitly **not done** and are not
+claimed here.
 
 ## Confirmed defects corrected
 
@@ -64,7 +66,8 @@ configurable dashboard, sensor groups and multi-GPU selection.
 
 | Gate | Status |
 | --- | --- |
-| Interactive chart inspection | Not done |
+| Interactive chart inspection | **Done** (crosshair, nearest sample, tooltips, axes, min/max markers, gaps) |
+| Chart zoom / pan / freeze | **Done** (button-driven, clamped; drag selection not implemented) |
 | Workspace profiles | Not done |
 | Historical recording visualization / comparison | Not done |
 | Hardware snapshots / comparison | Not done |
@@ -106,9 +109,9 @@ buffered result is relabeled as direct I/O.
 
 | Suite | Executed | Passed | Failed | Ignored |
 | --- | --- | --- | --- | --- |
-| Library | 212 | 212 | 0 | 0 |
-| Binary (4 unit + 14 GPUI + 2 device-tree) | 20 | 20 | 0 | 0 |
-| **Total** | **232** | **232** | **0** | **0** |
+| Library | 217 | 217 | 0 | 0 |
+| Binary (4 unit + 15 GPUI + 2 device-tree + 4 chart) | 25 | 25 | 0 | 0 |
+| **Total** | **242** | **242** | **0** | **0** |
 
 - `cargo fmt --all -- --check`: pass.
 - `cargo clippy --all-targets -- -D warnings`: pass, no warnings.
@@ -120,7 +123,7 @@ buffered result is relabeled as direct I/O.
 The same fourteen entity-level tests as in 0.4.0 (navigation, theme/language, search, favorites,
 benchmark configuration, alerts, directory chooser, dashboard layout, GPU selection, sensor
 groups, CPU topology, metric inspector, notifications, secondary-instance persistence).
-No new GPUI test was added for chart hover because chart hover is not implemented.
+The interactive chart test moves the pointer over the real dashboard chart, asserts the inspected timestamp and fraction, then exercises zoom and return-to-live controls.
 
 ### Restart-and-reopen acceptance
 

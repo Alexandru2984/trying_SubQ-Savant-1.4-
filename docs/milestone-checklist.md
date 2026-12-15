@@ -20,8 +20,8 @@ Status values: **Done**, **Partial**, **Not done**, **Blocked** (with a concrete
 | --- | --- | --- | --- |
 | Collector scheduling investigation | **Done** | `SamplingConfig::diagnostic_every`, cached idle/throttle/powercap state in `inventory.rs`, freshness flags, stale values not flattened (`metrics.rs`); cadence test; 3-minute measurement | - |
 | Compression benchmarks | **Done** | `run_compression`, deterministic synthetic datasets, Zstandard round-trip verification, ratio and decompression throughput, bounded memory (`benchmark.rs`); tests | Only Zstd; LZ4/DEFLATE not added |
-| Interactive chart inspection (crosshair, hover, nearest sample) | **Not done** | Time-correct charts and gap handling exist in `ui/components.rs` | No pointer inspection state or tooltip |
-| Chart zoom / pan / freeze | **Not done** | - | - |
+| Interactive chart inspection (crosshair, hover, nearest sample) | **Done** | `ui/charts.rs`, `ui_state.rs` chart state, `app.rs` event handling; GPUI test `chart_pointer_inspection_and_zoom_change_state` | Tooltip is a value row below the chart; no floating overlay |
+| Chart zoom / pan / freeze | **Done** | Zoom/pan/freeze/reset controls per chart, clamped to the data range; pure range tests | Drag-to-select range not implemented |
 | Metric inspector | **Done** (0.4.0) | `sensor_inspector` in `ui/pages.rs`; GPUI test | Chart hover integration missing |
 | Workspace profiles | **Not done** | - | - |
 | SVG navigation icons | **Not done** | Typographic markers remain | No icon assets |
@@ -63,13 +63,14 @@ profile ownership and recording reliability.
 
 ## Verification in this milestone
 
-- 232 automated tests: 212 library + 20 binary (14 GPUI interaction tests), zero failed,
+- 242 automated tests: 217 library + 25 binary (15 GPUI interaction tests), zero failed,
   zero ignored.
 - Formatting, Clippy with warnings denied, release build, native startup: verified.
 - Real hardware: CPU topology, idle states, memory, AMD iGPU, sensors, battery, storage,
   network, PCI (45 = `lspci` 45), USB (11 = `lsusb` 11). SMART is permission-restricted without
   root; the suspended NVIDIA GPU is not queried.
-- Performance: recorded in `docs/implementation-report.md`.
+- Performance: recorded in `docs/implementation-report.md`; the figures predate the
+  interactive chart addition, whose interaction overhead was not separately measured.
 - CI: run `49536790580` on `eb8a84a` passed.
 
 ## Key decisions

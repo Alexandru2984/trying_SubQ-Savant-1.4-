@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, div,
-    prelude::*, px, uniform_list,
+    AnyElement, App, Context, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled,
+    Window, div, prelude::*, px, uniform_list,
 };
 
 use hardwarescope::alerts::AlertRule;
@@ -17,6 +17,7 @@ use hardwarescope::storage::RecordingState;
 use hardwarescope::ui_state::{Page, ProcessSort, SensorSort, gpu_has_telemetry, select_gpu};
 
 use crate::app::{DestinationKind, HardwareScopeApp};
+use crate::ui::charts::{ChartSeries, interactive_chart};
 use crate::ui::components::*;
 use crate::ui::device_tree::{flatten_pci, flatten_usb};
 use crate::ui::theme::Theme;
@@ -250,31 +251,50 @@ impl HardwareScopeApp {
         self.panel_with(theme, title, None, grid)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn chart_card(
         &self,
         theme: &Theme,
+        selector: &'static str,
         title: impl Into<SharedString>,
         series: Vec<(Vec<SeriesPoint>, Rgba)>,
         legend: Vec<(&'static str, Rgba)>,
+        unit: Unit,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let title = title.into();
+        let chart_series: Vec<ChartSeries> = series
+            .into_iter()
+            .zip(legend.iter())
+            .map(|((points, color), (label, _))| ChartSeries::new(*label, points, color, unit))
+            .collect();
         let mut legend_row = div().flex().items_center().gap_3();
-        for (label, color) in legend {
+        for chart in &chart_series {
             legend_row = legend_row.child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().size(px(5.0)).rounded_full().bg(color))
+                    .child(div().size(px(5.0)).rounded_full().bg(chart.color))
                     .child(
                         div()
                             .text_size(px(9.5))
                             .font_family(theme.mono_font.clone())
                             .text_color(theme.text_faint)
-                            .child(label),
+                            .child(chart.label.clone()),
                     ),
             );
         }
+        let key = format!("{selector}:{title}");
+        let state = self.view.chart_state(&key);
+        let entity = cx.entity();
+        let handler_key = key;
+        let on_event = move |event, _window: &mut Window, cx: &mut App| {
+            entity.update(cx, |app, cx| {
+                app.handle_chart_event(&handler_key, event);
+                cx.notify();
+            });
+        };
         panel(theme)
             .p_4()
             .flex()
@@ -290,7 +310,14 @@ impl HardwareScopeApp {
                     .child(section_title(theme, title))
                     .child(legend_row),
             )
-            .child(multi_line_chart(theme, series, 110.0))
+            .child(interactive_chart(
+                theme,
+                selector,
+                chart_series,
+                110.0,
+                state,
+                on_event,
+            ))
     }
 
     // ---------------------------------------------------------------- Overview
@@ -470,25 +497,34 @@ impl HardwareScopeApp {
                     .gap_3()
                     .child(self.chart_card(
                         theme,
+                        "overview-cpu",
                         self.tr("overview.chart_cpu"),
                         vec![(self.series("cpu.usage.total"), theme.chart_cpu)],
                         vec![("CPU %", theme.chart_cpu)],
+                        Unit::Percent,
+                        cx,
                     ))
                     .child(self.chart_card(
                         theme,
+                        "overview-memory",
                         self.tr("overview.chart_memory"),
                         vec![(self.series("memory.usage.percent"), theme.chart_memory)],
                         vec![("MEM %", theme.chart_memory)],
+                        Unit::Percent,
+                        cx,
                     )),
             )
             .child(self.chart_card(
                 theme,
+                "overview-network",
                 self.tr("overview.chart_network"),
                 vec![
                     (self.series("network.aggregate.rx"), theme.chart_rx),
                     (self.series("network.aggregate.tx"), theme.chart_tx),
                 ],
                 vec![("RX", theme.chart_rx), ("TX", theme.chart_tx)],
+                Unit::BytesPerSecond,
+                cx,
             ))
             .child({
                 let mut row = div()
@@ -548,12 +584,15 @@ impl HardwareScopeApp {
                         .unwrap_or_else(|| sample.id.clone());
                     charts = charts.child(self.chart_card(
                         theme,
+                        "overview-gpu",
                         name,
                         vec![(
                             self.series(&format!("gpu.{}.utilization", sample.id)),
                             theme.chart_gpu,
                         )],
                         vec![("GPU %", theme.chart_gpu)],
+                        Unit::Percent,
+                        cx,
                     ));
                 }
                 charts

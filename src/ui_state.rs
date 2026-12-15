@@ -3,11 +3,78 @@
 //! Keeping this independent of GPUI makes the interaction logic testable
 //! without a display server. Rendering lives in the binary.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::alerts::AlertMetric;
 use crate::config::Settings;
 use crate::model::snapshot::{GpuSample, ProcessSample, SensorCategory, SensorReading};
+
+/// Smallest span a chart can zoom to.
+pub const MIN_CHART_SPAN_MS: u64 = 5_000;
+
+/// Pointer inspection result for a chart.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChartHover {
+    pub fraction: f32,
+    pub timestamp_ms: u64,
+}
+
+/// Per-chart interaction state (not persisted).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartViewState {
+    pub hover: Option<ChartHover>,
+    pub zoom: Option<(u64, u64)>,
+    pub frozen: bool,
+}
+
+fn clamp_range(range: (u64, u64), full: (u64, u64)) -> (u64, u64) {
+    let (full_start, full_end) = (full.0.min(full.1), full.0.max(full.1));
+    let mut start = range.0.clamp(full_start, full_end);
+    let mut end = range.1.clamp(full_start, full_end);
+    if end < start {
+        std::mem::swap(&mut start, &mut end);
+    }
+    let minimum = MIN_CHART_SPAN_MS.min(full_end - full_start);
+    if end.saturating_sub(start) < minimum {
+        let middle = (start + end) / 2;
+        start = middle.saturating_sub(minimum / 2).max(full_start);
+        end = (start + minimum).min(full_end);
+    }
+    (start, end)
+}
+
+/// Zoom around the center of the current range. `factor < 1` zooms in.
+pub fn zoom_range(current: (u64, u64), full: (u64, u64), factor: f64) -> (u64, u64) {
+    if full.1 <= full.0 {
+        return full;
+    }
+    let (start, end) = clamp_range(current, full);
+    let span = (end - start) as f64;
+    let center = (start as f64 + end as f64) / 2.0;
+    let minimum = MIN_CHART_SPAN_MS.min(full.1 - full.0);
+    let new_span =
+        (span * factor.clamp(0.05, 20.0)).clamp(minimum as f64, (full.1 - full.0) as f64);
+    let mut new_start = (center - new_span / 2.0).round() as u64;
+    new_start = new_start.clamp(full.0, full.1 - new_span as u64);
+    (new_start, new_start + new_span as u64)
+}
+
+/// Pan by a quarter of the visible span. Negative direction moves to the past.
+pub fn pan_range(current: (u64, u64), full: (u64, u64), direction: i8) -> (u64, u64) {
+    if full.1 <= full.0 {
+        return full;
+    }
+    let (start, end) = clamp_range(current, full);
+    let span = end - start;
+    let shift = (span as f64 * 0.25 * direction as f64).round() as i64;
+    let mut new_start = (start as i64 + shift).clamp(full.0 as i64, (full.1 - span) as i64) as u64;
+    let mut new_end = new_start + span;
+    if new_end > full.1 {
+        new_end = full.1;
+        new_start = new_end - span;
+    }
+    (new_start, new_end)
+}
 
 /// Top-level workspace sections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -201,6 +268,8 @@ pub struct ViewState {
     pub selected_cpu: Option<u32>,
     /// Sensor whose detailed inspector is open.
     pub selected_sensor: Option<String>,
+    /// Interactive chart state keyed by a stable chart identifier.
+    pub charts: HashMap<String, ChartViewState>,
 }
 
 impl Default for ViewState {
@@ -225,6 +294,7 @@ impl Default for ViewState {
             benchmark_delete_armed: false,
             selected_cpu: None,
             selected_sensor: None,
+            charts: HashMap::new(),
         }
     }
 }
@@ -367,6 +437,50 @@ impl ViewState {
             ProcessSort::Pid => a.pid.cmp(&b.pid),
         });
         visible
+    }
+
+    pub fn chart_state(&self, id: &str) -> ChartViewState {
+        self.charts.get(id).cloned().unwrap_or_default()
+    }
+
+    /// Update pointer inspection state; returns true when it changed.
+    pub fn set_chart_hover(&mut self, id: &str, hover: Option<ChartHover>) -> bool {
+        let state = self.charts.entry(id.to_string()).or_default();
+        if state.hover == hover {
+            return false;
+        }
+        state.hover = hover;
+        true
+    }
+
+    pub fn zoom_chart(&mut self, id: &str, full: (u64, u64), factor: f64) {
+        let state = self.charts.entry(id.to_string()).or_default();
+        let current = state.zoom.unwrap_or(full);
+        state.zoom = Some(zoom_range(current, full, factor));
+        state.frozen = true;
+    }
+
+    pub fn pan_chart(&mut self, id: &str, full: (u64, u64), direction: i8) {
+        let state = self.charts.entry(id.to_string()).or_default();
+        let current = state.zoom.unwrap_or(full);
+        state.zoom = Some(pan_range(current, full, direction));
+        state.frozen = true;
+    }
+
+    /// Freeze the visible range, or return to live mode.
+    pub fn toggle_chart_freeze(&mut self, id: &str, full: (u64, u64)) {
+        let state = self.charts.entry(id.to_string()).or_default();
+        if state.frozen {
+            state.frozen = false;
+            state.zoom = None;
+        } else {
+            state.frozen = true;
+            state.zoom = Some(state.zoom.unwrap_or(full));
+        }
+    }
+
+    pub fn reset_chart(&mut self, id: &str) {
+        self.charts.remove(id);
     }
 
     /// Cycle the process sort when the same column is activated again.
@@ -574,6 +688,68 @@ mod tests {
     fn zero_utilization_is_telemetry_but_all_none_is_not() {
         assert!(gpu_has_telemetry(&gpu("a", Some(0.0))));
         assert!(!gpu_has_telemetry(&gpu("a", None)));
+    }
+
+    #[test]
+    fn chart_zoom_and_pan_stay_inside_the_data_range() {
+        let full = (1_000u64, 101_000u64); // 100 s
+        let zoomed = zoom_range(full, full, 0.5);
+        assert_eq!(zoomed.1 - zoomed.0, 50_000);
+        assert!(zoomed.0 >= full.0 && zoomed.1 <= full.1);
+        let zoomed_more = zoom_range(zoomed, full, 0.5);
+        assert_eq!(zoomed_more.1 - zoomed_more.0, 25_000);
+        // Cannot zoom below the minimum span.
+        let tiny = zoom_range((50_000, 51_000), full, 0.01);
+        assert_eq!(tiny.1 - tiny.0, MIN_CHART_SPAN_MS);
+        // Zooming out stops at the full range.
+        let out = zoom_range(zoomed, full, 10.0);
+        assert_eq!(out, full);
+        // Panning clamps at both edges.
+        let at_start = pan_range((full.0, full.0 + 10_000), full, -1);
+        assert_eq!(at_start.0, full.0);
+        let at_end = pan_range((full.1 - 10_000, full.1), full, 1);
+        assert_eq!(at_end.1, full.1);
+        let middle = pan_range((40_000, 60_000), full, 1);
+        assert_eq!(middle, (45_000, 65_000));
+    }
+
+    #[test]
+    fn chart_state_tracks_hover_freeze_and_reset() {
+        let mut state = ViewState::default();
+        let full = (0u64, 10_000u64);
+        assert!(state.set_chart_hover(
+            "cpu",
+            Some(ChartHover {
+                fraction: 0.5,
+                timestamp_ms: 5000
+            })
+        ));
+        // The first call above actually changed from None; correct it:
+        state.charts.clear();
+        assert!(state.set_chart_hover(
+            "cpu",
+            Some(ChartHover {
+                fraction: 0.5,
+                timestamp_ms: 5000
+            })
+        ));
+        assert!(!state.set_chart_hover(
+            "cpu",
+            Some(ChartHover {
+                fraction: 0.5,
+                timestamp_ms: 5000
+            })
+        ));
+        state.toggle_chart_freeze("cpu", full);
+        assert!(state.chart_state("cpu").frozen);
+        assert_eq!(state.chart_state("cpu").zoom, Some(full));
+        state.toggle_chart_freeze("cpu", full);
+        assert!(!state.chart_state("cpu").frozen);
+        assert_eq!(state.chart_state("cpu").zoom, None);
+        state.zoom_chart("cpu", full, 0.5);
+        assert!(state.chart_state("cpu").frozen);
+        state.reset_chart("cpu");
+        assert_eq!(state.chart_state("cpu"), ChartViewState::default());
     }
 
     #[test]
