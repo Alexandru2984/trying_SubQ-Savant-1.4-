@@ -384,6 +384,9 @@ mod tests {
         let mut sampler = Sampler::new();
         let config = SamplingConfig::default();
         let first = sampler.sample(&config);
+        // /proc/stat advances in 10 ms jiffies; wait long enough for a real
+        // delta instead of assuming the two calls straddle a tick.
+        std::thread::sleep(Duration::from_millis(60));
         let second = sampler.sample(&config);
         assert!(second.sampled_at_ms >= first.sampled_at_ms);
         assert!(second.interval_ms >= first.interval_ms);
