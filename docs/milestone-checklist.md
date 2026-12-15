@@ -57,7 +57,7 @@ Recovery point for the 0.3.0 development effort. Resume from this file and the w
 - [x] Native GPUI startup smoke verification.
 - [x] Real-hardware cross-checks (CPU, memory, sensors, battery, PCI, USB; SMART permission limitation).
 - [x] Long-running performance measurement (3 minutes).
-- [ ] Final CI run for the pushed commit.
+- [x] Final CI run for the pushed commit (run `49445729366`, passed).
 
 ## Deferred / blocked, with reasons
 

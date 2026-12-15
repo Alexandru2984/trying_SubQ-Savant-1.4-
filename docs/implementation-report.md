@@ -8,7 +8,8 @@
 | Repository | `Alexandru2984/trying_SubQ-Savant-1.4-` |
 | Branch | `main` |
 | Starting commit | `2c5ba04` |
-| Verified code commit | Recorded after the final push; CI result below is updated from the actual run |
+| Verified code commit | `9e84f76` (`Release HardwareScope 0.3.0`) |
+| CI | Run `49445729366` for `9e84f76`: **passed** |
 | Working tree | Clean after the final push |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI stack | GPUI 0.3.0, gpui_platform 0.3.0 (Wayland/X11) |
