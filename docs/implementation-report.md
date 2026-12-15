@@ -212,10 +212,10 @@ Executable path: `target/release/hardwarescope` (or `target/debug/hardwarescope`
 
 ## 0.5.0 reconciliation
 
-At `82a902f` the local suite measured 335 tests (288 library, 45 binary including 25 GPUI
+At `8f2c12a` the local suite measured 335 tests (288 library, 45 binary including 26 GPUI
 interaction tests, 2 integration), all passing, with `cargo fmt --check` and Clippy
-(`-D warnings`) clean. CI passed on `2db2dc2` (run `49614889958`); the current commit's run is the
-latest GitHub Actions result.
+(`-D warnings`) clean. CI passed on `8f2c12a` (run `49627019605`), including the optional
+GPU compute correctness step on the software Vulkan adapter.
 
 Implemented gates include IME/EntityInputHandler, GPU benchmark and transfer workloads,
 memory/cache and separated storage workloads, benchmark suites, CPU scaling analysis,
