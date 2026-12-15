@@ -2917,6 +2917,13 @@ impl HardwareScopeApp {
         }
     }
 
+    pub(crate) fn cycle_alert_metric(&mut self, index: usize) {
+        if let Some(rule) = self.settings.alerts.get_mut(index) {
+            rule.metric = rule.metric.next();
+            self.persist();
+        }
+    }
+
     pub(crate) fn toggle_alert(&mut self, index: usize) {
         if let Some(rule) = self.settings.alerts.get_mut(index) {
             rule.enabled = !rule.enabled;

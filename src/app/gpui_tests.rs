@@ -1555,3 +1555,18 @@ async fn compact_window_shares_the_main_entity(cx: &mut TestAppContext) {
     });
     assert!(cx.update(|_, cx| compact.read(cx).shared_app().read(cx).view.paused));
 }
+
+#[gpui::test]
+async fn alert_metric_can_be_changed_from_the_interface(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-SET");
+    click(cx, "action-Add alert");
+    let before = app.read_with(cx, |app, _| app.settings.alerts[0].metric);
+    click(cx, "alert-metric-0");
+    let after = app.read_with(cx, |app, _| app.settings.alerts[0].metric);
+    assert_ne!(before, after, "the metric chip must change the rule");
+}

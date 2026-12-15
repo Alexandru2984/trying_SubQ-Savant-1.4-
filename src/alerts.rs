@@ -23,6 +23,23 @@ pub enum AlertMetric {
 }
 
 impl AlertMetric {
+    pub const ALL: [Self; 6] = [
+        Self::CpuTemperature,
+        Self::GpuTemperature,
+        Self::StorageTemperature,
+        Self::MemoryUtilization,
+        Self::StorageUtilization,
+        Self::BatteryLevel,
+    ];
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|value| *value == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
     pub fn label_key(self) -> &'static str {
         match self {
             Self::CpuTemperature => "alert.metric.cpu_temperature",

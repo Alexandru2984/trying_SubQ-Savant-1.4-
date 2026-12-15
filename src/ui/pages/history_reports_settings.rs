@@ -757,6 +757,16 @@ impl HardwareScopeApp {
                                 rule.metric.unit().symbol()
                             )),
                     )
+                    .child(tagged_chip(
+                        theme,
+                        "METRIC",
+                        format!("alert-metric-{index}"),
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.cycle_alert_metric(index);
+                            cx.notify();
+                        }),
+                    ))
                     .child(chip(
                         theme,
                         "-5",
