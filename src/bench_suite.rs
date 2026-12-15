@@ -110,6 +110,69 @@ impl BenchmarkSuite {
     }
 }
 
+/// One measured scaling point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScalingPoint {
+    pub threads: usize,
+    pub throughput: f64,
+}
+
+/// Throughput scaling relative to the lowest measured thread count.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScalingAnalysis {
+    pub points: Vec<ScalingPoint>,
+}
+
+impl ScalingAnalysis {
+    /// Build from synthetic or measured points. Invalid points are discarded,
+    /// points are sorted by thread count and duplicates keep the last value.
+    pub fn from_points(points: impl IntoIterator<Item = ScalingPoint>) -> Self {
+        let mut by_threads = std::collections::BTreeMap::new();
+        for point in points {
+            if point.threads == 0 || !point.throughput.is_finite() || point.throughput < 0.0 {
+                continue;
+            }
+            by_threads.insert(point.threads, point.throughput);
+        }
+        Self {
+            points: by_threads
+                .into_iter()
+                .map(|(threads, throughput)| ScalingPoint {
+                    threads,
+                    throughput,
+                })
+                .collect(),
+        }
+    }
+
+    pub fn baseline(&self) -> Option<ScalingPoint> {
+        self.points.first().copied()
+    }
+
+    /// Throughput relative to the baseline (1 thread normally).
+    pub fn relative(&self, threads: usize) -> Option<f64> {
+        let baseline = self.baseline()?;
+        if baseline.throughput <= 0.0 {
+            return None;
+        }
+        self.points
+            .iter()
+            .find(|point| point.threads == threads)
+            .map(|point| point.throughput / baseline.throughput)
+    }
+
+    /// Scaling efficiency = relative speedup / thread count.
+    pub fn efficiency(&self, threads: usize) -> Option<f64> {
+        self.relative(threads)
+            .map(|relative| relative / threads as f64)
+    }
+
+    /// Ideal linear speedup for a thread count.
+    pub fn ideal(threads: usize) -> f64 {
+        threads as f64
+    }
+}
+
 /// Decide the next step of a suite.
 ///
 /// Returns `None` and clears the queue when the suite is cancelled, so a
@@ -170,6 +233,61 @@ mod tests {
         };
         assert!(too_many.validate().is_err());
         assert!(BenchmarkSuite::scaling(&[1, 2, 4]).validate().is_ok());
+    }
+
+    #[test]
+    fn scaling_uses_comparable_runs_only() {
+        let analysis = ScalingAnalysis::from_points([
+            ScalingPoint {
+                threads: 4,
+                throughput: 300.0,
+            },
+            ScalingPoint {
+                threads: 1,
+                throughput: 100.0,
+            },
+            ScalingPoint {
+                threads: 2,
+                throughput: 190.0,
+            },
+        ]);
+        assert_eq!(analysis.baseline().unwrap().threads, 1);
+        assert_eq!(analysis.relative(1), Some(1.0));
+        assert!((analysis.relative(2).unwrap() - 1.9).abs() < 1e-9);
+        assert!((analysis.efficiency(2).unwrap() - 0.95).abs() < 1e-9);
+        assert!((analysis.efficiency(4).unwrap() - 0.75).abs() < 1e-9);
+        assert_eq!(
+            analysis.relative(8),
+            None,
+            "no interpolation for missing runs"
+        );
+        assert_eq!(ScalingAnalysis::ideal(4), 4.0);
+    }
+
+    #[test]
+    fn scaling_rejects_invalid_and_zero_baseline() {
+        let analysis = ScalingAnalysis::from_points([
+            ScalingPoint {
+                threads: 0,
+                throughput: 5.0,
+            },
+            ScalingPoint {
+                threads: 2,
+                throughput: f64::NAN,
+            },
+            ScalingPoint {
+                threads: 3,
+                throughput: -1.0,
+            },
+        ]);
+        assert!(analysis.points.is_empty());
+        assert_eq!(analysis.relative(1), None);
+
+        let zero = ScalingAnalysis::from_points([ScalingPoint {
+            threads: 1,
+            throughput: 0.0,
+        }]);
+        assert_eq!(zero.relative(1), None, "division by zero is not reported");
     }
 
     #[test]

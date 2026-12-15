@@ -64,6 +64,9 @@ pub(crate) struct HistoryQuery {
     pub error: Option<String>,
 }
 
+/// Scaling rows per workload: (threads, throughput, relative, efficiency).
+pub(crate) type ScalingRows = Vec<(String, Vec<(usize, f64, Option<f64>, Option<f64>)>)>;
+
 /// One complete historical query payload.
 type HistoryPayload = (
     Vec<String>,
@@ -1790,6 +1793,60 @@ impl HardwareScopeApp {
             .saturating_sub(1)
             .min(self.settings.benchmark_suites.len() - 1);
         self.persist();
+    }
+
+    /// Add a conservative scaling suite across 1, 2 and 4 threads.
+    pub(crate) fn create_scaling_suite(&mut self) {
+        let suite = hardwarescope::bench_suite::BenchmarkSuite::scaling(&[1, 2, 4]);
+        self.settings.benchmark_suites.push(suite);
+        self.settings.validate();
+        self.settings.selected_suite = self.settings.benchmark_suites.len() - 1;
+        self.persist();
+    }
+
+    /// Scaling rows grouped by workload from completed results only.
+    pub(crate) fn scaling_summary(&self) -> ScalingRows {
+        use hardwarescope::bench_suite::{ScalingAnalysis, ScalingPoint};
+        let mut by_workload: std::collections::BTreeMap<String, Vec<ScalingPoint>> =
+            std::collections::BTreeMap::new();
+        for result in &self.benchmark.results {
+            if result.cancelled || result.error.is_some() {
+                continue;
+            }
+            if let Some(throughput) = result.throughput_ops_per_sec {
+                by_workload
+                    .entry(result.workload.as_str().to_string())
+                    .or_default()
+                    .push(ScalingPoint {
+                        threads: result.threads,
+                        throughput,
+                    });
+            }
+        }
+        by_workload
+            .into_iter()
+            .filter_map(|(name, points)| {
+                let analysis = ScalingAnalysis::from_points(points);
+                if analysis.points.len() < 2 {
+                    return None;
+                }
+                Some((
+                    name,
+                    analysis
+                        .points
+                        .iter()
+                        .map(|point| {
+                            (
+                                point.threads,
+                                point.throughput,
+                                analysis.relative(point.threads),
+                                analysis.efficiency(point.threads),
+                            )
+                        })
+                        .collect(),
+                ))
+            })
+            .collect()
     }
 
     pub(crate) fn run_suite(&mut self) {
@@ -3601,6 +3658,15 @@ mod gpui_tests {
         );
         click(cx, "suite-0");
         assert_eq!(app.read_with(cx, |app, _| app.settings.selected_suite), 0);
+        click(cx, "suite-scaling");
+        let threads: Vec<usize> = app.read_with(cx, |app, _| {
+            app.settings.benchmark_suites[app.settings.selected_suite]
+                .steps
+                .iter()
+                .map(|step| step.threads)
+                .collect()
+        });
+        assert_eq!(threads, vec![1, 2, 4], "conservative scaling thread counts");
     }
 
     #[gpui::test]

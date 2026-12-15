@@ -4850,6 +4850,16 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .child(tagged_chip(
+                        theme,
+                        "SCALING 1/2/4",
+                        "suite-scaling",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.create_scaling_suite();
+                            cx.notify();
+                        }),
+                    ))
                     .child(div().flex_1())
                     .child(if self.suite_running {
                         tagged_chip(
@@ -4884,6 +4894,37 @@ impl HardwareScopeApp {
                     .text_color(theme.text_faint)
                     .child(summary),
             )
+            .child({
+                let mut table = div().flex().flex_col().gap_1();
+                for (workload, points) in self.scaling_summary() {
+                    table = table.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_3()
+                            .text_size(px(9.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(
+                                div()
+                                    .w(px(110.0))
+                                    .text_color(theme.text_muted)
+                                    .child(workload),
+                            )
+                            .children(points.into_iter().map(
+                                |(threads, throughput, relative, efficiency)| {
+                                    div().child(format!(
+                                        "{threads}T {throughput:.0}/s ×{:.2} ({:.0}%)",
+                                        relative.unwrap_or(0.0),
+                                        efficiency.unwrap_or(0.0) * 100.0
+                                    ))
+                                },
+                            )),
+                    );
+                }
+                table
+            })
     }
 
     // ------------------------------------------------------------------ History
