@@ -3906,6 +3906,91 @@ mod gpui_tests {
     }
 
     #[gpui::test]
+    async fn history_comparison_export_is_validated_end_to_end(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let database = dir.path().join("history.sqlite3");
+        let exports = dir.path().join("exports");
+        let (a, b) = {
+            let mut storage = Storage::open(&database).unwrap();
+            let a = storage.start_session("A", 1_000, 1000).unwrap();
+            let b = storage.start_session("B", 2_000, 2000).unwrap();
+            storage
+                .insert_samples(
+                    a,
+                    &[
+                        hardwarescope::storage::SampleRow {
+                            metric_id: "cpu".to_string(),
+                            timestamp_ms: 1_500,
+                            value: Some(1.5),
+                        },
+                        hardwarescope::storage::SampleRow {
+                            metric_id: "other".to_string(),
+                            timestamp_ms: 1_600,
+                            value: Some(9.0),
+                        },
+                    ],
+                )
+                .unwrap();
+            storage
+                .insert_samples(
+                    b,
+                    &[hardwarescope::storage::SampleRow {
+                        metric_id: "cpu".to_string(),
+                        timestamp_ms: 2_100,
+                        value: Some(2.5),
+                    }],
+                )
+                .unwrap();
+            storage
+                .finish_session(a, hardwarescope::storage::SessionStatus::Completed, 3_000)
+                .unwrap();
+            storage
+                .finish_session(b, hardwarescope::storage::SessionStatus::Completed, 3_000)
+                .unwrap();
+            (a, b)
+        };
+        let settings = Settings {
+            language: Language::English,
+            export_directory: Some(exports.clone()),
+            ..Settings::default()
+        };
+        let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+        app.update(cx, |app, _| {
+            app.database_path = database;
+            app.analysis.session_id = Some(a);
+            app.analysis.compare_session_id = Some(b);
+            app.analysis.selected_metric = Some("cpu".to_string());
+        });
+        click(cx, "nav-HIS");
+        click(cx, "history-export-csv");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.read_with(cx, |app, _| app.pending_message.is_some()) {
+            app.update(cx, |app, cx| {
+                app.poll(cx);
+            });
+            assert!(
+                std::time::Instant::now() < deadline,
+                "export did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let files: Vec<_> = std::fs::read_dir(&exports).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1, "one published export");
+        let mut reader = csv::Reader::from_path(files[0].path()).unwrap();
+        let rows: Vec<csv::StringRecord> = reader.records().map(|row| row.unwrap()).collect();
+        assert_eq!(rows.len(), 2, "only the selected metric, both sessions");
+        assert!(rows.iter().any(|row| row.get(0) == Some("A")
+            && row.get(3) == Some("1500")
+            && row.get(4) == Some("500")
+            && row.get(5) == Some("1.5")));
+        assert!(
+            rows.iter()
+                .any(|row| row.get(0) == Some("B") && row.get(5) == Some("2.5"))
+        );
+        assert!(!rows.iter().any(|row| row.get(2) == Some("other")));
+    }
+
+    #[gpui::test]
     async fn secondary_instance_does_not_persist_settings(cx: &mut TestAppContext) {
         let settings = Settings {
             language: Language::English,
