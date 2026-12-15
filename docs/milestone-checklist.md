@@ -136,3 +136,9 @@ profile ownership and recording reliability.
 - With `HARDWARESCOPE_ENABLE_TRAY=1`, `busctl --user list` showed `org.kde.StatusNotifierWatcher` owned by gnome-shell and three private `:1.x` names owned by hardwarescope, but **no** `org.kde.StatusNotifierItem-*` name after 8 seconds.
 - No error was logged by ksni, so `spawn()` has not completed under the current `pollster::block_on` + parked-thread arrangement. The tray is therefore **not verified and likely nonfunctional**; it remains opt-in and degrades without affecting the application.
 - Next step requires driving the ksni/zbus service with a compatible async executor instead of parking the thread.
+
+## Tray runtime verification - resolved
+
+- Using `ksni` with `default-features = false, features = ["async-io", "blocking"]` and `ksni::blocking::TrayMethods::spawn()` (instead of a parked `pollster` thread), the running application owned
+  `org.kde.StatusNotifierItem-<pid>-1` on the GNOME session bus (verified with `busctl --user list` while `HARDWARESCOPE_ENABLE_TRAY=1`).
+- Registration is runtime-verified. Menu action dispatch through the tray host was not clicked (no desktop automation), so only the action pipeline (GPUI test) and registration are evidenced.

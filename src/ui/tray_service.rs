@@ -6,7 +6,7 @@
 use std::sync::mpsc::Sender;
 
 use hardwarescope::tray::TrayAction;
-use ksni::TrayMethods as _;
+use ksni::blocking::TrayMethods as _;
 
 pub struct HardwareScopeTray {
     sender: Sender<TrayAction>,
@@ -87,7 +87,7 @@ pub fn start(sender: Sender<TrayAction>) -> Result<(), String> {
                 sender: sender.clone(),
                 paused: false,
             };
-            match pollster::block_on(tray.spawn()) {
+            match tray.spawn() {
                 Ok(_handle) => {
                     // Keep the handle (and thus the service) alive for the
                     // lifetime of the process.
