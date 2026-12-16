@@ -41,7 +41,7 @@ and privacy-conscious diagnostic reports.
 | Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, sequential and random 4 KiB storage with latency percentiles (p50/p95/p99), Zstandard compression/decompression with round-trip verification; explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 356 automated tests (293 library + 61 binary + 2 integration), including 44 real GPUI interaction tests through the official TestAppContext harness, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state and localization |
+| Tests | 357 automated tests (293 library + 62 binary + 2 integration), including 45 entity-level tests in the official GPUI TestAppContext harness (interaction and state assertions), covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state and localization |
 
 > **0.5.0 status:** this is a stabilized milestone on Linux. The completion matrix in
 > [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with its evidence.
