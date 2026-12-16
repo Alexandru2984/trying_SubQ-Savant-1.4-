@@ -246,6 +246,12 @@ pub fn action_button(
     let label: SharedString = label.into();
     let selector = label.clone();
     let accessible_label = label.clone();
+    #[cfg(test)]
+    crate::ui::a11y::record(
+        format!("action-{label}"),
+        "button",
+        accessible_label.to_string(),
+    );
     let on_click: ClickCallback = Rc::new(on_click);
     let click_callback = Rc::clone(&on_click);
     let key_callback = Rc::clone(&on_click);
@@ -282,8 +288,17 @@ pub fn primary_button(
 ) -> impl IntoElement {
     let accent = theme.accent;
     let label: SharedString = label.into();
+    let accessible_label = label.clone();
+    #[cfg(test)]
+    crate::ui::a11y::record(
+        format!("primary-{label}"),
+        "button",
+        accessible_label.clone().to_string(),
+    );
     div()
         .id(SharedString::from(format!("primary-{}", label)))
+        .role(gpui::Role::Button)
+        .aria_label(accessible_label)
         .px_3()
         .py_1p5()
         .rounded_md()
@@ -330,6 +345,12 @@ fn chip_inner(
 ) -> impl IntoElement {
     let debug_label = label.clone();
     let accessible_label = label.clone();
+    #[cfg(test)]
+    crate::ui::a11y::record(
+        format!("chip-{debug_label}"),
+        "button",
+        accessible_label.to_string(),
+    );
     let on_click: ClickCallback = Rc::new(on_click);
     let click_callback = Rc::clone(&on_click);
     let key_callback = Rc::clone(&on_click);
@@ -379,6 +400,12 @@ pub fn nav_item(
 ) -> impl IntoElement {
     let label: SharedString = label.into();
     let accessible_label = label.clone();
+    #[cfg(test)]
+    crate::ui::a11y::record(
+        format!("nav-{marker}"),
+        "button",
+        accessible_label.to_string(),
+    );
     let hover = theme.surface_hover;
     let accent = theme.accent;
     let on_click: ClickCallback = Rc::new(on_click);

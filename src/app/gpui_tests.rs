@@ -1605,3 +1605,29 @@ async fn recording_name_is_user_defined(cx: &mut TestAppContext) {
         "Custom recording"
     );
 }
+
+#[gpui::test]
+async fn accessible_roles_and_labels_are_registered(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (_app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let navigation = crate::ui::a11y::find("nav-OV").expect("navigation control");
+    assert_eq!(navigation.role, "button");
+    assert_eq!(navigation.label, "Overview");
+    let search = crate::ui::a11y::find("global-search").expect("search control");
+    assert_eq!(search.role, "text_input");
+    assert_eq!(search.label, "Search");
+    assert!(crate::ui::a11y::find("chip-DARK").is_some());
+    assert!(
+        crate::ui::a11y::find("chip-Pause").is_some()
+            || crate::ui::a11y::find("chip-Resume").is_some()
+    );
+
+    // Switching language re-renders with localized accessible names.
+    click(cx, "compact-LNG");
+    let navigation =
+        crate::ui::a11y::find("nav-OV").expect("navigation control after locale change");
+    assert_eq!(navigation.label, "Prezentare");
+}

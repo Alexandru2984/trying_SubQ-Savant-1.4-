@@ -1,5 +1,7 @@
 //! Native GPUI interface for HardwareScope.
 
+#[cfg(test)]
+pub mod a11y;
 pub mod assets;
 pub mod charts;
 pub mod compact;

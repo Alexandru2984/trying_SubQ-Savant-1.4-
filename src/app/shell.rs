@@ -129,6 +129,8 @@ impl HardwareScopeApp {
 
     fn search_field(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.view.search_focused;
+        #[cfg(test)]
+        crate::ui::a11y::record("global-search", "text_input", "Search");
         let input_entity = cx.entity();
         let input_focus = self.focus_handle.clone();
         let layout_cell = std::rc::Rc::clone(&self.search_layout);
@@ -384,6 +386,8 @@ pub(super) fn state_key(state: hardwarescope::model::Availability) -> &'static s
 
 impl Render for HardwareScopeApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        crate::ui::a11y::clear();
         let theme = self.theme.clone();
         div()
             .flex()
