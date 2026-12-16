@@ -13,10 +13,27 @@ pub struct ComputeOutcome {
     pub backend: String,
     pub software: bool,
     pub max_error: f32,
+    /// Total wall time, including adapter/device setup and shader creation.
     pub elapsed_ms: f64,
+    /// Submission to completion for the dispatch and readback copy only.
+    pub kernel_ms: f64,
 }
 
 const WORKGROUP: u32 = 64;
+
+/// Hard deadline for every GPU synchronization or channel wait.
+pub const GPU_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Wait for GPU work with a deadline instead of indefinitely.
+fn wait_bounded(device: &wgpu::Device) -> Result<(), String> {
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(GPU_WAIT_TIMEOUT),
+        })
+        .map(|_| ())
+        .map_err(|error| format!("GPU synchronization failed or timed out: {error}"))
+}
 
 /// Explicit adapter policy for development verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +182,7 @@ fn vector_add_with(
         pass.dispatch_workgroups((size as u32).div_ceil(WORKGROUP), 1, 1);
     }
     encoder.copy_buffer_to_buffer(&buffer_output, 0, &buffer_readback, 0, bytes);
+    let kernel_started = std::time::Instant::now();
     queue.submit(Some(encoder.finish()));
 
     let slice = buffer_readback.slice(..);
@@ -172,16 +190,12 @@ fn vector_add_with(
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        })
-        .map_err(|error| format!("poll failed: {error}"))?;
+    wait_bounded(&device)?;
     receiver
-        .recv()
-        .map_err(|error| format!("map result lost: {error}"))?
+        .recv_timeout(GPU_WAIT_TIMEOUT)
+        .map_err(|error| format!("GPU readback did not complete: {error}"))?
         .map_err(|error| format!("map failed: {error}"))?;
+    let kernel_ms = kernel_started.elapsed().as_secs_f64() * 1000.0;
     let mapped = slice
         .get_mapped_range()
         .map_err(|error| format!("mapped range unavailable: {error}"))?;
@@ -194,8 +208,39 @@ fn vector_add_with(
     drop(mapped);
     buffer_readback.unmap();
 
+    let max_error = validate_compute_output(&output, &left, &right)?;
+    Ok(ComputeOutcome {
+        adapter: info.name,
+        backend: format!("{:?}", info.backend),
+        software: info.device_type == wgpu::DeviceType::Cpu,
+        max_error,
+        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        kernel_ms,
+    })
+}
+
+/// Validate a compute readback against the CPU reference.
+///
+/// Rejects length mismatches, non-finite values (NaN/inf) and disagreement
+/// beyond the documented tolerance.
+pub fn validate_compute_output(output: &[f32], left: &[f32], right: &[f32]) -> Result<f32, String> {
+    if output.len() != left.len() || output.len() != right.len() {
+        return Err(format!(
+            "GPU returned {} elements, expected {}",
+            output.len(),
+            left.len()
+        ));
+    }
+    if output
+        .iter()
+        .chain(left.iter())
+        .chain(right.iter())
+        .any(|value| !value.is_finite())
+    {
+        return Err("GPU compute produced non-finite values".to_string());
+    }
     let mut max_error = 0.0f32;
-    for index in 0..size {
+    for index in 0..output.len() {
         let expected = left[index] + right[index];
         max_error = max_error.max((output[index] - expected).abs());
     }
@@ -204,13 +249,7 @@ fn vector_add_with(
             "GPU output differs from the CPU reference by {max_error}"
         ));
     }
-    Ok(ComputeOutcome {
-        adapter: info.name,
-        backend: format!("{:?}", info.backend),
-        software: info.device_type == wgpu::DeviceType::Cpu,
-        max_error,
-        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
-    })
+    Ok(max_error)
 }
 
 /// Bounded transfer measurements. These are wall-clock observations of the
@@ -279,14 +318,7 @@ pub fn transfer_fixture(size: usize) -> Result<TransferOutcome, String> {
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let wait = |device: &wgpu::Device| {
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .map_err(|error| format!("poll failed: {error}"))
-    };
+    let wait = |device: &wgpu::Device| wait_bounded(device);
 
     let mut host_to_device = 0.0;
     let mut device_copy = 0.0;
@@ -320,8 +352,8 @@ pub fn transfer_fixture(size: usize) -> Result<TransferOutcome, String> {
         });
         wait(&device)?;
         receiver
-            .recv()
-            .map_err(|error| format!("map result lost: {error}"))?
+            .recv_timeout(GPU_WAIT_TIMEOUT)
+            .map_err(|error| format!("GPU readback did not complete: {error}"))?
             .map_err(|error| format!("map failed: {error}"))?;
         let mapped = slice
             .get_mapped_range()
@@ -346,61 +378,68 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vector_add_matches_the_cpu_reference() {
-        match vector_add_fixture(4096) {
-            Ok(outcome) => {
-                assert!(outcome.software, "only a software adapter is selected");
-                assert!(outcome.max_error <= 1e-4);
-                assert!(outcome.elapsed_ms >= 0.0);
-                eprintln!(
-                    "software GPU fixture: {} ({}) max_error={} elapsed={:.1} ms",
-                    outcome.adapter, outcome.backend, outcome.max_error, outcome.elapsed_ms
-                );
-            }
-            Err(error) => {
-                // Optional hardware-dependent feature: report the exact reason
-                // instead of pretending the fixture ran.
-                eprintln!("GPU compute fixture unavailable: {error}");
-            }
-        }
+    fn software_vector_add_matches_the_cpu_reference() {
+        // Mandatory where the software Vulkan adapter is installed (CI does).
+        let outcome =
+            vector_add_fixture(4096).expect("software Vulkan adapter (lavapipe) must be available");
+        assert!(outcome.software, "only a software adapter is selected");
+        assert!(outcome.max_error <= 1e-4);
+        assert!(outcome.kernel_ms >= 0.0);
+        eprintln!(
+            "software GPU fixture: {} ({}) max_error={} kernel={:.1} ms total={:.1} ms",
+            outcome.adapter,
+            outcome.backend,
+            outcome.max_error,
+            outcome.kernel_ms,
+            outcome.elapsed_ms
+        );
     }
 
     #[test]
+    fn validator_rejects_non_finite_and_mismatched_output() {
+        let left = [1.0f32, 2.0];
+        let right = [3.0f32, 4.0];
+        assert_eq!(validate_compute_output(&[4.0, 6.0], &left, &right), Ok(0.0));
+        assert!(validate_compute_output(&[f32::NAN, 6.0], &left, &right).is_err());
+        assert!(validate_compute_output(&[f32::INFINITY, 6.0], &left, &right).is_err());
+        assert!(validate_compute_output(&[4.0], &left, &right).is_err());
+        assert!(validate_compute_output(&[4.0, 7.0], &left, &right).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a physical non-NVIDIA Vulkan adapter"]
     fn vector_add_matches_cpu_on_a_physical_non_nvidia_adapter() {
-        match vector_add_physical_fixture(4096) {
-            Ok(outcome) => {
-                assert!(!outcome.software, "a physical adapter was requested");
-                assert!(!outcome.adapter.to_ascii_lowercase().contains("nvidia"));
-                assert!(outcome.max_error <= 1e-4);
-                eprintln!(
-                    "physical GPU fixture: {} ({}) max_error={} elapsed={:.1} ms",
-                    outcome.adapter, outcome.backend, outcome.max_error, outcome.elapsed_ms
-                );
-            }
-            Err(error) => eprintln!("physical GPU fixture unavailable: {error}"),
-        }
+        let outcome =
+            vector_add_physical_fixture(4096).expect("physical non-NVIDIA Vulkan adapter required");
+        assert!(!outcome.software, "a physical adapter was requested");
+        assert!(!outcome.adapter.to_ascii_lowercase().contains("nvidia"));
+        assert!(outcome.max_error <= 1e-4);
+        eprintln!(
+            "physical GPU fixture: {} ({}) max_error={} kernel={:.1} ms",
+            outcome.adapter, outcome.backend, outcome.max_error, outcome.kernel_ms
+        );
     }
 
     #[test]
+    #[ignore = "requires a physical non-NVIDIA Vulkan adapter"]
     fn transfer_measurements_are_bounded_and_positive() {
-        match transfer_fixture(8 * 1024 * 1024) {
-            Ok(outcome) => {
-                assert!(!outcome.adapter.to_ascii_lowercase().contains("nvidia"));
-                assert!(outcome.bytes >= 4096);
-                assert!(outcome.host_to_device > 0.0);
-                assert!(outcome.device_to_host > 0.0);
-                assert!(outcome.device_copy > 0.0);
-                eprintln!(
-                    "transfer fixture: {} ({}) {} bytes: H2D {:.1} GiB/s, D2H {:.1} GiB/s, copy {:.1} GiB/s",
-                    outcome.adapter,
-                    outcome.backend,
-                    outcome.bytes,
-                    outcome.host_to_device / (1024.0 * 1024.0 * 1024.0),
-                    outcome.device_to_host / (1024.0 * 1024.0 * 1024.0),
-                    outcome.device_copy / (1024.0 * 1024.0 * 1024.0)
-                );
-            }
-            Err(error) => eprintln!("transfer fixture unavailable: {error}"),
+        let outcome =
+            transfer_fixture(8 * 1024 * 1024).expect("physical non-NVIDIA Vulkan adapter required");
+        {
+            assert!(!outcome.adapter.to_ascii_lowercase().contains("nvidia"));
+            assert!(outcome.bytes >= 4096);
+            assert!(outcome.host_to_device > 0.0);
+            assert!(outcome.device_to_host > 0.0);
+            assert!(outcome.device_copy > 0.0);
+            eprintln!(
+                "transfer fixture: {} ({}) {} bytes: H2D {:.1} GiB/s, D2H {:.1} GiB/s, copy {:.1} GiB/s",
+                outcome.adapter,
+                outcome.backend,
+                outcome.bytes,
+                outcome.host_to_device / (1024.0 * 1024.0 * 1024.0),
+                outcome.device_to_host / (1024.0 * 1024.0 * 1024.0),
+                outcome.device_copy / (1024.0 * 1024.0 * 1024.0)
+            );
         }
     }
 

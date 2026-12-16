@@ -218,6 +218,15 @@ pub struct BenchmarkResult {
     /// Multi-working-set latency points, when the workload is a sweep.
     #[serde(default)]
     pub sweep: Vec<LatencySweepPoint>,
+    /// Adapter identity for GPU workloads (typed, not just a note).
+    #[serde(default)]
+    pub adapter: Option<String>,
+    /// `software`, `physical` or `unavailable`.
+    #[serde(default)]
+    pub adapter_class: Option<String>,
+    /// Workload parameters needed to judge comparability.
+    #[serde(default)]
+    pub workload_parameters: Option<String>,
     pub cancelled: bool,
     pub error: Option<String>,
     pub notes: Vec<String>,
@@ -248,6 +257,9 @@ impl BenchmarkResult {
             decompression_bytes_per_sec: None,
             workload_version: 1,
             sweep: Vec::new(),
+            adapter: None,
+            adapter_class: None,
+            workload_parameters: None,
             cancelled: false,
             error: None,
             notes: Vec::new(),
@@ -851,6 +863,8 @@ fn run_gpu_vector_add(
 ) -> BenchmarkResult {
     let mut result = BenchmarkResult::empty(Workload::GpuVectorAdd, 1);
     result.error = Some("this build was compiled without the gpu-compute feature".to_string());
+    result.adapter_class = Some("unavailable".to_string());
+    result.workload_parameters = Some("gpu-compute feature disabled".to_string());
     result
 }
 
@@ -878,6 +892,24 @@ fn run_gpu_vector_add(
             result.throughput_ops_per_sec =
                 Some(ELEMENTS as f64 / (outcome.elapsed_ms / 1000.0).max(1e-6));
             result.workload_version = 1;
+            result.adapter = Some(outcome.adapter.clone());
+            result.adapter_class = Some(
+                if outcome.software {
+                    "software"
+                } else {
+                    "physical"
+                }
+                .to_string(),
+            );
+            result.workload_parameters = Some(format!(
+                "elements={ELEMENTS}; requested_adapter={}; kernel_ms={:.3}",
+                if config.gpu_software {
+                    "software"
+                } else {
+                    "physical"
+                },
+                outcome.kernel_ms
+            ));
             result.notes.push(format!(
                 "adapter {} ({}, software={})",
                 outcome.adapter, outcome.backend, outcome.software
@@ -907,6 +939,8 @@ fn run_gpu_transfer(
 ) -> BenchmarkResult {
     let mut result = BenchmarkResult::empty(Workload::GpuTransfer, 1);
     result.error = Some("this build was compiled without the gpu-compute feature".to_string());
+    result.adapter_class = Some("unavailable".to_string());
+    result.workload_parameters = Some("gpu-compute feature disabled".to_string());
     result
 }
 
@@ -927,6 +961,12 @@ fn run_gpu_transfer(
             result.bytes = Some(outcome.bytes);
             result.throughput_bytes_per_sec = Some(outcome.device_copy);
             result.workload_version = 1;
+            result.adapter = Some(outcome.adapter.clone());
+            result.adapter_class = Some("physical".to_string());
+            result.workload_parameters = Some(format!(
+                "bytes={}; h2d={:.2}; d2h={:.2}; copy={:.2}",
+                outcome.bytes, outcome.host_to_device, outcome.device_to_host, outcome.device_copy
+            ));
             result
                 .notes
                 .push(format!("adapter {} ({})", outcome.adapter, outcome.backend));
@@ -1749,6 +1789,17 @@ mod tests {
             {
                 assert!(result.error.is_none(), "{workload:?}: {:?}", result.error);
                 assert!(!result.notes.is_empty());
+                assert!(result.adapter.is_some());
+                assert!(matches!(
+                    result.adapter_class.as_deref(),
+                    Some("software" | "physical")
+                ));
+                assert!(result.workload_parameters.is_some());
+            }
+            #[cfg(not(feature = "gpu-compute"))]
+            {
+                assert_eq!(result.adapter_class.as_deref(), Some("unavailable"));
+                assert!(result.workload_parameters.is_some());
             }
         }
     }
