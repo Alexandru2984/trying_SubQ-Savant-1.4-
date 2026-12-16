@@ -214,45 +214,50 @@ fn staging_directory(parent: &Path, tag: &str) -> Result<PathBuf, BackupError> {
     Ok(path)
 }
 
-/// Move a fully prepared staging directory into place. `create_dir` is the
-/// atomic claim, so an existing destination is never overwritten.
+/// Atomically rename a fully prepared staging directory, refusing to replace
+/// an existing destination (`renameat2` with `RENAME_NOREPLACE`).
+fn rename_noreplace(staging: &Path, destination: &Path) -> Result<(), BackupError> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let from = CString::new(staging.as_os_str().as_bytes())
+        .map_err(|_| BackupError::Manifest("staging path contains NUL".to_string()))?;
+    let to = CString::new(destination.as_os_str().as_bytes())
+        .map_err(|_| BackupError::Manifest("destination path contains NUL".to_string()))?;
+    // SAFETY: both arguments are valid NUL-terminated paths for the duration
+    // of the call, and renameat2 does not retain them.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::EEXIST) {
+        Err(BackupError::DestinationNotEmpty)
+    } else if error.raw_os_error() == Some(libc::ENOSYS) {
+        Err(BackupError::Manifest(
+            "filesystem does not support atomic no-replace rename".to_string(),
+        ))
+    } else {
+        Err(error.into())
+    }
+}
+
+/// Publish a fully prepared staging directory atomically. The destination
+/// must not exist; nothing is ever written into an existing directory.
 fn publish_directory(staging: &Path, destination: &Path) -> Result<(), BackupError> {
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    match std::fs::create_dir(destination) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(BackupError::DestinationNotEmpty);
-        }
-        Err(error) => return Err(error.into()),
-    }
-    let mut published: Vec<PathBuf> = Vec::new();
-    let outcome = (|| -> Result<(), BackupError> {
-        for entry in std::fs::read_dir(staging)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                return Err(BackupError::NotRegular(
-                    entry.file_name().to_string_lossy().to_string(),
-                ));
-            }
-            let destination_file = destination.join(entry.file_name());
-            std::fs::rename(entry.path(), &destination_file)?;
-            published.push(destination_file);
-        }
-        Ok(())
-    })();
-    let _ = std::fs::remove_dir_all(staging);
-    match outcome {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            for path in published {
-                let _ = std::fs::remove_file(path);
-            }
-            let _ = std::fs::remove_dir(destination);
-            Err(error)
-        }
-    }
+    rename_noreplace(staging, destination)
 }
 
 /// Create a backup of a profile into a new directory.
@@ -318,14 +323,39 @@ pub fn create_backup(
 
 /// Read and validate a manifest with a hard size limit.
 pub fn read_manifest(backup: &Path) -> Result<BackupManifest, BackupError> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
     let path = backup.join(MANIFEST_NAME);
-    let metadata = std::fs::metadata(&path)?;
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(BackupError::NotRegular(MANIFEST_NAME.to_string()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(BackupError::NotRegular(MANIFEST_NAME.to_string()));
+    }
     if metadata.len() > MAX_MANIFEST_BYTES {
         return Err(BackupError::TooLarge {
             name: MANIFEST_NAME.to_string(),
         });
     }
-    let bytes = std::fs::read(&path)?;
+    let mut bytes = Vec::new();
+    file.by_ref()
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(BackupError::TooLarge {
+            name: MANIFEST_NAME.to_string(),
+        });
+    }
     let manifest: BackupManifest =
         serde_json::from_slice(&bytes).map_err(|error| BackupError::Manifest(error.to_string()))?;
     manifest.validate()?;
@@ -677,19 +707,53 @@ mod tests {
     }
 
     #[test]
-    fn publish_failure_leaves_no_partial_destination() {
+    fn publication_is_atomic_and_never_replaces() {
         let dir = tempfile::tempdir().unwrap();
         let staging = dir.path().join("staging");
         std::fs::create_dir(&staging).unwrap();
         std::fs::write(staging.join("payload"), b"data").unwrap();
-        std::fs::create_dir(staging.join("unexpected")).unwrap();
         let destination = dir.path().join("destination");
+        publish_directory(&staging, &destination).unwrap();
+        assert!(!staging.exists(), "staging is consumed by the rename");
+        assert_eq!(std::fs::read(destination.join("payload")).unwrap(), b"data");
+
+        // A competing destination is refused; nothing is merged into it.
+        let staging2 = dir.path().join("staging2");
+        std::fs::create_dir(&staging2).unwrap();
+        std::fs::write(staging2.join("other"), b"x").unwrap();
         assert!(matches!(
-            publish_directory(&staging, &destination),
-            Err(BackupError::NotRegular(_))
+            publish_directory(&staging2, &destination),
+            Err(BackupError::DestinationNotEmpty)
         ));
-        assert!(!destination.exists(), "the claimed destination is removed");
-        assert!(!staging.exists(), "staging is removed");
+        assert!(!destination.join("other").exists());
+        assert!(staging2.exists(), "caller still owns the staging directory");
+        std::fs::remove_dir_all(&staging2).unwrap();
+    }
+
+    #[test]
+    fn symlinked_manifest_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup");
+        std::fs::create_dir(&backup).unwrap();
+        let real = dir.path().join("real-manifest.json");
+        let manifest = BackupManifest {
+            format: BACKUP_FORMAT.to_string(),
+            version: BACKUP_VERSION,
+            created_at_ms: 1,
+            app_version: "0.5.0".to_string(),
+            files: vec![BackupFile {
+                name: SETTINGS_NAME.to_string(),
+                bytes: 1,
+                sha256: "a".repeat(64),
+            }],
+        };
+        std::fs::write(&real, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        std::os::unix::fs::symlink(&real, backup.join(MANIFEST_NAME)).unwrap();
+        let outcome = read_manifest(&backup);
+        assert!(
+            matches!(outcome, Err(BackupError::NotRegular(_))),
+            "unexpected outcome: {outcome:?}"
+        );
     }
 
     #[test]
