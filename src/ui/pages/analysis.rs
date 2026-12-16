@@ -102,6 +102,42 @@ impl HardwareScopeApp {
                             .items_center()
                             .gap_2()
                             .child(section_title(theme, format!("Recording #{session}")))
+                            .when(
+                                analysis.compare_session_id.is_some()
+                                    && analysis.selected_metric.is_some(),
+                                |this| {
+                                    this.child(tagged_chip(
+                                        theme,
+                                        "CSV",
+                                        "history-export-csv",
+                                        false,
+                                        cx.listener(|app, _, _, cx| {
+                                            app.export_comparison(ReportFormat::Csv);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(tagged_chip(
+                                        theme,
+                                        "JSON",
+                                        "history-export-json",
+                                        false,
+                                        cx.listener(|app, _, _, cx| {
+                                            app.export_comparison(ReportFormat::Json);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(tagged_chip(
+                                        theme,
+                                        "HTML",
+                                        "history-export-html",
+                                        false,
+                                        cx.listener(|app, _, _, cx| {
+                                            app.export_comparison(ReportFormat::Html);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                },
+                            )
                             .when(analysis.loading, |this| {
                                 this.child(badge(theme, self.tr("common.loading"), theme.accent))
                             }),
@@ -183,42 +219,7 @@ impl HardwareScopeApp {
                     .flex_wrap()
                     .gap_2()
                     .child(section_title(theme, self.tr("history.compare")))
-                    .child(comparison_choices)
-                    .when(
-                        analysis.compare_session_id.is_some() && analysis.selected_metric.is_some(),
-                        |this| {
-                            this.child(tagged_chip(
-                                theme,
-                                "CSV",
-                                "history-export-csv",
-                                false,
-                                cx.listener(|app, _, _, cx| {
-                                    app.export_comparison(ReportFormat::Csv);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(tagged_chip(
-                                theme,
-                                "JSON",
-                                "history-export-json",
-                                false,
-                                cx.listener(|app, _, _, cx| {
-                                    app.export_comparison(ReportFormat::Json);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(tagged_chip(
-                                theme,
-                                "HTML",
-                                "history-export-html",
-                                false,
-                                cx.listener(|app, _, _, cx| {
-                                    app.export_comparison(ReportFormat::Html);
-                                    cx.notify();
-                                }),
-                            ))
-                        },
-                    ),
+                    .child(comparison_choices),
             )
             .when_some(analysis.compare_summary.clone(), |this, summary| {
                 let rows = comparison_rows(analysis.summary.as_ref(), &summary);
