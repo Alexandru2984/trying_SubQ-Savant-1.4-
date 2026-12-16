@@ -81,6 +81,8 @@ fn test_app_with_inventory(
         suite_running: false,
         suite_queue: std::collections::VecDeque::new(),
         minimize_to_tray: false,
+        soak_max_update_ms: 0.0,
+        soak_max_overshoot_ms: 0.0,
         tray_started: false,
         tray_receiver: None,
         smart: HashMap::new(),

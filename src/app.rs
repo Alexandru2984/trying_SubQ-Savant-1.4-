@@ -289,6 +289,8 @@ pub struct HardwareScopeApp {
     pub(crate) benchmark: BenchmarkUi,
     pub(crate) suite_running: bool,
     pub(crate) minimize_to_tray: bool,
+    pub(crate) soak_max_update_ms: f64,
+    pub(crate) soak_max_overshoot_ms: f64,
     tray_started: bool,
     tray_receiver: Option<Receiver<TrayAction>>,
     pub(crate) suite_queue: std::collections::VecDeque<hardwarescope::bench_suite::BenchmarkStep>,
@@ -452,6 +454,8 @@ impl HardwareScopeApp {
             suite_running: false,
             suite_queue: std::collections::VecDeque::new(),
             minimize_to_tray: false,
+            soak_max_update_ms: 0.0,
+            soak_max_overshoot_ms: 0.0,
             tray_started: false,
             tray_receiver: None,
             smart: HashMap::new(),
@@ -1433,12 +1437,23 @@ impl HardwareScopeApp {
         cx.spawn(async move |this, cx| {
             let started = std::time::Instant::now();
             while started.elapsed() < Duration::from_secs(seconds) {
+                let tick_started = std::time::Instant::now();
                 cx.background_executor().timer(Duration::from_secs(5)).await;
+                let overshoot_ms = tick_started
+                    .elapsed()
+                    .saturating_sub(Duration::from_secs(5))
+                    .as_secs_f64()
+                    * 1000.0;
                 let alive = this
                     .update(cx, |app, cx| {
+                        app.soak_max_overshoot_ms = app.soak_max_overshoot_ms.max(overshoot_ms);
+                        let update_started = std::time::Instant::now();
                         let next = app.view.page.next();
                         app.navigate(next);
                         cx.notify();
+                        app.soak_max_update_ms = app
+                            .soak_max_update_ms
+                            .max(update_started.elapsed().as_secs_f64() * 1000.0);
                     })
                     .is_ok();
                 if !alive {
@@ -1446,6 +1461,11 @@ impl HardwareScopeApp {
                 }
             }
             let _ = this.update(cx, |app, cx| {
+                tracing::info!(
+                    max_update_ms = app.soak_max_update_ms,
+                    max_overshoot_ms = app.soak_max_overshoot_ms,
+                    "soak responsiveness"
+                );
                 if app.recording.is_some() {
                     app.toggle_recording();
                 }

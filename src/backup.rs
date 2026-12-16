@@ -677,6 +677,22 @@ mod tests {
     }
 
     #[test]
+    fn publish_failure_leaves_no_partial_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join("staging");
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(staging.join("payload"), b"data").unwrap();
+        std::fs::create_dir(staging.join("unexpected")).unwrap();
+        let destination = dir.path().join("destination");
+        assert!(matches!(
+            publish_directory(&staging, &destination),
+            Err(BackupError::NotRegular(_))
+        ));
+        assert!(!destination.exists(), "the claimed destination is removed");
+        assert!(!staging.exists(), "staging is removed");
+    }
+
+    #[test]
     fn malformed_or_future_manifests_are_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let backup = dir.path().join("backup");

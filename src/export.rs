@@ -423,6 +423,28 @@ mod tests {
     }
 
     #[test]
+    fn disk_full_during_export_is_reported_and_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("keep-me");
+        std::fs::write(&sentinel, b"precious").unwrap();
+        let result: io::Result<(PathBuf, ())> = publish_with(dir.path(), "full", "csv", |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        });
+        assert!(matches!(result, Err(ref error) if error.raw_os_error() == Some(libc::ENOSPC)));
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"precious");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name() != "keep-me")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no partial or staging file may remain: {leftovers:?}"
+        );
+    }
+
+    #[test]
     fn destination_must_be_a_directory() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("file");
