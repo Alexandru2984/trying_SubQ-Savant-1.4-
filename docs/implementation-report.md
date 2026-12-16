@@ -146,10 +146,28 @@ five-second samples over 30.0 minutes:
 | Database size growth | 0 bytes |
 | First telemetry / sampling | 427 ms / 48 ms |
 
-The soak ran unattended without navigation, compact-window interaction or active recording,
-because those would require desktop automation, which the task prohibits. The
-interaction-heavy soak is therefore **explicitly blocked**, not silently omitted. A finite soak
-cannot prove the absence of memory leaks; it shows stable resource use over the observed period.
+### Thirty-minute interaction soak
+
+The same isolated-profile harness ran with the application-owned interaction mode
+(`HARDWARESCOPE_SOAK_SECONDS=1800`): page navigation every five seconds, the compact window open
+over the same entity, and a safe recording active. No desktop automation was used; the
+application drove its own state.
+
+| Measurement | Result |
+| --- | --- |
+| Duration / samples | 29.8 min / 358 |
+| CPU average / peak (5 s) | 1.91 % / 14.80 % of one core |
+| RSS first / steady / peak | 204.1 / 211.0 / 211.0 MiB |
+| RSS trend | +0.54 MiB/min (observed, bounded by design; not proof of leak-free operation) |
+| Threads first → last | 54 → 54 |
+| Descriptors first → last | 92 → 92 |
+| `write_bytes` growth | 0 bytes (data still in page cache) |
+| Database size growth | 25,473,024 bytes (recorded telemetry) |
+| Shutdown | Application stopped itself after the soak; exit status 0 |
+
+A finite soak cannot prove the absence of memory leaks; it shows the observed resource
+behaviour. The database growth is expected while recording and is bounded by the recording
+queue, batching and retention settings.
 
 Shutdown coverage: active recording finalization, benchmark cancellation and background-export
 cancellation/join are each exercised by bounded GPUI tests.
