@@ -32,15 +32,25 @@ const WORKGROUP: u32 = 64;
 /// Hard deadline for every GPU synchronization or channel wait.
 pub const GPU_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Map a poll result to an actionable error. Separated so the timeout and
+/// device-failure paths can be tested without inducing a real driver fault.
+fn poll_result(result: Result<wgpu::PollStatus, wgpu::PollError>) -> Result<(), String> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(wgpu::PollError::Timeout) => Err(format!(
+            "GPU synchronization timed out after {} s",
+            GPU_WAIT_TIMEOUT.as_secs()
+        )),
+        Err(error) => Err(format!("GPU synchronization failed: {error}")),
+    }
+}
+
 /// Wait for GPU work with a deadline instead of indefinitely.
 fn wait_bounded(device: &wgpu::Device) -> Result<(), String> {
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(GPU_WAIT_TIMEOUT),
-        })
-        .map(|_| ())
-        .map_err(|error| format!("GPU synchronization failed or timed out: {error}"))
+    poll_result(device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(GPU_WAIT_TIMEOUT),
+    }))
 }
 
 /// Explicit adapter policy for development verification.
@@ -425,6 +435,74 @@ mod tests {
             outcome.kernel_ms,
             outcome.readback_ms,
             outcome.elapsed_ms
+        );
+    }
+
+    fn software_adapter() -> wgpu::Adapter {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            flags: wgpu::InstanceFlags::default(),
+            memory_budget_thresholds: Default::default(),
+            backend_options: Default::default(),
+            display: None,
+        });
+        pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN))
+            .into_iter()
+            .find(|adapter| {
+                let info = adapter.get_info();
+                let name = info.name.to_ascii_lowercase();
+                info.device_type == wgpu::DeviceType::Cpu
+                    || name.contains("llvmpipe")
+                    || name.contains("lavapipe")
+            })
+            .expect("software Vulkan adapter")
+    }
+
+    #[test]
+    fn poll_errors_are_actionable() {
+        assert_eq!(poll_result(Ok(wgpu::PollStatus::QueueEmpty)), Ok(()));
+        let timeout = poll_result(Err(wgpu::PollError::Timeout)).unwrap_err();
+        assert!(timeout.contains("timed out"), "{timeout}");
+        let failed = poll_result(Err(wgpu::PollError::CantWait)).unwrap_err();
+        assert!(failed.contains("failed"), "{failed}");
+    }
+
+    #[test]
+    fn destroyed_device_wait_returns_promptly() {
+        let adapter = software_adapter();
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("device-loss"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults(),
+            ..Default::default()
+        }))
+        .expect("software device");
+        let source = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let destination = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        encoder.copy_buffer_to_buffer(&source, 0, &destination, 0, 16);
+        queue.submit(Some(encoder.finish()));
+        // Force device loss before the synchronization.
+        device.destroy();
+        let started = std::time::Instant::now();
+        // wgpu reports no error for an idle destroyed device; the required
+        // property is a prompt bounded return. poll_errors_are_actionable
+        // covers the timeout/device-failure mapping.
+        let _outcome = wait_bounded(&device);
+        assert!(
+            started.elapsed() < GPU_WAIT_TIMEOUT,
+            "the wait must return promptly, not at the deadline"
         );
     }
 
