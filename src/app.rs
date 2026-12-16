@@ -3260,6 +3260,15 @@ impl Focusable for HardwareScopeApp {
 
 impl Drop for HardwareScopeApp {
     fn drop(&mut self) {
+        self.shutdown_owned_work();
+    }
+}
+
+impl HardwareScopeApp {
+    /// Stop and join every worker this application owns, then finalize the
+    /// recording. Called by `Drop`; tested directly so the sequence does not
+    /// depend on entity-drop timing in the harness.
+    pub(crate) fn shutdown_owned_work(&mut self) {
         // 1. Cancel and join the benchmark worker.
         self.benchmark.cancel.store(true, Ordering::Relaxed);
         if let Some(handle) = self.benchmark.handle.take() {

@@ -1631,3 +1631,41 @@ async fn accessible_roles_and_labels_are_registered(cx: &mut TestAppContext) {
         crate::ui::a11y::find("nav-OV").expect("navigation control after locale change");
     assert_eq!(navigation.label, "Prezentare");
 }
+
+#[gpui::test]
+async fn shutdown_finalizes_recording(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("shutdown.sqlite3");
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    // No window: the entity is created directly, so dropping the last handle
+    // deterministically runs the application's Drop implementation.
+    let entity = cx.update(|cx| cx.new(|cx| test_app(settings, Snapshot::default(), cx)));
+    cx.update(|cx| {
+        entity.update(cx, |app, _| {
+            app.storage = Some(Storage::open(&database).unwrap());
+            app.profile_owned = true;
+            app.database_path = database.clone();
+            app.toggle_recording();
+            assert!(app.recording.is_some());
+        });
+    });
+    // Exercise the exact shutdown sequence used by Drop.
+    cx.update(|cx| {
+        entity.update(cx, |app, _| {
+            app.shutdown_owned_work();
+            assert!(app.recording.is_none());
+        });
+    });
+    drop(entity);
+    let storage = Storage::open_read_only(&database).unwrap();
+    let sessions = storage.sessions().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        sessions[0].status,
+        hardwarescope::storage::SessionStatus::Completed,
+        "recording must be finalized on shutdown, not left active"
+    );
+}
