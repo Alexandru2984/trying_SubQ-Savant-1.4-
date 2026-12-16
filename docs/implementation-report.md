@@ -9,9 +9,9 @@
 | Branch | `main` |
 | Toolchain | Rust 1.100.0 (pinned; matches upstream GPUI 0.3.0) |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 (Wayland/X11) |
-| Latest CI-verified code commit | `c033342` (run `49697259940`) |
+| Latest CI-verified code commit | `81d81cc` (run `49701979596`) |
 
-| Local suite at `c033342` | 357 tests: 293 library + 62 binary + 2 integration, zero failures |
+| Local suite at `81d81cc` | 358 tests: 293 library + 63 binary + 2 integration, zero failures |
 
 0.5.0 is a Linux milestone. The version is intentionally unchanged while the remaining
 platform-limited verification is documented.
@@ -93,7 +93,7 @@ GPUI.
 | Physical adapter | AMD iGPU (RADV RAPHAEL_MENDOCINO), `max_error=0` |
 | Transfer rates (AMD iGPU) | H2D 13.9 GiB/s, D2H 16.4 GiB/s, device copy 6.7 GiB/s |
 | NVIDIA dGPU | Never selected or initialized; runtime power management untouched |
-| Timing semantics | Total wall time and kernel-only time are reported separately |
+| Timing semantics | Separate setup, shader/pipeline, warm-up, measured kernel and readback times (llvmpipe example: setup 941 ms, shader 1.8 ms, warm-up 2.1 ms, kernel 0.4 ms, readback 0.3 ms) |
 | Result metadata | Adapter name, adapter class and workload parameters are typed fields |
 
 Physical-GPU tests are `#[ignore]`d and distinguished from the mandatory software test. No
@@ -147,8 +147,12 @@ five-second samples over 30.0 minutes:
 | First telemetry / sampling | 427 ms / 48 ms |
 
 The soak ran unattended without navigation, compact-window interaction or active recording,
-because those would require desktop automation. A finite soak cannot prove the absence of
-memory leaks; it shows stable resource use over the observed period.
+because those would require desktop automation, which the task prohibits. The
+interaction-heavy soak is therefore **explicitly blocked**, not silently omitted. A finite soak
+cannot prove the absence of memory leaks; it shows stable resource use over the observed period.
+
+Shutdown coverage: active recording finalization, benchmark cancellation and background-export
+cancellation/join are each exercised by bounded GPUI tests.
 
 ## Security and privacy
 
