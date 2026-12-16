@@ -88,6 +88,7 @@ fn test_app_with_inventory(
         smart_cancel: Arc::new(AtomicBool::new(false)),
         inventory_pending: None,
         inventory_handle: None,
+        history_cancel: Arc::new(AtomicBool::new(false)),
         last_inventory_refresh: std::time::Instant::now(),
         settings_path: std::env::temp_dir().join(format!(
             "hardwarescope-gpui-test-{}.json",
@@ -1744,4 +1745,59 @@ async fn shutdown_cancels_a_background_export(cx: &mut TestAppContext) {
         started.elapsed() < Duration::from_secs(2),
         "shutdown must cancel and join the export worker"
     );
+}
+
+#[gpui::test]
+async fn shutdown_cancels_a_history_worker(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let flag = Arc::new(AtomicBool::new(false));
+    let worker_flag = Arc::clone(&flag);
+    let handle = std::thread::spawn(move || {
+        while !worker_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    app.update(cx, |app, _| {
+        app.history_cancel = Arc::clone(&flag);
+        let (_sender, receiver) = std::sync::mpsc::channel::<HistoryQuery>();
+        app.history_pending = Some((receiver, handle));
+    });
+    let started = std::time::Instant::now();
+    app.update(cx, |app, _| app.shutdown_owned_work());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "shutdown must signal and join the history worker"
+    );
+    assert!(app.read_with(cx, |app, _| app.history_pending.is_none()));
+}
+
+#[gpui::test]
+async fn shutdown_joins_a_backup_worker(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    Settings::default()
+        .save_to(&profile.join("settings.json"))
+        .unwrap();
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.profile_path = profile;
+        app.start_profile_backup(dir.path().join("backups"));
+    });
+    assert!(app.read_with(cx, |app, _| app.export_handle.is_some()));
+    let started = std::time::Instant::now();
+    app.update(cx, |app, _| app.shutdown_owned_work());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown must join the backup worker"
+    );
+    assert!(app.read_with(cx, |app, _| app.export_handle.is_none()));
 }

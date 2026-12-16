@@ -297,6 +297,7 @@ pub struct HardwareScopeApp {
     smart_cancel: Arc<AtomicBool>,
     inventory_pending: Option<Receiver<Inventory>>,
     inventory_handle: Option<JoinHandle<()>>,
+    history_cancel: Arc<AtomicBool>,
     last_inventory_refresh: std::time::Instant,
     settings_path: std::path::PathBuf,
     pub(crate) analysis: RecordingAnalysis,
@@ -458,6 +459,7 @@ impl HardwareScopeApp {
             smart_cancel: Arc::new(AtomicBool::new(false)),
             inventory_pending: None,
             inventory_handle: None,
+            history_cancel: Arc::new(AtomicBool::new(false)),
             last_inventory_refresh: std::time::Instant::now(),
             settings_path: settings_path(),
             analysis: RecordingAnalysis::default(),
@@ -1137,6 +1139,7 @@ impl HardwareScopeApp {
         let generation = self.analysis.generation;
         let database = self.database_path.clone();
         let worker_metric = metric.clone();
+        let cancel = Arc::clone(&self.history_cancel);
         let (sender, receiver) = channel();
         let handle = std::thread::Builder::new()
             .name("hardwarescope-history".to_string())
@@ -1153,6 +1156,9 @@ impl HardwareScopeApp {
                     let Some(metric) = &worker_metric else {
                         return Ok((metrics, None, None, None, None));
                     };
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("historical query cancelled".to_string());
+                    }
                     let series = storage
                         .query_series(
                             session_id,
@@ -3305,6 +3311,7 @@ impl HardwareScopeApp {
         if let Some(handle) = self.inventory_handle.take() {
             let _ = handle.join();
         }
+        self.history_cancel.store(true, Ordering::Relaxed);
         if let Some((_, handle)) = self.history_pending.take() {
             let _ = handle.join();
         }
