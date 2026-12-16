@@ -181,6 +181,10 @@ pub struct ComparableRun {
     pub operation_unit: String,
     pub threads: usize,
     pub throughput: f64,
+    /// Workload parameters (I/O mode, block size, working set, profile, ...).
+    pub parameters: Option<String>,
+    /// Adapter class for GPU runs (`software`, `physical`).
+    pub adapter_class: Option<String>,
 }
 
 /// Relative difference between two compatible runs.
@@ -198,6 +202,8 @@ pub enum Incompatibility {
     DifferentVersion,
     DifferentUnit,
     DifferentThreads,
+    DifferentParameters,
+    DifferentAdapterClass,
     MissingThroughput,
     ZeroBaseline,
 }
@@ -209,6 +215,8 @@ impl Incompatibility {
             Self::DifferentVersion => "benchmarks.incompatible.version",
             Self::DifferentUnit => "benchmarks.incompatible.unit",
             Self::DifferentThreads => "benchmarks.incompatible.threads",
+            Self::DifferentParameters => "benchmarks.incompatible.parameters",
+            Self::DifferentAdapterClass => "benchmarks.incompatible.adapter",
             Self::MissingThroughput => "benchmarks.incompatible.missing",
             Self::ZeroBaseline => "benchmarks.incompatible.zero",
         }
@@ -231,6 +239,12 @@ pub fn compare_runs(
     }
     if baseline.threads != candidate.threads {
         return Err(Incompatibility::DifferentThreads);
+    }
+    if baseline.parameters != candidate.parameters {
+        return Err(Incompatibility::DifferentParameters);
+    }
+    if baseline.adapter_class != candidate.adapter_class {
+        return Err(Incompatibility::DifferentAdapterClass);
     }
     if !baseline.throughput.is_finite()
         || !candidate.throughput.is_finite()
@@ -375,6 +389,8 @@ mod tests {
             operation_unit: "ops".to_string(),
             threads: 1,
             throughput: 100.0,
+            parameters: Some("block=4096".to_string()),
+            adapter_class: None,
         };
         let faster = ComparableRun {
             throughput: 150.0,

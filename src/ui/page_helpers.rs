@@ -166,6 +166,9 @@ pub(crate) fn process_row(
 }
 
 pub(crate) fn comparable_run(result: &BenchmarkResult) -> Option<ComparableRun> {
+    if result.cancelled || result.error.is_some() {
+        return None;
+    }
     Some(ComparableRun {
         workload: result.workload.as_str(),
         workload_version: result.workload_version,
@@ -174,6 +177,8 @@ pub(crate) fn comparable_run(result: &BenchmarkResult) -> Option<ComparableRun> 
         throughput: result
             .throughput_ops_per_sec
             .or(result.throughput_bytes_per_sec)?,
+        parameters: result.workload_parameters.clone(),
+        adapter_class: result.adapter_class.clone(),
     })
 }
 

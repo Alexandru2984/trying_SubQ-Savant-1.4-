@@ -660,5 +660,6 @@
   "snapshot.imported": "Snapshot hardware importat",
   "snapshot.import_failed": "Importul a eșuat:",
   "snapshot.renamed": "Metadatele snapshot-ului au fost salvate",
-  "history.recording_name": "Nume înregistrare"
+  "history.recording_name": "Nume înregistrare",
+  "benchmarks.incompatible.parameters": "Parametri de workload diferiți"
 }

@@ -1669,3 +1669,25 @@ async fn shutdown_finalizes_recording(cx: &mut TestAppContext) {
         "recording must be finalized on shutdown, not left active"
     );
 }
+
+#[gpui::test]
+async fn shutdown_cancels_a_running_benchmark(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.benchmark.workload = hardwarescope::benchmark::Workload::CpuInteger;
+        app.benchmark.duration_s = 30;
+        app.start_benchmark();
+    });
+    assert!(app.read_with(cx, |app, _| app.benchmark.running));
+    let started = std::time::Instant::now();
+    app.update(cx, |app, _| app.shutdown_owned_work());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown must cancel the benchmark instead of waiting for it"
+    );
+    assert!(app.read_with(cx, |app, _| app.benchmark.handle.is_none()));
+}
