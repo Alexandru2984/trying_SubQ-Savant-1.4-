@@ -54,18 +54,20 @@ and privacy-conscious diagnostic reports.
 
 These are documented limitations, not hidden placeholders:
 
-- GPU compute benchmarks and any additional rendering framework.
 - Windows, macOS and FreeBSD collectors.
-- Chart hover/crosshair inspection, SVG navigation icons, workspace profiles, tray
-  integration and a compact always-on-top monitoring window.
-- Hardware configuration snapshots with import/export/comparison and a dedicated diagnostic
-  center with a rule engine.
-- Compression benchmarks, GPU compute benchmarks and direct-I/O storage mode.
-- Full IME-aware text input and a complete runtime localization audit.
-- Automatic hotplug events (device inventory refresh is explicit).
-- Full accessibility-standard conformance (basic focus and keyboard search exist; no audit has
-  been performed).
-- IME/complex-script text input in the search field (ASCII/Latin keyboard input only).
+- Real input-method-engine behavior and screen-reader output verification: the GPUI test
+  harness exposes neither an IME engine nor the accesskit tree, and automating the personal
+  desktop is out of scope. `EntityInputHandler`, roles, labels and UTF-16 handling are
+  implemented and tested.
+- The `MinimizeToTray` window call: `TestPlatform` does not implement `Window::minimize_window`;
+  the decision and state are tested through a command seam.
+- Live NVIDIA telemetry while the discrete GPU is runtime-suspended (the no-wake policy is
+  preserved; the dGPU is never initialized for development verification).
+- Root-only SMART attributes.
+- Automatic hotplug events (device inventory refresh is conservative and periodic).
+- Public installers or binary distributions (project licensing remains undecided).
+- Accessibility-standard conformance (keyboard traversal and labels exist; no conformance is
+  claimed).
 
 See [docs/roadmap.md](docs/roadmap.md) for the longer-term direction.
 

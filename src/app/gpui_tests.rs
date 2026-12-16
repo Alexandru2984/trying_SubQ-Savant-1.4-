@@ -1832,3 +1832,69 @@ async fn soak_setup_opens_compact_window_and_starts_recording(cx: &mut TestAppCo
     // Do not call cx.quit() in the test: stop the recording and close cleanly.
     app.update(cx, |app, _| app.toggle_recording());
 }
+
+#[gpui::test]
+async fn shutdown_joins_a_real_export_worker(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("real-export.sqlite3");
+    let exports = dir.path().join("exports");
+    let mut storage = Storage::open(&database).unwrap();
+    let id = storage.start_session("export", 1, 1000).unwrap();
+    let rows: Vec<hardwarescope::storage::SampleRow> = (0..5_000u64)
+        .map(|index| hardwarescope::storage::SampleRow {
+            metric_id: "cpu.usage".to_string(),
+            timestamp_ms: index,
+            value: Some(index as f64),
+        })
+        .collect();
+    storage.insert_samples(id, &rows).unwrap();
+    storage
+        .finish_session(id, hardwarescope::storage::SessionStatus::Completed, 2)
+        .unwrap();
+    let sessions = storage.sessions().unwrap();
+    let settings = Settings {
+        language: Language::English,
+        export_directory: Some(exports.clone()),
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.database_path = database;
+        app.storage = Some(storage);
+        app.sessions = sessions;
+        app.profile_owned = true;
+    });
+    app.update(cx, |app, _| app.export_session(id, ReportFormat::Csv));
+    assert!(app.read_with(cx, |app, _| app.export_handle.is_some()));
+
+    let started = std::time::Instant::now();
+    app.update(cx, |app, _| app.shutdown_owned_work());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown must join the real export worker in bounded time"
+    );
+    // The worker always reports an outcome; nothing is silently lost.
+    let message = app.read_with(cx, |app, _| {
+        app.pending_message
+            .as_ref()
+            .and_then(|receiver| receiver.recv_timeout(Duration::from_secs(2)).ok())
+    });
+    let message = message.expect("export must report success or failure");
+    assert!(
+        message.starts_with("Exported") || message.starts_with("Export failed"),
+        "unexpected export outcome: {message}"
+    );
+    // Either no file or one complete published file; never a staging leftover.
+    let leftovers: Vec<String> = std::fs::read_dir(&exports)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        leftovers.iter().all(|name| !name.ends_with(".part")),
+        "{leftovers:?}"
+    );
+}

@@ -423,6 +423,11 @@ fn run_cpu(
         .then_some(operations * 64);
     result.throughput_ops_per_sec = Some(operations as f64 / elapsed);
     result.throughput_bytes_per_sec = result.bytes.map(|bytes| bytes as f64 / elapsed);
+    result.workload_parameters = Some(format!(
+        "threads={}; algorithm={}; block_bytes=64; methodology=wall_clock_throughput",
+        config.threads,
+        config.workload.as_str()
+    ));
     result.notes.push(
         "Synthetic workload; results are only comparable within the same build and parameters."
             .to_string(),
@@ -556,6 +561,9 @@ fn run_storage(
         }
     };
     let file = guard.file();
+    result.workload_parameters = Some(format!(
+        "file_bytes={size}; direct_io={direct}; block_bytes=1048576; sync_policy=write_sync"
+    ));
     result.notes.push(format!(
         "Working set {}; {} reads may be served from the page cache.",
         crate::model::Unit::Bytes.format(size as f64),
@@ -843,6 +851,10 @@ fn run_compression(
     result.compression_ratio =
         (input_bytes > 0).then_some(compressed_bytes as f64 / input_bytes as f64);
     result.workload_version = 1;
+    result.workload_parameters = Some(format!(
+        "input_bytes={size}; level={level}; profile={}; algorithm=zstd",
+        profile.slug()
+    ));
     result.notes.push(format!(
         "Zstandard level {level}, {} input, profile {}; decompressed output is compared with the input every iteration.",
         crate::model::Unit::Bytes.format(size as f64),
@@ -885,13 +897,15 @@ fn run_gpu_vector_add(
     } else {
         AdapterChoice::Physical
     };
-    match crate::gpu_compute::vector_add_on(choice, ELEMENTS) {
+    match crate::gpu_compute::vector_add_on_cancellable(choice, ELEMENTS, cancel) {
         Ok(outcome) => {
             result.operations = ELEMENTS as u64;
             result.operation_unit = "elements".to_string();
+            // Throughput covers the dispatch only; setup, shader creation and
+            // readback are reported separately.
             result.throughput_ops_per_sec =
-                Some(ELEMENTS as f64 / (outcome.elapsed_ms / 1000.0).max(1e-6));
-            result.workload_version = 1;
+                Some(ELEMENTS as f64 / (outcome.kernel_ms / 1000.0).max(1e-6));
+            result.workload_version = 2;
             result.adapter = Some(outcome.adapter.clone());
             result.adapter_class = Some(
                 if outcome.software {
@@ -902,17 +916,26 @@ fn run_gpu_vector_add(
                 .to_string(),
             );
             result.workload_parameters = Some(format!(
-                "elements={ELEMENTS}; requested_adapter={}; kernel_ms={:.3}",
+                "elements={ELEMENTS}; requested_adapter={}; methodology=dispatch_only_throughput",
                 if config.gpu_software {
                     "software"
                 } else {
                     "physical"
-                },
-                outcome.kernel_ms
+                }
             ));
             result.notes.push(format!(
                 "adapter {} ({}, software={})",
                 outcome.adapter, outcome.backend, outcome.software
+            ));
+            result.notes.push(format!(
+                "Phases: setup {:.3} ms, shader {:.3} ms, warm-up {:.3} ms, dispatch {:.3} ms, copy {:.3} ms, readback {:.3} ms, total {:.3} ms.",
+                outcome.setup_ms,
+                outcome.shader_ms,
+                outcome.warm_up_ms,
+                outcome.kernel_ms,
+                outcome.copy_ms,
+                outcome.readback_ms,
+                outcome.elapsed_ms
             ));
             result.notes.push(
                 "Output validated against the CPU reference. This is a correctness workload, not a gaming FPS or universal score."
@@ -954,7 +977,7 @@ fn run_gpu_transfer(
     if cancel.load(Ordering::Relaxed) {
         return result;
     }
-    match crate::gpu_compute::transfer_fixture(8 * 1024 * 1024) {
+    match crate::gpu_compute::transfer_fixture_with(8 * 1024 * 1024, cancel) {
         Ok(outcome) => {
             result.operations = outcome.bytes;
             result.operation_unit = "bytes".to_string();
@@ -1035,6 +1058,9 @@ fn run_memory_read(
     result.operation_unit = "bytes".to_string();
     result.bytes = Some(bytes);
     result.throughput_bytes_per_sec = Some(bytes as f64 / config.duration.as_secs_f64().max(0.001));
+    result.workload_parameters = Some(format!(
+        "bytes={size}; pattern=sequential_read; methodology=wall_clock_throughput"
+    ));
     result.notes.push(format!(
         "Sequential read of a {} buffer; cache-sensitive, not a DRAM bandwidth claim.",
         crate::model::Unit::Bytes.format(size as f64)
@@ -1075,6 +1101,9 @@ fn run_memory_write(
     result.operation_unit = "bytes".to_string();
     result.bytes = Some(bytes);
     result.throughput_bytes_per_sec = Some(bytes as f64 / config.duration.as_secs_f64().max(0.001));
+    result.workload_parameters = Some(format!(
+        "bytes={size}; pattern=sequential_write; methodology=wall_clock_throughput"
+    ));
     result.notes.push(format!(
         "Sequential write of a {} buffer; cache-sensitive, not a DRAM bandwidth claim.",
         crate::model::Unit::Bytes.format(size as f64)
@@ -1182,6 +1211,10 @@ fn run_memory_latency_sweep(
                 / result.sweep.len() as f64,
         )
     };
+    result.workload_parameters = Some(format!(
+        "working_sets={LATENCY_SWEEP_SIZES:?}; max_aggregate_bytes={}",
+        maximum * 2
+    ));
     result.notes.push(
         "Each point is a deterministic pointer chase over a bounded working set; cache-boundary claims are not made from these samples alone."
             .to_string(),
@@ -1227,7 +1260,7 @@ pub fn summarize_latencies(samples: &mut [u64]) -> Option<LatencySummary> {
 const RANDOM_BLOCK_BYTES: usize = 4096;
 const MAX_LATENCY_SAMPLES: usize = 100_000;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RandomMode {
     Read,
     Write,
@@ -1408,6 +1441,10 @@ fn run_storage_random_mode(
         result.latency_max_ns = Some(summary.max);
         result.latency_samples = Some(summary.samples);
     }
+    result.workload_parameters = Some(format!(
+        "file_bytes={size}; direct_io={}; block_bytes=4096; mode={mode:?}; write_budget={write_budget}",
+        config.direct_io
+    ));
     result.notes.push(format!(
         "{} 4 KiB operations on a {} owned file, queue depth 1; {}.",
         match mode {
@@ -1473,6 +1510,9 @@ fn run_memory_copy(
     result.operations = copied;
     result.operation_unit = "bytes".to_string();
     result.throughput_bytes_per_sec = Some(copied as f64 / elapsed);
+    result.workload_parameters = Some(format!(
+        "bytes={size}; buffers=2; pattern=copy; methodology=wall_clock_throughput"
+    ));
     result.notes.push(format!(
         "Working set {} (two buffers), cache-sensitive; this is not a DRAM bandwidth claim.",
         crate::model::Unit::Bytes.format((size * 2) as f64)
@@ -1905,6 +1945,54 @@ mod tests {
             tiny,
         );
         assert!(refused.error.is_some());
+    }
+
+    #[test]
+    fn every_workload_reports_configuration_parameters() {
+        for workload in [
+            Workload::CpuInteger,
+            Workload::MemoryRead,
+            Workload::MemoryWrite,
+            Workload::MemoryCopy,
+            Workload::MemoryLatencySweep,
+            Workload::CompressionZstd,
+        ] {
+            let result = run(
+                BenchmarkConfig {
+                    workload,
+                    duration: Duration::from_millis(15),
+                    ..Default::default()
+                },
+                fast_limits(),
+            );
+            assert!(result.error.is_none(), "{workload:?}: {:?}", result.error);
+            let parameters = result.workload_parameters.expect("parameters");
+            assert!(!parameters.is_empty(), "{workload:?}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for workload in [
+            Workload::StorageSequential,
+            Workload::StorageRandom,
+            Workload::StorageRandomRead,
+            Workload::StorageRandomWrite,
+        ] {
+            let result = run(
+                BenchmarkConfig {
+                    workload,
+                    duration: Duration::from_millis(20),
+                    storage_dir: Some(dir.path().to_path_buf()),
+                    storage_file_bytes: 128 * 1024,
+                    ..Default::default()
+                },
+                fast_limits(),
+            );
+            assert!(result.error.is_none(), "{workload:?}: {:?}", result.error);
+            let parameters = result.workload_parameters.unwrap();
+            assert!(
+                parameters.contains("file_bytes="),
+                "{workload:?}: {parameters}"
+            );
+        }
     }
 
     #[test]
