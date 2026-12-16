@@ -6,6 +6,8 @@
 //! before restoration. Restoration refuses to touch the active profile and
 //! refuses a non-empty target.
 
+use std::io::Read as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,6 +50,18 @@ pub enum BackupError {
     ActiveProfile,
     #[error("the backup has no restorable payload")]
     EmptyBackup,
+    #[error("backup file {name} has size {actual}, manifest declares {declared}")]
+    SizeMismatch {
+        name: String,
+        actual: u64,
+        declared: u64,
+    },
+    #[error("backup entry {0} is not a regular file")]
+    NotRegular(String),
+    #[error("backup settings are invalid: {0}")]
+    InvalidSettings(String),
+    #[error("backup database is invalid: {0}")]
+    InvalidDatabase(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,63 +163,157 @@ pub fn backup_database(source: &Path, destination: &Path) -> Result<(), BackupEr
     Ok(())
 }
 
-/// Create a backup of a profile into a new (or empty) directory.
+/// Validate a settings file with bounded reads. Unlike the runtime loader this
+/// rejects corrupt files instead of falling back to defaults.
+fn validate_settings(path: &Path) -> Result<(), BackupError> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() {
+        return Err(BackupError::NotRegular(SETTINGS_NAME.to_string()));
+    }
+    if metadata.len() > MAX_SETTINGS_BYTES {
+        return Err(BackupError::TooLarge {
+            name: SETTINGS_NAME.to_string(),
+        });
+    }
+    let bytes = std::fs::read(path)?;
+    let mut settings: crate::config::Settings = serde_json::from_slice(&bytes)
+        .map_err(|error| BackupError::InvalidSettings(error.to_string()))?;
+    settings.validate();
+    Ok(())
+}
+
+/// Validate SQLite integrity and schema version of a restored database.
+fn validate_database(path: &Path) -> Result<(), BackupError> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.file_type().is_file() {
+        return Err(BackupError::NotRegular(DATABASE_NAME.to_string()));
+    }
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let integrity: String = connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if integrity != "ok" {
+        return Err(BackupError::InvalidDatabase(format!(
+            "integrity check: {integrity}"
+        )));
+    }
+    let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version < 0 || version as u32 > crate::storage::SCHEMA_VERSION {
+        return Err(BackupError::InvalidDatabase(format!(
+            "unsupported schema version {version}"
+        )));
+    }
+    Ok(())
+}
+
+fn staging_directory(parent: &Path, tag: &str) -> Result<PathBuf, BackupError> {
+    std::fs::create_dir_all(parent)?;
+    let path = parent.join(format!(
+        ".hardwarescope-{tag}-{}.tmp",
+        crate::export::unique_token()
+    ));
+    std::fs::create_dir(&path)?;
+    Ok(path)
+}
+
+/// Move a fully prepared staging directory into place. `create_dir` is the
+/// atomic claim, so an existing destination is never overwritten.
+fn publish_directory(staging: &Path, destination: &Path) -> Result<(), BackupError> {
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::create_dir(destination) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(BackupError::DestinationNotEmpty);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let mut published: Vec<PathBuf> = Vec::new();
+    let outcome = (|| -> Result<(), BackupError> {
+        for entry in std::fs::read_dir(staging)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                return Err(BackupError::NotRegular(
+                    entry.file_name().to_string_lossy().to_string(),
+                ));
+            }
+            let destination_file = destination.join(entry.file_name());
+            std::fs::rename(entry.path(), &destination_file)?;
+            published.push(destination_file);
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(staging);
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            for path in published {
+                let _ = std::fs::remove_file(path);
+            }
+            let _ = std::fs::remove_dir(destination);
+            Err(error)
+        }
+    }
+}
+
+/// Create a backup of a profile into a new directory.
 pub fn create_backup(
     profile: &Path,
     destination: &Path,
     now_ms: u64,
 ) -> Result<BackupManifest, BackupError> {
     if destination.exists() {
-        if std::fs::read_dir(destination)?.next().is_some() {
-            return Err(BackupError::DestinationNotEmpty);
+        return Err(BackupError::DestinationNotEmpty);
+    }
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+    let staging = staging_directory(parent, "backup")?;
+    let outcome = (|| -> Result<BackupManifest, BackupError> {
+        let settings_source = profile.join(SETTINGS_NAME);
+        if settings_source.is_file() {
+            let metadata = std::fs::metadata(&settings_source)?;
+            if metadata.len() > MAX_SETTINGS_BYTES {
+                return Err(BackupError::TooLarge {
+                    name: SETTINGS_NAME.to_string(),
+                });
+            }
+            std::fs::copy(&settings_source, staging.join(SETTINGS_NAME))?;
         }
-    } else {
-        std::fs::create_dir_all(destination)?;
-    }
-
-    let settings_source = profile.join(SETTINGS_NAME);
-    if settings_source.is_file() {
-        let metadata = std::fs::metadata(&settings_source)?;
-        if metadata.len() > MAX_SETTINGS_BYTES {
-            return Err(BackupError::TooLarge {
-                name: SETTINGS_NAME.to_string(),
-            });
+        let database_source = profile.join(DATABASE_NAME);
+        if database_source.is_file() {
+            backup_database(&database_source, &staging.join(DATABASE_NAME))?;
         }
-        std::fs::copy(&settings_source, destination.join(SETTINGS_NAME))?;
-    }
-    let database_source = profile.join(DATABASE_NAME);
-    if database_source.is_file() {
-        backup_database(&database_source, &destination.join(DATABASE_NAME))?;
-        // The backup API copies pages; drop any WAL companion from the target.
-    }
-
-    let mut files = Vec::new();
-    for name in [SETTINGS_NAME, DATABASE_NAME] {
-        let path = destination.join(name);
-        if path.is_file() {
-            let bytes = std::fs::metadata(&path)?.len();
-            files.push(BackupFile {
-                name: name.to_string(),
-                bytes,
-                sha256: sha256_file(&path)?,
-            });
+        let mut files = Vec::new();
+        for name in [SETTINGS_NAME, DATABASE_NAME] {
+            let path = staging.join(name);
+            if path.is_file() {
+                let bytes = std::fs::metadata(&path)?.len();
+                files.push(BackupFile {
+                    name: name.to_string(),
+                    bytes,
+                    sha256: sha256_file(&path)?,
+                });
+            }
         }
+        if files.is_empty() {
+            return Err(BackupError::EmptyBackup);
+        }
+        let manifest = BackupManifest {
+            format: BACKUP_FORMAT.to_string(),
+            version: BACKUP_VERSION,
+            created_at_ms: now_ms,
+            app_version: crate::VERSION.to_string(),
+            files,
+        };
+        manifest.validate()?;
+        let json = serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| BackupError::Manifest(error.to_string()))?;
+        std::fs::write(staging.join(MANIFEST_NAME), json)?;
+        publish_directory(&staging, destination)?;
+        Ok(manifest)
+    })();
+    if outcome.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
     }
-    if files.is_empty() {
-        return Err(BackupError::EmptyBackup);
-    }
-    let manifest = BackupManifest {
-        format: BACKUP_FORMAT.to_string(),
-        version: BACKUP_VERSION,
-        created_at_ms: now_ms,
-        app_version: crate::VERSION.to_string(),
-        files,
-    };
-    manifest.validate()?;
-    let json = serde_json::to_vec_pretty(&manifest)
-        .map_err(|error| BackupError::Manifest(error.to_string()))?;
-    std::fs::write(destination.join(MANIFEST_NAME), json)?;
-    Ok(manifest)
+    outcome
 }
 
 /// Read and validate a manifest with a hard size limit.
@@ -241,34 +349,78 @@ pub fn restore_backup(
     {
         return Err(BackupError::ActiveProfile);
     }
-    if target.exists() && std::fs::read_dir(target)?.next().is_some() {
+    if target.exists() {
         return Err(BackupError::DestinationNotEmpty);
     }
     let manifest = read_manifest(backup)?;
-    // Verify every payload before writing anything.
-    for file in &manifest.files {
-        let path = backup.join(&file.name);
-        let metadata = std::fs::metadata(&path)?;
-        if metadata.len() > BackupManifest::allowed_limit(&file.name) {
-            return Err(BackupError::TooLarge {
-                name: file.name.clone(),
-            });
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let staging = staging_directory(parent, "restore")?;
+    let outcome = (|| -> Result<BackupManifest, BackupError> {
+        for file in &manifest.files {
+            let source = backup.join(&file.name);
+            let limit = BackupManifest::allowed_limit(&file.name);
+            // O_NOFOLLOW rejects a symlink at open time, closing the check/use
+            // race on the payload path.
+            let mut source_file = match std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&source)
+            {
+                Ok(file) => file,
+                Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                    return Err(BackupError::NotRegular(file.name.clone()));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let metadata = source_file.metadata()?;
+            if !metadata.is_file() {
+                return Err(BackupError::NotRegular(file.name.clone()));
+            }
+            if metadata.len() > limit {
+                return Err(BackupError::TooLarge {
+                    name: file.name.clone(),
+                });
+            }
+            if metadata.len() != file.bytes {
+                return Err(BackupError::SizeMismatch {
+                    name: file.name.clone(),
+                    actual: metadata.len(),
+                    declared: file.bytes,
+                });
+            }
+            let staged = staging.join(&file.name);
+            let mut destination = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staged)?;
+            let copied =
+                std::io::copy(&mut source_file.by_ref().take(limit + 1), &mut destination)?;
+            if copied != file.bytes {
+                return Err(BackupError::SizeMismatch {
+                    name: file.name.clone(),
+                    actual: copied,
+                    declared: file.bytes,
+                });
+            }
+            if sha256_file(&staged)? != file.sha256 {
+                return Err(BackupError::Integrity {
+                    name: file.name.clone(),
+                });
+            }
         }
-        if sha256_file(&path)? != file.sha256 {
-            return Err(BackupError::Integrity {
-                name: file.name.clone(),
-            });
+        if manifest.files.iter().any(|file| file.name == SETTINGS_NAME) {
+            validate_settings(&staging.join(SETTINGS_NAME))?;
         }
+        if manifest.files.iter().any(|file| file.name == DATABASE_NAME) {
+            validate_database(&staging.join(DATABASE_NAME))?;
+        }
+        publish_directory(&staging, target)?;
+        Ok(manifest)
+    })();
+    if outcome.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
     }
-    std::fs::create_dir_all(target)?;
-    for file in &manifest.files {
-        let destination = target.join(&file.name);
-        if destination.exists() {
-            return Err(BackupError::DestinationNotEmpty);
-        }
-        std::fs::copy(backup.join(&file.name), &destination)?;
-    }
-    Ok(manifest)
+    outcome
 }
 
 #[cfg(test)]
@@ -403,6 +555,125 @@ mod tests {
             !restored.exists(),
             "nothing is written when integrity fails"
         );
+    }
+
+    fn rewrite_manifest(backup: &Path, mutate: impl FnOnce(&mut BackupManifest)) {
+        let mut manifest = read_manifest(backup).unwrap();
+        mutate(&mut manifest);
+        std::fs::write(
+            backup.join(MANIFEST_NAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn declared_and_actual_sizes_must_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup");
+        create_backup(&profile, &backup, 1).unwrap();
+        rewrite_manifest(&backup, |manifest| {
+            let entry = manifest
+                .files
+                .iter_mut()
+                .find(|file| file.name == DATABASE_NAME)
+                .unwrap();
+            entry.bytes += 1;
+        });
+        let restored = dir.path().join("restored");
+        assert!(matches!(
+            restore_backup(&backup, &restored, Some(&profile)),
+            Err(BackupError::SizeMismatch { .. })
+        ));
+        assert!(!restored.exists());
+    }
+
+    #[test]
+    fn symlinked_payloads_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup");
+        create_backup(&profile, &backup, 1).unwrap();
+        let settings = backup.join(SETTINGS_NAME);
+        std::fs::remove_file(&settings).unwrap();
+        std::os::unix::fs::symlink(profile.join(SETTINGS_NAME), &settings).unwrap();
+        let restored = dir.path().join("restored");
+        assert!(matches!(
+            restore_backup(&backup, &restored, Some(&profile)),
+            Err(BackupError::NotRegular(_))
+        ));
+        assert!(!restored.exists());
+    }
+
+    #[test]
+    fn invalid_settings_and_databases_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+
+        // Settings that are valid JSON but not a settings document.
+        let backup = dir.path().join("backup-settings");
+        create_backup(&profile, &backup, 1).unwrap();
+        let settings_path = backup.join(SETTINGS_NAME);
+        std::fs::write(&settings_path, b"{\"theme\": 42}").unwrap();
+        let bytes = std::fs::metadata(&settings_path).unwrap().len();
+        let hash = sha256_file(&settings_path).unwrap();
+        rewrite_manifest(&backup, |manifest| {
+            let entry = manifest
+                .files
+                .iter_mut()
+                .find(|file| file.name == SETTINGS_NAME)
+                .unwrap();
+            entry.bytes = bytes;
+            entry.sha256 = hash;
+        });
+        assert!(matches!(
+            restore_backup(
+                &backup,
+                &dir.path().join("restored-settings"),
+                Some(&profile)
+            ),
+            Err(BackupError::InvalidSettings(_)) | Err(BackupError::Database(_))
+        ));
+
+        // A corrupted SQLite payload with a matching manifest entry.
+        let backup = dir.path().join("backup-database");
+        create_backup(&profile, &backup, 1).unwrap();
+        let database_path = backup.join(DATABASE_NAME);
+        std::fs::write(&database_path, b"this is not a sqlite database").unwrap();
+        let bytes = std::fs::metadata(&database_path).unwrap().len();
+        let hash = sha256_file(&database_path).unwrap();
+        rewrite_manifest(&backup, |manifest| {
+            let entry = manifest
+                .files
+                .iter_mut()
+                .find(|file| file.name == DATABASE_NAME)
+                .unwrap();
+            entry.bytes = bytes;
+            entry.sha256 = hash;
+        });
+        assert!(matches!(
+            restore_backup(
+                &backup,
+                &dir.path().join("restored-database"),
+                Some(&profile)
+            ),
+            Err(BackupError::Database(_)) | Err(BackupError::InvalidDatabase(_))
+        ));
+    }
+
+    #[test]
+    fn an_existing_target_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup");
+        create_backup(&profile, &backup, 1).unwrap();
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        assert!(matches!(
+            restore_backup(&backup, &target, Some(&profile)),
+            Err(BackupError::DestinationNotEmpty)
+        ));
     }
 
     #[test]
