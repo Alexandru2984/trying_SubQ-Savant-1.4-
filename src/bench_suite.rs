@@ -203,6 +203,7 @@ pub enum Incompatibility {
     DifferentUnit,
     DifferentThreads,
     DifferentParameters,
+    MissingMetadata,
     DifferentAdapterClass,
     MissingThroughput,
     ZeroBaseline,
@@ -216,6 +217,7 @@ impl Incompatibility {
             Self::DifferentUnit => "benchmarks.incompatible.unit",
             Self::DifferentThreads => "benchmarks.incompatible.threads",
             Self::DifferentParameters => "benchmarks.incompatible.parameters",
+            Self::MissingMetadata => "benchmarks.incompatible.metadata",
             Self::DifferentAdapterClass => "benchmarks.incompatible.adapter",
             Self::MissingThroughput => "benchmarks.incompatible.missing",
             Self::ZeroBaseline => "benchmarks.incompatible.zero",
@@ -240,7 +242,15 @@ pub fn compare_runs(
     if baseline.threads != candidate.threads {
         return Err(Incompatibility::DifferentThreads);
     }
-    if baseline.parameters != candidate.parameters {
+    // Configuration metadata is required: a legacy or incomplete record is
+    // never assumed comparable just because both sides lack it.
+    let Some(baseline_parameters) = baseline.parameters.as_deref() else {
+        return Err(Incompatibility::MissingMetadata);
+    };
+    let Some(candidate_parameters) = candidate.parameters.as_deref() else {
+        return Err(Incompatibility::MissingMetadata);
+    };
+    if baseline_parameters != candidate_parameters {
         return Err(Incompatibility::DifferentParameters);
     }
     if baseline.adapter_class != candidate.adapter_class {

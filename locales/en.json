@@ -666,5 +666,6 @@
   "history.missing": "Missing",
   "history.statistic": "Statistic",
   "history.relative": "Relative",
-  "history.difference": "Difference"
+  "history.difference": "Difference",
+  "benchmarks.incompatible.metadata": "Missing workload configuration metadata"
 }

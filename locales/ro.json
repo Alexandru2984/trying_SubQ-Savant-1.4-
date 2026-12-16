@@ -666,5 +666,6 @@
   "history.missing": "Lipsă",
   "history.statistic": "Statistică",
   "history.relative": "Relativ",
-  "history.difference": "Diferență"
+  "history.difference": "Diferență",
+  "benchmarks.incompatible.metadata": "Lipsesc metadatele de configurație ale workload-ului"
 }
