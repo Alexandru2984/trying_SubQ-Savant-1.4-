@@ -155,14 +155,16 @@ application drove its own state.
 
 | Measurement | Result |
 | --- | --- |
-| Duration / samples | 29.8 min / 358 |
-| CPU average / peak (5 s) | 1.91 % / 14.80 % of one core |
-| RSS first / steady / peak | 204.1 / 211.0 / 211.0 MiB |
-| RSS trend | +0.54 MiB/min (observed, bounded by design; not proof of leak-free operation) |
+| Duration / samples | 29.8 min / 358 (two runs) |
+| CPU average / peak (5 s) | 1.91–1.93 % / 14.8–15.0 % of one core |
+| RSS first / steady / peak | 204.8 / 211.3 / 212.0 MiB |
+| RSS trend | +0.27 MiB/min (observed; bounded by design, not proof of leak-free operation) |
 | Threads first → last | 54 → 54 |
-| Descriptors first → last | 92 → 92 |
+| Descriptors first → last | 93 → 92 |
 | `write_bytes` growth | 0 bytes (data still in page cache) |
-| Database size growth | 25,473,024 bytes (recorded telemetry) |
+| Database size growth | 26,218,496 bytes (recorded telemetry) |
+| Responsiveness: max navigation update | 0.028 ms |
+| Responsiveness: max timer overshoot (5 s tick) | 1.07 ms |
 | Shutdown | Application stopped itself after the soak; exit status 0 |
 
 A finite soak cannot prove the absence of memory leaks; it shows the observed resource
