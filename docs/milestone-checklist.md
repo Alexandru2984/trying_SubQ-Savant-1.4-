@@ -13,7 +13,7 @@ marked with its actual status and the evidence that supports it. Version remains
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
 | Latest verified code commit | `9ed5d99` |
 | Latest verified CI run | `49669674982` (passed) |
-| Local suite at that commit | 358 tests: 293 library + 63 binary + 2 integration, zero failures |
+| Local suite at that commit | 367 tests: 297 library + 68 binary + 2 integration, zero failures |
 
 ## Gate matrix
 
