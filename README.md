@@ -41,13 +41,14 @@ and privacy-conscious diagnostic reports.
 | Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, sequential and random 4 KiB storage with latency percentiles (p50/p95/p99), Zstandard compression/decompression with round-trip verification; explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 244 automated tests (220 library + 24 binary), including 15 real GPUI interaction tests through the official TestAppContext harness, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, UI state and localization |
+| Tests | 356 automated tests (293 library + 61 binary + 2 integration), including 44 real GPUI interaction tests through the official TestAppContext harness, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state and localization |
 
-> **0.5.0 status:** this is a partial milestone. The completion matrix in
-> [docs/milestone-checklist.md](docs/milestone-checklist.md) lists every gate as done, partial or
-> not done. Interactive chart inspection is implemented; workspace profiles, hardware
-> snapshots, the diagnostic center, benchmark suites and restart acceptance are **not**
-> implemented yet.
+> **0.5.0 status:** this is a stabilized milestone on Linux. The completion matrix in
+> [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with its evidence.
+> Screen-reader output, real input-method-engine behavior and the `MinimizeToTray` window call
+> cannot be verified in this environment (no GPUI test API, no IME engine, no
+> `Window::minimize_window` in `TestPlatform`); they are explicitly documented as platform
+> blockers, not claimed as completed verification.
 
 ## Not implemented / explicitly deferred
 

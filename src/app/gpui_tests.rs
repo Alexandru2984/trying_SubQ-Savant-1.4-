@@ -1691,3 +1691,31 @@ async fn shutdown_cancels_a_running_benchmark(cx: &mut TestAppContext) {
     );
     assert!(app.read_with(cx, |app, _| app.benchmark.handle.is_none()));
 }
+
+#[gpui::test]
+async fn disconnected_workers_are_reported_not_left_running(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        let (sender, receiver) =
+            std::sync::mpsc::channel::<hardwarescope::benchmark::BenchmarkResult>();
+        drop(sender);
+        app.benchmark.receiver = Some(receiver);
+        app.benchmark.running = true;
+
+        let (sender, receiver) = std::sync::mpsc::channel::<HistoryQuery>();
+        drop(sender);
+        app.history_pending = Some((receiver, std::thread::spawn(|| {})));
+        app.analysis.loading = true;
+    });
+    app.update(cx, |app, cx| {
+        app.poll(cx);
+    });
+    assert!(!app.read_with(cx, |app, _| app.benchmark.running));
+    assert!(app.read_with(cx, |app, _| app.benchmark.error.is_some()));
+    assert!(!app.read_with(cx, |app, _| app.analysis.loading));
+    assert!(app.read_with(cx, |app, _| app.analysis.error.is_some()));
+}

@@ -714,10 +714,26 @@ impl HardwareScopeApp {
         }
 
         // Background historical query: discard obsolete generations.
-        let received = self
-            .history_pending
-            .as_ref()
-            .and_then(|(receiver, _)| receiver.try_recv().ok());
+        let mut history_lost = false;
+        let received = match self.history_pending.as_ref() {
+            Some((receiver, _)) => match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    history_lost = true;
+                    None
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            },
+            None => None,
+        };
+        if history_lost {
+            if let Some((_, handle)) = self.history_pending.take() {
+                let _ = handle.join();
+            }
+            self.analysis.loading = false;
+            self.analysis.error = Some("historical query worker exited unexpectedly".to_string());
+            changed = true;
+        }
         if let Some(result) = received {
             if let Some((_, handle)) = self.history_pending.take() {
                 let _ = handle.join();
