@@ -289,6 +289,7 @@ pub struct HardwareScopeApp {
     pub(crate) benchmark: BenchmarkUi,
     pub(crate) suite_running: bool,
     pub(crate) minimize_to_tray: bool,
+    pub(crate) shutdown_errors: Vec<String>,
     pub(crate) soak_max_update_ms: f64,
     pub(crate) soak_max_overshoot_ms: f64,
     tray_started: bool,
@@ -454,6 +455,7 @@ impl HardwareScopeApp {
             suite_running: false,
             suite_queue: std::collections::VecDeque::new(),
             minimize_to_tray: false,
+            shutdown_errors: Vec::new(),
             soak_max_update_ms: 0.0,
             soak_max_overshoot_ms: 0.0,
             tray_started: false,
@@ -3381,12 +3383,26 @@ impl HardwareScopeApp {
             let _ = handle.join();
         }
         // 4. Stop forwarding samples, then flush and close the recording.
-        if let Some(engine) = &mut self.engine {
-            let _ = engine.stop_recording_sync(Duration::from_secs(2));
+        let mut failures: Vec<String> = Vec::new();
+        if let Some(engine) = &mut self.engine
+            && !engine.stop_recording_sync(Duration::from_secs(2))
+        {
+            failures.push("sampler did not acknowledge recording detach".to_string());
         }
         if let Some(session) = self.recording.take() {
-            let _ = session.stop();
+            let status = session.stop();
+            if status.state == hardwarescope::storage::RecordingState::Failed {
+                failures.push(
+                    status
+                        .error
+                        .unwrap_or_else(|| "recording finalization failed".to_string()),
+                );
+            }
         }
+        for failure in &failures {
+            tracing::error!(%failure, "shutdown did not finalize cleanly");
+        }
+        self.shutdown_errors = failures;
         // 5. SamplingEngine::drop shuts down and joins the sampler.
     }
 }

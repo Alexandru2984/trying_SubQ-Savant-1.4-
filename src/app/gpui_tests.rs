@@ -81,6 +81,7 @@ fn test_app_with_inventory(
         suite_running: false,
         suite_queue: std::collections::VecDeque::new(),
         minimize_to_tray: false,
+        shutdown_errors: Vec::new(),
         soak_max_update_ms: 0.0,
         soak_max_overshoot_ms: 0.0,
         tray_started: false,
@@ -1660,6 +1661,7 @@ async fn shutdown_finalizes_recording(cx: &mut TestAppContext) {
         entity.update(cx, |app, _| {
             app.shutdown_owned_work();
             assert!(app.recording.is_none());
+            assert!(app.shutdown_errors.is_empty(), "{:?}", app.shutdown_errors);
         });
     });
     drop(entity);
@@ -1897,4 +1899,49 @@ async fn shutdown_joins_a_real_export_worker(cx: &mut TestAppContext) {
         leftovers.iter().all(|name| !name.ends_with(".part")),
         "{leftovers:?}"
     );
+}
+
+#[gpui::test]
+async fn shutdown_cancels_a_real_history_query(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("history-real.sqlite3");
+    {
+        let mut storage = Storage::open(&database).unwrap();
+        let id = storage
+            .start_session_with_metadata("large recording", "fixture", 0, 1000)
+            .unwrap();
+        let rows: Vec<hardwarescope::storage::SampleRow> = (0..50_000u64)
+            .map(|index| hardwarescope::storage::SampleRow {
+                metric_id: "cpu.usage".to_string(),
+                timestamp_ms: index,
+                value: Some(index as f64),
+            })
+            .collect();
+        for chunk in rows.chunks(1000) {
+            storage.insert_samples(id, chunk).unwrap();
+        }
+        storage
+            .finish_session(id, hardwarescope::storage::SessionStatus::Completed, 60_000)
+            .unwrap();
+    }
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.database_path = database;
+        app.storage = Some(Storage::open_read_only(&app.database_path).unwrap());
+        app.sessions = app.storage.as_ref().unwrap().sessions().unwrap();
+    });
+    app.update(cx, |app, _| app.open_recording(1));
+    assert!(app.read_with(cx, |app, _| app.history_pending.is_some()));
+
+    let started = std::time::Instant::now();
+    app.update(cx, |app, _| app.shutdown_owned_work());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown must cancel and join the real history query"
+    );
+    assert!(app.read_with(cx, |app, _| app.history_pending.is_none()));
 }

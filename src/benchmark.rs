@@ -987,8 +987,8 @@ fn run_gpu_transfer(
             result.adapter = Some(outcome.adapter.clone());
             result.adapter_class = Some("physical".to_string());
             result.workload_parameters = Some(format!(
-                "bytes={}; h2d={:.2}; d2h={:.2}; copy={:.2}",
-                outcome.bytes, outcome.host_to_device, outcome.device_to_host, outcome.device_copy
+                "bytes={}; adapter_class=physical; methodology=wall_clock_phases",
+                outcome.bytes
             ));
             result
                 .notes
