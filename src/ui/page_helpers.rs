@@ -205,37 +205,37 @@ pub(crate) fn comparison_rows(
     };
     vec![
         (
-            "samples",
+            "history.samples",
             count(a.map(|a| a.samples)),
             count(Some(b.samples)),
             String::new(),
         ),
         (
-            "valid",
+            "history.valid",
             count(a.map(|a| a.valid)),
             count(Some(b.valid)),
             String::new(),
         ),
         (
-            "missing",
+            "history.missing",
             count(a.map(|a| a.missing)),
             count(Some(b.missing)),
             String::new(),
         ),
         (
-            "min",
+            "common.min",
             number(a.and_then(|a| a.min)),
             number(b.min),
             String::new(),
         ),
         (
-            "max",
+            "common.max",
             number(a.and_then(|a| a.max)),
             number(b.max),
             String::new(),
         ),
         (
-            "average",
+            "common.avg",
             number(a.and_then(|a| a.average)),
             number(b.average),
             average_delta,
@@ -267,12 +267,12 @@ mod tests {
         let b = summary(20, 18, 7.5);
         let rows = comparison_rows(Some(&a), &b);
         let find = |label: &str| rows.iter().find(|row| row.0 == label).unwrap();
-        assert_eq!(find("samples").1, "10");
-        assert_eq!(find("samples").2, "20");
-        assert_eq!(find("valid").1, "8");
-        assert_eq!(find("missing").1, "2");
-        assert_eq!(find("missing").2, "2");
-        assert_eq!(find("average").3, "+50.0 %");
+        assert_eq!(find("history.samples").1, "10");
+        assert_eq!(find("history.samples").2, "20");
+        assert_eq!(find("history.valid").1, "8");
+        assert_eq!(find("history.missing").1, "2");
+        assert_eq!(find("history.missing").2, "2");
+        assert_eq!(find("common.avg").3, "+50.0 %");
     }
 
     #[test]

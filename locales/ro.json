@@ -661,5 +661,10 @@
   "snapshot.import_failed": "Importul a eșuat:",
   "snapshot.renamed": "Metadatele snapshot-ului au fost salvate",
   "history.recording_name": "Nume înregistrare",
-  "benchmarks.incompatible.parameters": "Parametri de workload diferiți"
+  "benchmarks.incompatible.parameters": "Parametri de workload diferiți",
+  "history.valid": "Valide",
+  "history.missing": "Lipsă",
+  "history.statistic": "Statistică",
+  "history.relative": "Relativ",
+  "history.difference": "Diferență"
 }

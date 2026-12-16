@@ -230,7 +230,7 @@ impl HardwareScopeApp {
                         .gap_4()
                         .text_size(px(9.0))
                         .text_color(theme.text_faint)
-                        .child(div().w(px(90.0)).child("statistic"))
+                        .child(div().w(px(90.0)).child(self.tr("history.statistic")))
                         .child(div().w(px(120.0)).child("A"))
                         .child(div().w(px(120.0)).child("B"))
                         .child(div().child("Δ")),
@@ -243,7 +243,7 @@ impl HardwareScopeApp {
                             .text_size(px(9.5))
                             .font_family(theme.mono_font.clone())
                             .text_color(theme.text_muted)
-                            .child(div().w(px(90.0)).child(label))
+                            .child(div().w(px(90.0)).child(self.tr(label)))
                             .child(div().w(px(120.0)).child(a))
                             .child(div().w(px(120.0)).child(b))
                             .child(div().child(delta)),

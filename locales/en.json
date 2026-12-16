@@ -661,5 +661,10 @@
   "snapshot.import_failed": "Import failed:",
   "snapshot.renamed": "Hardware snapshot metadata saved",
   "history.recording_name": "Recording name",
-  "benchmarks.incompatible.parameters": "Different workload parameters"
+  "benchmarks.incompatible.parameters": "Different workload parameters",
+  "history.valid": "Valid",
+  "history.missing": "Missing",
+  "history.statistic": "Statistic",
+  "history.relative": "Relative",
+  "history.difference": "Difference"
 }
