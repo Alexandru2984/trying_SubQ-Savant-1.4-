@@ -15,8 +15,16 @@ pub struct ComputeOutcome {
     pub max_error: f32,
     /// Total wall time, including adapter/device setup and shader creation.
     pub elapsed_ms: f64,
-    /// Submission to completion for the dispatch and readback copy only.
+    /// Adapter/device/buffer setup.
+    pub setup_ms: f64,
+    /// Shader module, pipeline, bind group and pass encoding.
+    pub shader_ms: f64,
+    /// One untimed dispatch before measurement.
+    pub warm_up_ms: f64,
+    /// Submission to completion for the measured dispatch and copy.
     pub kernel_ms: f64,
+    /// Mapping and reading back the result buffer.
+    pub readback_ms: f64,
 }
 
 const WORKGROUP: u32 = 64;
@@ -138,6 +146,9 @@ fn vector_add_with(
         mapped_at_creation: false,
     });
 
+    let setup_ms = started.elapsed().as_secs_f64() * 1000.0;
+
+    let shader_started = std::time::Instant::now();
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("vector-add"),
         source: wgpu::ShaderSource::Wgsl(include_str!("gpu_vector_add.wgsl").into()),
@@ -169,22 +180,35 @@ fn vector_add_with(
             },
         ],
     });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("vector-add"),
-    });
-    {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("vector-add"),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups((size as u32).div_ceil(WORKGROUP), 1, 1);
-    }
-    encoder.copy_buffer_to_buffer(&buffer_output, 0, &buffer_readback, 0, bytes);
-    let kernel_started = std::time::Instant::now();
-    queue.submit(Some(encoder.finish()));
+    let shader_ms = shader_started.elapsed().as_secs_f64() * 1000.0;
 
+    let dispatch = |device: &wgpu::Device, queue: &wgpu::Queue| {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("vector-add"),
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("vector-add"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups((size as u32).div_ceil(WORKGROUP), 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&buffer_output, 0, &buffer_readback, 0, bytes);
+        queue.submit(Some(encoder.finish()));
+    };
+
+    // Warm-up: driver and pipeline caches are populated before measuring.
+    let warm_up_started = std::time::Instant::now();
+    dispatch(&device, &queue);
+    wait_bounded(&device)?;
+    let warm_up_ms = warm_up_started.elapsed().as_secs_f64() * 1000.0;
+
+    let kernel_started = std::time::Instant::now();
+    dispatch(&device, &queue);
+
+    let readback_started = std::time::Instant::now();
     let slice = buffer_readback.slice(..);
     let (sender, receiver) = mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -207,6 +231,7 @@ fn vector_add_with(
         .collect();
     drop(mapped);
     buffer_readback.unmap();
+    let readback_ms = readback_started.elapsed().as_secs_f64() * 1000.0;
 
     let max_error = validate_compute_output(&output, &left, &right)?;
     Ok(ComputeOutcome {
@@ -215,7 +240,11 @@ fn vector_add_with(
         software: info.device_type == wgpu::DeviceType::Cpu,
         max_error,
         elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+        setup_ms,
+        shader_ms,
+        warm_up_ms,
         kernel_ms,
+        readback_ms,
     })
 }
 
@@ -386,11 +415,15 @@ mod tests {
         assert!(outcome.max_error <= 1e-4);
         assert!(outcome.kernel_ms >= 0.0);
         eprintln!(
-            "software GPU fixture: {} ({}) max_error={} kernel={:.1} ms total={:.1} ms",
+            "software GPU fixture: {} ({}) max_error={} setup={:.1} shader={:.1} warm-up={:.1} kernel={:.1} readback={:.1} total={:.1} ms",
             outcome.adapter,
             outcome.backend,
             outcome.max_error,
+            outcome.setup_ms,
+            outcome.shader_ms,
+            outcome.warm_up_ms,
             outcome.kernel_ms,
+            outcome.readback_ms,
             outcome.elapsed_ms
         );
     }

@@ -1719,3 +1719,29 @@ async fn disconnected_workers_are_reported_not_left_running(cx: &mut TestAppCont
     assert!(!app.read_with(cx, |app, _| app.analysis.loading));
     assert!(app.read_with(cx, |app, _| app.analysis.error.is_some()));
 }
+
+#[gpui::test]
+async fn shutdown_cancels_a_background_export(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    let handle = std::thread::spawn(move || {
+        while !worker_cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    app.update(cx, |app, _| {
+        app.export_cancel = Some(cancel);
+        app.export_handle = Some(handle);
+    });
+    let started = std::time::Instant::now();
+    app.update(cx, |app, _| app.shutdown_owned_work());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "shutdown must cancel and join the export worker"
+    );
+}
