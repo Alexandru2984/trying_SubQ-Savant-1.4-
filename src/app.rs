@@ -492,6 +492,14 @@ impl HardwareScopeApp {
             app.enable_tray();
         }
         app.spawn_ticker(cx);
+        if let Ok(seconds) = std::env::var("HARDWARESCOPE_SOAK_SECONDS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or(())
+            && (30..=3600).contains(&seconds)
+        {
+            app.start_soak(seconds, cx);
+        }
         app
     }
 
@@ -1408,6 +1416,43 @@ impl HardwareScopeApp {
             cx.new(|cx| crate::ui::compact::CompactWindow::new(entity.clone(), cx))
         })
         .detach_and_log_err(cx);
+    }
+
+    /// Open the compact window and start a safe recording for a soak run.
+    pub(crate) fn begin_soak(&mut self, cx: &mut Context<Self>) {
+        if self.recording.is_none() && self.profile_owned {
+            self.toggle_recording();
+        }
+        self.open_compact_window(cx);
+    }
+
+    /// Application-owned interaction soak: navigate pages, keep the compact
+    /// window open and record safely for `seconds`, then stop and quit.
+    pub(crate) fn start_soak(&mut self, seconds: u64, cx: &mut Context<Self>) {
+        self.begin_soak(cx);
+        cx.spawn(async move |this, cx| {
+            let started = std::time::Instant::now();
+            while started.elapsed() < Duration::from_secs(seconds) {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let alive = this
+                    .update(cx, |app, cx| {
+                        let next = app.view.page.next();
+                        app.navigate(next);
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !alive {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                if app.recording.is_some() {
+                    app.toggle_recording();
+                }
+                cx.quit();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn toggle_dashboard_editing(&mut self) {

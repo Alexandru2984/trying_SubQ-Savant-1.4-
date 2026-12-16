@@ -1801,3 +1801,32 @@ async fn shutdown_joins_a_backup_worker(cx: &mut TestAppContext) {
     );
     assert!(app.read_with(cx, |app, _| app.export_handle.is_none()));
 }
+
+#[gpui::test]
+async fn soak_setup_opens_compact_window_and_starts_recording(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("soak.sqlite3");
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.storage = Some(Storage::open(&database).unwrap());
+        app.profile_owned = true;
+        app.database_path = database;
+    });
+    app.update(cx, |app, cx| app.begin_soak(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| cx.windows().len()),
+        2,
+        "compact window is open"
+    );
+    assert!(
+        app.read_with(cx, |app, _| app.recording.is_some()),
+        "safe recording is active"
+    );
+    // Do not call cx.quit() in the test: stop the recording and close cleanly.
+    app.update(cx, |app, _| app.toggle_recording());
+}
