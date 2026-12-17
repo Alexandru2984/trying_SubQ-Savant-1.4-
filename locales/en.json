@@ -671,5 +671,7 @@
   "processes.read_rate": "Read/s",
   "processes.write_rate": "Write/s",
   "processes.details": "Process details",
-  "processes.select_details": "Select a process with DETAILS"
+  "processes.select_details": "Select a process with DETAILS",
+  "cpu.frequency_residency": "Frequency residency",
+  "cpu.frequency_note": "Derived from cpufreq time_in_state deltas; average across processors with valid counters. Not an effective-clock measurement."
 }

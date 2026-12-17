@@ -124,6 +124,10 @@ pub struct Sampler {
     idle: crate::platform::linux::cpu_diag::IdleStateCollector,
     #[cfg(target_os = "linux")]
     throttle: crate::platform::linux::cpu_diag::ThrottleCollector,
+    #[cfg(target_os = "linux")]
+    frequency: crate::platform::linux::cpu_diag::FrequencyResidencyCollector,
+    #[cfg(target_os = "linux")]
+    last_frequency: Vec<crate::model::snapshot::FrequencyResidency>,
     last_sample: Option<Instant>,
     last_process: Option<Instant>,
     last_gpu: Option<Instant>,
@@ -153,6 +157,8 @@ impl Sampler {
                 powercap: Default::default(),
                 idle: Default::default(),
                 throttle: Default::default(),
+                frequency: Default::default(),
+                last_frequency: Vec::new(),
                 last_sample: None,
                 last_process: None,
                 last_gpu: None,
@@ -211,7 +217,7 @@ impl Sampler {
 
         #[cfg(target_os = "linux")]
         {
-            let cpu = self.cpu.sample(monotonic_elapsed);
+            let mut cpu = self.cpu.sample(monotonic_elapsed);
             let memory = self.memory.sample(monotonic_elapsed);
             let disks = self.disks.sample(monotonic_elapsed);
             let networks = self.network.sample(monotonic_elapsed);
@@ -254,6 +260,7 @@ impl Sampler {
                 self.last_power = self.powercap.sample(now);
                 self.last_idle = self.idle.sample(monotonic_elapsed);
                 self.last_throttle = self.throttle.sample();
+                self.last_frequency = self.frequency.sample(monotonic_elapsed);
                 diagnostics_fresh = true;
                 (
                     self.last_power.clone(),
@@ -268,6 +275,7 @@ impl Sampler {
                     self.last_throttle.clone(),
                 )
             };
+            cpu.frequency_residency = self.last_frequency.clone();
             Snapshot {
                 sampled_at_ms: timestamp,
                 interval_ms,

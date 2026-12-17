@@ -494,7 +494,34 @@ impl DiagnosticEngine {
         evidence.breached = delta > 0;
         evidence.resolved = delta == 0;
         if delta > 0 {
-            evidence.value = Some(format!("+{delta} throttle events"));
+            let max_temperature = input
+                .snapshot
+                .sensors
+                .iter()
+                .filter(|sensor| {
+                    sensor.category == crate::model::snapshot::SensorCategory::Temperature
+                        && matches!(
+                            sensor.chip.as_str(),
+                            "coretemp" | "k10temp" | "zenpower" | "cpu_thermal" | "thermal"
+                        )
+                })
+                .filter_map(|sensor| sensor.value)
+                .reduce(f64::max);
+            let package_power = input
+                .snapshot
+                .power_domains
+                .iter()
+                .filter_map(|domain| domain.average_power_w)
+                .reduce(f64::max);
+            evidence.value = Some(format!(
+                "+{delta} throttle events; max CPU temperature {}; package power {}",
+                max_temperature
+                    .map(|value| format!("{value:.1} °C"))
+                    .unwrap_or_else(|| "unavailable".into()),
+                package_power
+                    .map(|value| format!("{value:.1} W"))
+                    .unwrap_or_else(|| "unavailable".into())
+            ));
             evidence.explanation_key = "diagnostics.explain.throttle";
             evidence.limitations_key = "diagnostics.limit.throttle";
         }

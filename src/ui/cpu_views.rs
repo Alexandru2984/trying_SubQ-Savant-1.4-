@@ -11,7 +11,7 @@ use gpui::{
 use hardwarescope::model::{Availability, Unit};
 
 use crate::app::HardwareScopeApp;
-use crate::ui::components::{availability_badge, badge, empty_state, kv, section_title};
+use crate::ui::components::{availability_badge, badge, bar, empty_state, kv, section_title};
 use crate::ui::page_helpers::{availability_of, kv_value, percent_text};
 use crate::ui::theme::Theme;
 
@@ -261,6 +261,70 @@ impl HardwareScopeApp {
         }
 
         self.panel_with(theme, self.tr("cpu.topology"), None, body)
+    }
+
+    pub(crate) fn cpu_frequency_panel(&self, theme: &Theme) -> impl IntoElement {
+        let mut rows = div().flex().flex_col();
+        if self.snapshot.cpu.frequency_residency.is_empty() {
+            rows = rows.child(empty_state(theme, self.tr("common.unsupported")));
+        }
+        for residency in &self.snapshot.cpu.frequency_residency {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(110.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .child(Unit::Hertz.format(residency.frequency_hz)),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(10.0))
+                            .text_color(theme.accent)
+                            .child(percent_text(residency.residency_percent)),
+                    )
+                    .child(div().flex_1().child(bar(
+                        theme,
+                        residency.residency_percent.map(|value| value / 100.0),
+                        theme.chart_cpu,
+                    )))
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .text_right()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(
+                                residency
+                                    .delta_ms
+                                    .map(|value| format!("{value:.0} ms"))
+                                    .unwrap_or_default(),
+                            ),
+                    ),
+            );
+        }
+        self.panel_with(
+            theme,
+            self.tr("cpu.frequency_residency"),
+            None,
+            div().flex().flex_col().gap_2().child(rows).child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("cpu.frequency_note")),
+            ),
+        )
     }
 
     pub(crate) fn cpu_idle_panel(&self, theme: &Theme) -> impl IntoElement {

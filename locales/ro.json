@@ -671,5 +671,7 @@
   "processes.read_rate": "Citire/s",
   "processes.write_rate": "Scriere/s",
   "processes.details": "Detalii proces",
-  "processes.select_details": "Selectați un proces cu DETAILS"
+  "processes.select_details": "Selectați un proces cu DETAILS",
+  "cpu.frequency_residency": "Rezidență pe frecvențe",
+  "cpu.frequency_note": "Derivată din deltele cpufreq time_in_state; medie pe procesoarele cu contoare valide. Nu este o măsurătoare de clock efectiv."
 }

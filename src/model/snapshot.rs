@@ -46,6 +46,15 @@ impl CpuTimes {
     }
 }
 
+/// Time spent at one CPU frequency, as reported by cpufreq statistics.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FrequencyResidency {
+    pub frequency_hz: f64,
+    /// Average residency across processors over the interval, 0-100.
+    pub residency_percent: Option<f64>,
+    pub delta_ms: Option<f64>,
+}
+
 /// Utilization of a single logical processor.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CpuCoreSample {
@@ -158,6 +167,8 @@ pub struct CpuSample {
     pub load_average: LoadAverage,
     pub context_switches_per_sec: Option<f64>,
     pub interrupts_per_sec: Option<f64>,
+    /// Frequency residency, slow-collected; preserved between collections.
+    pub frequency_residency: Vec<FrequencyResidency>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]

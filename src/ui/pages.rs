@@ -46,7 +46,7 @@ impl HardwareScopeApp {
             Page::Motherboard => self.page_motherboard(theme, cx).into_any_element(),
             Page::Storage => self.page_storage(theme, cx).into_any_element(),
             Page::Sensors => self.page_sensors(theme, cx).into_any_element(),
-            Page::Power => self.page_power(theme).into_any_element(),
+            Page::Power => self.page_power(theme, cx).into_any_element(),
             Page::Network => self.page_network(theme).into_any_element(),
             Page::Processes => self.page_processes(theme, cx).into_any_element(),
             Page::System => self.page_system(theme, cx).into_any_element(),

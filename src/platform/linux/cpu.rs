@@ -251,6 +251,7 @@ impl CpuCollector {
             load_average,
             context_switches_per_sec,
             interrupts_per_sec,
+            frequency_residency: Vec::new(),
         }
     }
 }

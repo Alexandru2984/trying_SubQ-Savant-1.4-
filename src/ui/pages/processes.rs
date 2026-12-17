@@ -6,7 +6,7 @@
 use super::*;
 
 impl HardwareScopeApp {
-    pub(crate) fn page_power(&self, theme: &Theme) -> impl IntoElement {
+    pub(crate) fn page_power(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut batteries = div().flex().flex_col().gap_4();
         if self.snapshot.batteries.is_empty() {
             batteries = batteries.child(empty_state(theme, self.tr("power.no_battery")));
@@ -176,6 +176,39 @@ impl HardwareScopeApp {
             ))
             .child(batteries)
             .child(self.panel_with(theme, "power.rapl_domains", None, rapl))
+            .child({
+                let mut charts = div().flex().flex_wrap().gap_3();
+                for battery in self.snapshot.batteries.iter().take(2) {
+                    charts = charts.child(self.chart_card(
+                        theme,
+                        "power-battery",
+                        format!("{} · {}", self.tr("power.battery"), battery.name),
+                        vec![(
+                            self.series(&format!("battery.{}.charge", battery.name)),
+                            theme.success,
+                        )],
+                        vec![("charge %", theme.success)],
+                        Unit::Percent,
+                        cx,
+                    ));
+                }
+                for domain in self.snapshot.power_domains.iter().take(3) {
+                    charts = charts.child(self.chart_card(
+                        theme,
+                        "power-domain",
+                        domain.name.clone(),
+                        vec![(
+                            self.series(&format!("powercap.{}.power", domain.id)),
+                            theme.warning,
+                        )],
+                        vec![("W", theme.warning)],
+                        Unit::Watts,
+                        cx,
+                    ));
+                }
+                charts
+            })
+            .child(self.cpu_thermal_panel(theme))
     }
 
     // ----------------------------------------------------------------- Network

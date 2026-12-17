@@ -889,6 +889,7 @@ impl HardwareScopeApp {
             .child(self.kv_panel(theme, "cpu.model", rows))
             .child(self.cpu_topology_panel(theme, cx))
             .child(self.cpu_idle_panel(theme))
+            .child(self.cpu_frequency_panel(theme))
             .child(self.cpu_throttle_panel(theme))
             .child(self.cpu_vulnerability_panel(theme))
             .child(self.cpu_thermal_panel(theme))

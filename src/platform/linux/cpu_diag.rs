@@ -315,6 +315,121 @@ impl Default for IdleStateCollector {
     }
 }
 
+/// Parse `cpufreq/stats/time_in_state`: `frequency_khz ticks` per line.
+/// The kernel reports ticks in 10 ms units.
+pub fn parse_time_in_state(contents: &str) -> std::collections::BTreeMap<u64, u64> {
+    let mut values = std::collections::BTreeMap::new();
+    for line in contents.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(frequency), Some(ticks)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        if let (Ok(frequency), Ok(ticks)) = (frequency.parse::<u64>(), ticks.parse::<u64>())
+            && frequency > 0
+        {
+            values.insert(frequency, ticks);
+        }
+    }
+    values
+}
+
+/// One tick of cpufreq statistics is 10 ms.
+pub const FREQUENCY_TICK_MS: f64 = 10.0;
+
+/// Average residency across processors with valid deltas.
+pub fn frequency_residency_percent(
+    delta_ticks: u64,
+    elapsed: Duration,
+    processors: u64,
+) -> Option<f64> {
+    let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
+    if elapsed_ms <= 0.0 || processors == 0 {
+        return None;
+    }
+    Some(
+        (delta_ticks as f64 * FREQUENCY_TICK_MS / (elapsed_ms * processors as f64) * 100.0)
+            .clamp(0.0, 100.0),
+    )
+}
+
+/// Stateful frequency-residency collector.
+#[derive(Debug, Default)]
+pub struct FrequencyResidencyCollector {
+    previous: HashMap<(u32, u64), u64>,
+}
+
+impl FrequencyResidencyCollector {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn sample(&mut self, elapsed: Duration) -> Vec<crate::model::snapshot::FrequencyResidency> {
+        let mut totals: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut deltas: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut processors = 0u64;
+        let mut current_keys = Vec::new();
+        for entry in list_dir("/sys/devices/system/cpu") {
+            let Some(cpu) = entry
+                .strip_prefix("cpu")
+                .and_then(|id| id.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let time_in_state = self.time_in_state_path(cpu);
+            let Ok(contents) = std::fs::read_to_string(&time_in_state) else {
+                continue;
+            };
+            let parsed = parse_time_in_state(&contents);
+            if parsed.is_empty() {
+                continue;
+            }
+            processors += 1;
+            for (frequency, ticks) in parsed {
+                current_keys.push((cpu, frequency));
+                *totals.entry(frequency).or_default() += ticks;
+                if let Some(previous) = self.previous.get(&(cpu, frequency)).copied()
+                    && ticks >= previous
+                {
+                    *deltas.entry(frequency).or_default() += ticks - previous;
+                }
+                self.previous.insert((cpu, frequency), ticks);
+            }
+        }
+        self.previous.retain(|key, _| current_keys.contains(key));
+        let mut result: Vec<crate::model::snapshot::FrequencyResidency> = totals
+            .keys()
+            .map(|frequency| {
+                let delta = deltas.get(frequency).copied();
+                crate::model::snapshot::FrequencyResidency {
+                    frequency_hz: *frequency as f64 * 1000.0,
+                    residency_percent: delta
+                        .and_then(|ticks| frequency_residency_percent(ticks, elapsed, processors)),
+                    delta_ms: delta.map(|ticks| ticks as f64 * FREQUENCY_TICK_MS),
+                }
+            })
+            .collect();
+        result.sort_by(|a, b| {
+            b.residency_percent
+                .unwrap_or(-1.0)
+                .total_cmp(&a.residency_percent.unwrap_or(-1.0))
+        });
+        result
+    }
+
+    fn time_in_state_path(&self, cpu: u32) -> PathBuf {
+        let direct = PathBuf::from(format!(
+            "/sys/devices/system/cpu/cpu{cpu}/cpufreq/stats/time_in_state"
+        ));
+        if direct.exists() {
+            direct
+        } else {
+            PathBuf::from(format!(
+                "/sys/devices/system/cpu/cpufreq/policy{cpu}/stats/time_in_state"
+            ))
+        }
+    }
+}
+
 /// Stateful thermal-throttle counter collector.
 #[derive(Default)]
 pub struct ThrottleCollector {
@@ -551,6 +666,39 @@ mod tests {
         let third = collector.sample(Duration::from_secs(2));
         assert_eq!(third.states[0].residency_delta_us, Some(500_000));
         assert_eq!(third.states[0].residency_percent, Some(25.0));
+    }
+
+    #[test]
+    fn frequency_residency_parsing_and_calculation() {
+        let parsed = parse_time_in_state("2400000 100\n3600000 50\nbad line\n0 5\n");
+        assert_eq!(parsed.get(&2_400_000), Some(&100));
+        assert_eq!(parsed.get(&3_600_000), Some(&50));
+        assert_eq!(
+            parsed.len(),
+            2,
+            "zero frequency and malformed lines ignored"
+        );
+
+        // 100 ticks of 10 ms over 2 s on one processor = 50 %.
+        assert_eq!(
+            frequency_residency_percent(100, Duration::from_secs(2), 1),
+            Some(50.0)
+        );
+        // Two processors halve the average.
+        assert_eq!(
+            frequency_residency_percent(100, Duration::from_secs(2), 2),
+            Some(25.0)
+        );
+        assert_eq!(frequency_residency_percent(10, Duration::ZERO, 1), None);
+        assert_eq!(
+            frequency_residency_percent(10, Duration::from_secs(1), 0),
+            None
+        );
+        // Deltas larger than the window are clamped rather than reported > 100 %.
+        assert_eq!(
+            frequency_residency_percent(1_000_000, Duration::from_secs(1), 1),
+            Some(100.0)
+        );
     }
 
     #[test]
