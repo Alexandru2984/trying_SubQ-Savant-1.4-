@@ -314,11 +314,23 @@ impl HardwareScopeApp {
 
     pub(crate) fn page_processes(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.view.visible_processes(&self.snapshot.processes);
-        let rows: Vec<ProcessSample> = visible
-            .iter()
-            .take(1000)
-            .map(|process| (*process).clone())
-            .collect();
+        let rows: Vec<(usize, ProcessSample)> = if self.view.process_tree {
+            let owned: Vec<ProcessSample> = visible
+                .iter()
+                .take(1000)
+                .map(|process| (*process).clone())
+                .collect();
+            hardwarescope::ui_state::process_tree_order(&owned)
+                .into_iter()
+                .map(|node| (node.depth, node.process.clone()))
+                .collect()
+        } else {
+            visible
+                .iter()
+                .take(1000)
+                .map(|process| (0, (*process).clone()))
+                .collect()
+        };
         let count = rows.len();
         let sort = self.view.process_sort;
         let theme_for_rows = theme.clone();
@@ -335,6 +347,8 @@ impl HardwareScopeApp {
             .child(div().w(px(230.0)).child(self.tr("processes.process")))
             .child(div().w(px(80.0)).child(self.tr("processes.cpu")))
             .child(div().w(px(110.0)).child(self.tr("processes.memory")))
+            .child(div().w(px(84.0)).child(self.tr("processes.read_rate")))
+            .child(div().w(px(84.0)).child(self.tr("processes.write_rate")))
             .child(div().w(px(90.0)).child(self.tr("processes.threads")))
             .child(div().flex_1().child(self.tr("processes.state")));
 
@@ -400,6 +414,16 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .child(tagged_chip(
+                        theme,
+                        "TREE",
+                        "process-tree",
+                        self.view.process_tree,
+                        cx.listener(|app, _, _, cx| {
+                            app.view.process_tree = !app.view.process_tree;
+                            cx.notify();
+                        }),
+                    ))
                     .child(div().flex_1())
                     .child(
                         div()
@@ -420,9 +444,10 @@ impl HardwareScopeApp {
                                 .map(|index| {
                                     process_row(
                                         &theme_for_rows,
-                                        &rows[index],
+                                        &rows[index].1,
                                         index,
-                                        this.process_history.is_pinned(&rows[index]),
+                                        rows[index].0,
+                                        this.process_history.is_pinned(&rows[index].1),
                                         cx,
                                     )
                                 })

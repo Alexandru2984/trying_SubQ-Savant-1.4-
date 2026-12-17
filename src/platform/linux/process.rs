@@ -16,6 +16,7 @@ use crate::platform::linux::page_size;
 pub struct ParsedStat {
     pub name: String,
     pub state: String,
+    pub ppid: u32,
     pub utime_ticks: u64,
     pub stime_ticks: u64,
     pub threads: u32,
@@ -41,6 +42,7 @@ pub fn parse_stat(contents: &str) -> Option<ParsedStat> {
     Some(ParsedStat {
         name,
         state: field(3)?.to_string(),
+        ppid: field(4)?.parse().ok()?,
         utime_ticks: field(14)?.parse().ok()?,
         stime_ticks: field(15)?.parse().ok()?,
         threads: field(20)?.parse().ok()?,
@@ -99,6 +101,7 @@ fn read_io(pid: u32) -> (Option<u64>, Option<u64>) {
 #[derive(Debug, Default)]
 pub struct ProcessCollector {
     previous: HashMap<u32, (u64, Instant)>,
+    previous_io: HashMap<(u32, u64), (u64, u64)>,
 }
 
 impl ProcessCollector {
@@ -111,6 +114,7 @@ impl ProcessCollector {
         let seconds = elapsed.as_secs_f64();
         let mut processes = Vec::new();
         let mut alive = Vec::new();
+        let mut alive_io = Vec::new();
 
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return processes;
@@ -139,8 +143,28 @@ impl ProcessCollector {
             });
             self.previous.insert(pid, (ticks, now));
             let (read_bytes, write_bytes) = read_io(pid);
+            let io_key = (pid, stat.starttime_ticks);
+            alive_io.push(io_key);
+            let (read_rate, write_rate) = match (read_bytes, write_bytes) {
+                (Some(read), Some(write)) => match self.previous_io.get(&io_key).copied() {
+                    Some((previous_read, previous_write))
+                        if seconds > 0.0 && read >= previous_read && write >= previous_write =>
+                    {
+                        (
+                            Some((read - previous_read) as f64 / seconds),
+                            Some((write - previous_write) as f64 / seconds),
+                        )
+                    }
+                    _ => (None, None),
+                },
+                _ => (None, None),
+            };
+            if let (Some(read), Some(write)) = (read_bytes, write_bytes) {
+                self.previous_io.insert(io_key, (read, write));
+            }
             processes.push(ProcessSample {
                 pid,
+                ppid: Some(stat.ppid),
                 name: sanitize_process_name(&stat.name),
                 cpu_percent,
                 rss_bytes: Some(stat.rss_pages.saturating_mul(pages)),
@@ -150,9 +174,12 @@ impl ProcessCollector {
                 start_time_s: Some(stat.starttime_ticks as f64 / USER_HZ),
                 read_bytes,
                 write_bytes,
+                read_bytes_per_sec: read_rate,
+                write_bytes_per_sec: write_rate,
             });
         }
         self.previous.retain(|pid, _| alive.contains(pid));
+        self.previous_io.retain(|key, _| alive_io.contains(key));
         processes.sort_by(|a, b| {
             b.cpu_percent
                 .unwrap_or(0.0)
@@ -174,6 +201,7 @@ mod tests {
         let parsed = parse_stat(stat).unwrap();
         assert_eq!(parsed.name, "my (weird) proc");
         assert_eq!(parsed.state, "S");
+        assert_eq!(parsed.ppid, 1);
         assert_eq!(parsed.utime_ticks, 12);
         assert_eq!(parsed.stime_ticks, 34);
         assert_eq!(parsed.threads, 5);

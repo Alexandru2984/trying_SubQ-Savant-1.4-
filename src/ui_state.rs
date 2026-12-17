@@ -443,6 +443,72 @@ pub fn alert_metric_for_sensor(sensor: &SensorReading) -> Option<AlertMetric> {
     }
 }
 
+/// One row of a process tree in display order.
+#[derive(Debug, Clone)]
+pub struct ProcessNode<'a> {
+    pub depth: usize,
+    pub process: &'a ProcessSample,
+}
+
+/// Order processes as a parent/child tree with deterministic sibling order.
+///
+/// PID reuse is not an issue here because the input is one snapshot where a
+/// PID is unique. Orphans (missing parent) become roots, and cycles are cut by
+/// a visited set with a depth limit.
+pub fn process_tree_order(processes: &[ProcessSample]) -> Vec<ProcessNode<'_>> {
+    use std::collections::{HashMap, HashSet};
+
+    let by_pid: HashMap<u32, &ProcessSample> = processes
+        .iter()
+        .map(|process| (process.pid, process))
+        .collect();
+    let mut children: HashMap<u32, Vec<&ProcessSample>> = HashMap::new();
+    let mut roots: Vec<&ProcessSample> = Vec::new();
+    for process in processes {
+        match process
+            .ppid
+            .filter(|parent| by_pid.contains_key(parent) && *parent != process.pid)
+        {
+            Some(parent) => children.entry(parent).or_default().push(process),
+            None => roots.push(process),
+        }
+    }
+    for list in children.values_mut() {
+        list.sort_by(|a, b| a.name.cmp(&b.name).then(a.pid.cmp(&b.pid)));
+    }
+    roots.sort_by(|a, b| a.name.cmp(&b.name).then(a.pid.cmp(&b.pid)));
+
+    let mut output = Vec::with_capacity(processes.len());
+    let mut visited = HashSet::new();
+    fn walk<'a>(
+        process: &'a ProcessSample,
+        depth: usize,
+        children: &HashMap<u32, Vec<&'a ProcessSample>>,
+        visited: &mut HashSet<u32>,
+        output: &mut Vec<ProcessNode<'a>>,
+    ) {
+        if depth > 64 || !visited.insert(process.pid) {
+            return;
+        }
+        output.push(ProcessNode { depth, process });
+        if let Some(list) = children.get(&process.pid) {
+            for child in list {
+                walk(child, depth + 1, children, visited, output);
+            }
+        }
+    }
+    for root in roots {
+        walk(root, 0, &children, &mut visited, &mut output);
+    }
+    // A pure cycle has no root; emit its members once at depth 0.
+    for process in processes {
+        if !visited.contains(&process.pid) {
+            walk(process, 0, &children, &mut visited, &mut output);
+        }
+    }
+    output
+}
+
 /// True when a GPU sample carries at least one real telemetry value.
 /// A valid 0 % utilization is telemetry; an all-`None` sample is not.
 pub fn gpu_has_telemetry(sample: &GpuSample) -> bool {
@@ -529,6 +595,8 @@ pub struct ViewState {
     pub selected_cpu: Option<u32>,
     /// Optional Diagnostics category filter.
     pub diagnostic_filter: Option<crate::diagnostics::DiagnosticCategory>,
+    /// Show processes as a parent/child tree instead of a flat sorted list.
+    pub process_tree: bool,
     /// Sensor whose detailed inspector is open.
     pub selected_sensor: Option<String>,
     /// Interactive chart state keyed by a stable chart identifier.
@@ -566,6 +634,7 @@ impl Default for ViewState {
             command_index: 0,
             selected_cpu: None,
             diagnostic_filter: None,
+            process_tree: false,
             selected_sensor: None,
             charts: HashMap::new(),
         }
@@ -937,6 +1006,51 @@ mod tests {
             id: id.to_string(),
             utilization_percent: utilization,
             ..Default::default()
+        }
+    }
+
+    fn proc(pid: u32, ppid: Option<u32>, name: &str) -> ProcessSample {
+        ProcessSample {
+            pid,
+            ppid,
+            name: name.to_string(),
+            ..ProcessSample::default()
+        }
+    }
+
+    #[test]
+    fn process_tree_orders_parents_before_children() {
+        let processes = vec![
+            proc(1, None, "init"),
+            proc(10, Some(1), "b-service"),
+            proc(11, Some(1), "a-service"),
+            proc(100, Some(10), "worker"),
+            proc(200, Some(999), "orphan"),
+        ];
+        let order = process_tree_order(&processes);
+        let flattened: Vec<(u32, usize)> = order
+            .iter()
+            .map(|node| (node.process.pid, node.depth))
+            .collect();
+        assert_eq!(
+            flattened,
+            vec![(1, 0), (11, 1), (10, 1), (100, 2), (200, 0)]
+        );
+        assert_eq!(order.len(), processes.len(), "every process appears once");
+    }
+
+    #[test]
+    fn process_tree_handles_cycles_and_self_parents() {
+        let processes = vec![
+            proc(5, Some(6), "a"),
+            proc(6, Some(5), "b"),
+            proc(7, Some(7), "self"),
+        ];
+        let order = process_tree_order(&processes);
+        let pids: Vec<u32> = order.iter().map(|node| node.process.pid).collect();
+        assert_eq!(pids.len(), 3);
+        for pid in [5, 6, 7] {
+            assert_eq!(pids.iter().filter(|value| **value == pid).count(), 1);
         }
     }
 

@@ -667,5 +667,7 @@
   "history.statistic": "Statistică",
   "history.relative": "Relativ",
   "history.difference": "Diferență",
-  "benchmarks.incompatible.metadata": "Lipsesc metadatele de configurație ale workload-ului"
+  "benchmarks.incompatible.metadata": "Lipsesc metadatele de configurație ale workload-ului",
+  "processes.read_rate": "Citire/s",
+  "processes.write_rate": "Scriere/s"
 }

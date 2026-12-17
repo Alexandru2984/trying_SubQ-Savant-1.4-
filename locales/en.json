@@ -667,5 +667,7 @@
   "history.statistic": "Statistic",
   "history.relative": "Relative",
   "history.difference": "Difference",
-  "benchmarks.incompatible.metadata": "Missing workload configuration metadata"
+  "benchmarks.incompatible.metadata": "Missing workload configuration metadata",
+  "processes.read_rate": "Read/s",
+  "processes.write_rate": "Write/s"
 }

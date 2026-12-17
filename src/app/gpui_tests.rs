@@ -786,6 +786,10 @@ async fn process_pinning_shows_bounded_history(cx: &mut TestAppContext) {
     };
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot, cx));
     click(cx, "nav-PS");
+    click(cx, "process-tree");
+    assert!(app.read_with(cx, |app, _| app.view.process_tree));
+    click(cx, "process-tree");
+    assert!(!app.read_with(cx, |app, _| app.view.process_tree));
     click(cx, "pin-0");
     assert_eq!(app.read_with(cx, |app, _| app.process_history.len()), 1);
     click(cx, "pin-0");

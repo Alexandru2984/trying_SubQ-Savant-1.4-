@@ -77,6 +77,7 @@ pub(crate) fn process_row(
     theme: &Theme,
     process: &ProcessSample,
     index: usize,
+    depth: usize,
     pinned: bool,
     cx: &mut Context<HardwareScopeApp>,
 ) -> gpui::Div {
@@ -85,6 +86,7 @@ pub(crate) fn process_row(
         .items_center()
         .gap_3()
         .h(px(26.0))
+        .pl(px(depth as f32 * 12.0))
         .border_b_1()
         .border_color(theme.border)
         .child(
@@ -128,6 +130,32 @@ pub(crate) fn process_row(
                         .rss_bytes
                         .map(|value| Unit::Bytes.format(value as f64))
                         .unwrap_or_else(|| "unavailable".into()),
+                ),
+        )
+        .child(
+            div()
+                .w(px(84.0))
+                .font_family(theme.mono_font.clone())
+                .text_size(px(9.5))
+                .text_color(theme.text_faint)
+                .child(
+                    process
+                        .read_bytes_per_sec
+                        .map(|value| Unit::BytesPerSecond.format(value))
+                        .unwrap_or_else(|| "-".into()),
+                ),
+        )
+        .child(
+            div()
+                .w(px(84.0))
+                .font_family(theme.mono_font.clone())
+                .text_size(px(9.5))
+                .text_color(theme.text_faint)
+                .child(
+                    process
+                        .write_bytes_per_sec
+                        .map(|value| Unit::BytesPerSecond.format(value))
+                        .unwrap_or_else(|| "-".into()),
                 ),
         )
         .child(

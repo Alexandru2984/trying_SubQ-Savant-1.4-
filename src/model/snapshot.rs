@@ -438,6 +438,8 @@ pub struct BatterySample {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProcessSample {
     pub pid: u32,
+    /// Parent process id from `/proc/<pid>/stat`, when available.
+    pub ppid: Option<u32>,
     pub name: String,
     pub cpu_percent: Option<f64>,
     /// Resident set size in bytes (not exact unique physical memory).
@@ -449,6 +451,9 @@ pub struct ProcessSample {
     pub start_time_s: Option<f64>,
     pub read_bytes: Option<u64>,
     pub write_bytes: Option<u64>,
+    /// Rates derived from byte-counter deltas over a monotonic interval.
+    pub read_bytes_per_sec: Option<f64>,
+    pub write_bytes_per_sec: Option<f64>,
 }
 
 /// One RAPL/powercap energy domain.
