@@ -104,6 +104,7 @@ fn sanitized_inventory(inventory: &Inventory) -> serde_json::Value {
         "sensor_chips": inventory.sensor_chips,
         "pci_devices": inventory.pci_devices.len(),
         "usb_devices": inventory.usb_devices.len(),
+        "storage_controllers": inventory.storage_controllers.len(),
         "uptime_s": inventory.uptime_s,
     })
 }
@@ -209,6 +210,10 @@ fn print_inventory(json: bool) {
     );
     println!("PCI devices: {}", inventory.pci_devices.len());
     println!("USB devices: {}", inventory.usb_devices.len());
+    println!(
+        "Storage controllers: {}",
+        inventory.storage_controllers.len()
+    );
     println!(
         "Uptime: {}",
         hardwarescope::model::Unit::Seconds.format(inventory.uptime_s)

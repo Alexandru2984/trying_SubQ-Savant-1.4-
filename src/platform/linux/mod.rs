@@ -15,6 +15,7 @@ pub mod powercap;
 pub mod process;
 pub mod sensors;
 pub mod smart;
+pub mod storage_controllers;
 pub mod sysfs;
 pub mod system;
 pub mod usb;

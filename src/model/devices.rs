@@ -130,3 +130,19 @@ impl Default for SmartData {
         }
     }
 }
+
+/// Read-only storage-controller / firmware metadata.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StorageController {
+    /// `nvme`, `scsi_host` or `ata_link`.
+    pub kind: String,
+    /// Sysfs entry name (not a unique device identifier).
+    pub name: String,
+    pub driver: Option<String>,
+    pub model: Option<String>,
+    pub firmware: Option<String>,
+    pub state: Option<String>,
+    /// Negotiated link speed, when the kernel reports it.
+    pub speed: Option<String>,
+    pub availability: Availability,
+}

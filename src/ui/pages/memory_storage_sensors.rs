@@ -551,6 +551,80 @@ impl HardwareScopeApp {
                     .child(section_title(theme, self.tr("usb.title"))),
             )
             .child(usb)
+            .child(
+                div()
+                    .mt_2()
+                    .child(section_title(theme, self.tr("storage.controllers"))),
+            )
+            .child({
+                let mut rows = div().flex().flex_col();
+                if self.inventory.storage_controllers.is_empty() {
+                    rows = rows.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(self.tr("common.unavailable")),
+                    );
+                }
+                for controller in self.inventory.storage_controllers.iter().take(12) {
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .w(px(80.0))
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(10.0))
+                                    .text_color(theme.accent)
+                                    .child(controller.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(70.0))
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_faint)
+                                    .child(controller.kind.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text)
+                                    .text_ellipsis()
+                                    .child(
+                                        controller
+                                            .model
+                                            .clone()
+                                            .or_else(|| controller.driver.clone())
+                                            .unwrap_or_default(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(90.0))
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_muted)
+                                    .child(controller.firmware.clone().unwrap_or_default()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(110.0))
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_faint)
+                                    .child(controller.speed.clone().unwrap_or_default()),
+                            )
+                            .child(availability_badge(theme, controller.availability)),
+                    );
+                }
+                rows
+            })
     }
 
     // ----------------------------------------------------------------- Storage
