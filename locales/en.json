@@ -669,5 +669,7 @@
   "history.difference": "Difference",
   "benchmarks.incompatible.metadata": "Missing workload configuration metadata",
   "processes.read_rate": "Read/s",
-  "processes.write_rate": "Write/s"
+  "processes.write_rate": "Write/s",
+  "processes.details": "Process details",
+  "processes.select_details": "Select a process with DETAILS"
 }

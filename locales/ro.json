@@ -669,5 +669,7 @@
   "history.difference": "Diferență",
   "benchmarks.incompatible.metadata": "Lipsesc metadatele de configurație ale workload-ului",
   "processes.read_rate": "Citire/s",
-  "processes.write_rate": "Scriere/s"
+  "processes.write_rate": "Scriere/s",
+  "processes.details": "Detalii proces",
+  "processes.select_details": "Selectați un proces cu DETAILS"
 }

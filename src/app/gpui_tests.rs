@@ -82,6 +82,8 @@ fn test_app_with_inventory(
         suite_queue: std::collections::VecDeque::new(),
         minimize_to_tray: false,
         shutdown_errors: Vec::new(),
+        selected_process: None,
+        cgroup_info: None,
         soak_max_update_ms: 0.0,
         soak_max_overshoot_ms: 0.0,
         tray_started: false,
@@ -1948,4 +1950,43 @@ async fn shutdown_cancels_a_real_history_query(cx: &mut TestAppContext) {
         "shutdown must cancel and join the real history query"
     );
     assert!(app.read_with(cx, |app, _| app.history_pending.is_none()));
+}
+
+#[gpui::test]
+async fn process_details_show_cgroup_information(cx: &mut TestAppContext) {
+    use hardwarescope::model::snapshot::ProcessSample;
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let self_pid = std::process::id();
+    let snapshot = Snapshot {
+        processes: vec![ProcessSample {
+            pid: self_pid,
+            name: "self".to_string(),
+            start_time_s: Some(1.0),
+            ..ProcessSample::default()
+        }],
+        process_fresh: true,
+        ..Snapshot::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot, cx));
+    click(cx, "nav-PS");
+    click(cx, "details-0");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.selected_process.map(|(pid, _)| pid)),
+        Some(self_pid)
+    );
+    let info = app
+        .read_with(cx, |app, _| app.cgroup_info.clone())
+        .expect("cgroup information");
+    assert!(
+        matches!(
+            info.availability,
+            hardwarescope::model::Availability::Available
+                | hardwarescope::model::Availability::PermissionRestricted
+        ),
+        "unexpected availability: {:?}",
+        info.availability
+    );
 }

@@ -182,6 +182,19 @@ pub(crate) fn process_row(
             let sample = process.clone();
             tagged_chip(
                 theme,
+                "DETAILS",
+                format!("details-{index}"),
+                false,
+                cx.listener(move |app, _, _, cx| {
+                    app.select_process(sample.clone());
+                    cx.notify();
+                }),
+            )
+        })
+        .child({
+            let sample = process.clone();
+            tagged_chip(
+                theme,
                 if pinned { "PINNED" } else { "PIN" },
                 format!("pin-{index}"),
                 pinned,

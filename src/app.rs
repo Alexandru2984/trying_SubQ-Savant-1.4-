@@ -279,6 +279,8 @@ pub struct HardwareScopeApp {
     pub(crate) alert_engine: AlertEngine,
     pub(crate) diagnostics: DiagnosticEngine,
     pub(crate) process_history: hardwarescope::process_history::ProcessHistoryStore,
+    pub(crate) selected_process: Option<hardwarescope::model::snapshot::ProcessSample>,
+    pub(crate) cgroup_info: Option<hardwarescope::platform::linux::cgroup::CgroupInfo>,
     pub(crate) alert_events: Vec<AlertEvent>,
     pub(crate) storage: Option<Storage>,
     pub(crate) sessions: Vec<SessionRow>,
@@ -438,6 +440,8 @@ impl HardwareScopeApp {
             alert_engine: AlertEngine::new(),
             diagnostics: DiagnosticEngine::new(),
             process_history: Default::default(),
+            selected_process: None,
+            cgroup_info: None,
             alert_events: Vec::new(),
             storage,
             sessions,
@@ -1300,6 +1304,18 @@ impl HardwareScopeApp {
         self.analysis.compare_session_id = None;
         self.analysis.compare_series.clear();
         self.analysis.compare_summary = None;
+    }
+
+    /// Select a process and read its cgroup v2 usage (small read-only files).
+    pub(crate) fn select_process(&mut self, sample: hardwarescope::model::snapshot::ProcessSample) {
+        let start_ms = sample
+            .start_time_s
+            .map(|seconds| (seconds * 1000.0) as u64)
+            .unwrap_or(0);
+        self.view.selected_process = Some((sample.pid, start_ms));
+        self.cgroup_info =
+            Some(hardwarescope::platform::linux::cgroup::collect_cgroup_for_pid(sample.pid));
+        self.selected_process = Some(sample);
     }
 
     pub(crate) fn toggle_process_pin(

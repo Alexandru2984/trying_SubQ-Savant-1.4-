@@ -433,6 +433,7 @@ impl HardwareScopeApp {
                             .child(format!("{count} {}", self.tr("processes.sorted_by_cpu"))),
                     ),
             )
+            .child(self.process_details_panel(theme))
             .child(self.process_history_panel(theme, cx))
             .child(
                 panel(theme).px_4().py_2().child(header).child(
@@ -457,6 +458,115 @@ impl HardwareScopeApp {
                     .h(px(540.0)),
                 ),
             )
+    }
+
+    fn process_details_panel(&self, theme: &Theme) -> impl IntoElement {
+        let mut body = div().flex().flex_col().gap_1();
+        match &self.selected_process {
+            Some(process) => {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(kv_value(theme, "PID", process.pid.to_string()))
+                        .child(kv_value(
+                            theme,
+                            self.tr("processes.process"),
+                            process.name.clone(),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            self.tr("processes.threads"),
+                            process
+                                .threads
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "PPID",
+                            process
+                                .ppid
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "unavailable".into()),
+                        )),
+                );
+                if let Some(info) = &self.cgroup_info {
+                    let memory = |value: Option<u64>| {
+                        value
+                            .map(|v| Unit::Bytes.format(v as f64))
+                            .unwrap_or_else(|| "unavailable".into())
+                    };
+                    body = body
+                        .child(kv_value(
+                            theme,
+                            "cgroup v2",
+                            info.path.clone().unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "memory.current",
+                            memory(info.memory_current_bytes),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "memory.max",
+                            info.memory_max_bytes
+                                .map(|v| Unit::Bytes.format(v as f64))
+                                .unwrap_or_else(|| "unlimited / unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "memory usage",
+                            hardwarescope::platform::linux::cgroup::memory_usage_percent(info)
+                                .map(|v| format!("{v:.1} %"))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "CPU throttled",
+                            hardwarescope::platform::linux::cgroup::cpu_throttle_percent(&info.cpu)
+                                .map(|v| format!("{v:.1} %"))
+                                .unwrap_or_else(|| "unavailable".into()),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "io read/write",
+                            format!(
+                                "{} / {}",
+                                memory(info.io_read_bytes),
+                                memory(info.io_write_bytes)
+                            ),
+                        ))
+                        .child(kv_value(
+                            theme,
+                            "pressure mem/cpu/io",
+                            format!(
+                                "{} / {} / {}",
+                                info.memory_pressure_some_avg10
+                                    .map(|v| format!("{v:.2} %"))
+                                    .unwrap_or_else(|| "unavailable".into()),
+                                info.cpu_pressure_some_avg10
+                                    .map(|v| format!("{v:.2} %"))
+                                    .unwrap_or_else(|| "unavailable".into()),
+                                info.io_pressure_some_avg10
+                                    .map(|v| format!("{v:.2} %"))
+                                    .unwrap_or_else(|| "unavailable".into()),
+                            ),
+                        ))
+                        .child(availability_badge(theme, info.availability));
+                }
+            }
+            None => body = body.child(empty_state(theme, self.tr("processes.select_details"))),
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("processes.details")))
+            .child(body)
     }
 
     pub(crate) fn process_history_panel(

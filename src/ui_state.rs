@@ -597,6 +597,8 @@ pub struct ViewState {
     pub diagnostic_filter: Option<crate::diagnostics::DiagnosticCategory>,
     /// Show processes as a parent/child tree instead of a flat sorted list.
     pub process_tree: bool,
+    /// Selected process identity (pid, start time in ms).
+    pub selected_process: Option<(u32, u64)>,
     /// Sensor whose detailed inspector is open.
     pub selected_sensor: Option<String>,
     /// Interactive chart state keyed by a stable chart identifier.
@@ -635,6 +637,7 @@ impl Default for ViewState {
             selected_cpu: None,
             diagnostic_filter: None,
             process_tree: false,
+            selected_process: None,
             selected_sensor: None,
             charts: HashMap::new(),
         }

@@ -1,6 +1,7 @@
 //! Linux collectors backed by `/proc`, `/sys` and documented read-only interfaces.
 
 pub mod battery;
+pub mod cgroup;
 pub mod cpu;
 pub mod cpu_diag;
 pub mod direct_io;
