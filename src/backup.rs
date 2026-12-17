@@ -329,7 +329,7 @@ pub fn read_manifest(backup: &Path) -> Result<BackupManifest, BackupError> {
     let path = backup.join(MANIFEST_NAME);
     let mut file = match std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(&path)
     {
         Ok(file) => file,
@@ -393,7 +393,7 @@ pub fn restore_backup(
             // race on the payload path.
             let mut source_file = match std::fs::OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_NOFOLLOW)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                 .open(&source)
             {
                 Ok(file) => file,
@@ -728,6 +728,90 @@ mod tests {
         assert!(!destination.join("other").exists());
         assert!(staging2.exists(), "caller still owns the staging directory");
         std::fs::remove_dir_all(&staging2).unwrap();
+    }
+
+    fn make_fifo(path: &Path) {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt as _;
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated path and mkfifo has no
+        // memory-safety side effects.
+        let result = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(
+            result,
+            0,
+            "mkfifo failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    #[test]
+    fn special_files_are_rejected_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("backup");
+        std::fs::create_dir(&backup).unwrap();
+        // A FIFO at the manifest path: O_NONBLOCK prevents a blocking open.
+        make_fifo(&backup.join(MANIFEST_NAME));
+        let outcome = read_manifest(&backup);
+        assert!(
+            matches!(outcome, Err(BackupError::NotRegular(_))),
+            "{outcome:?}"
+        );
+
+        // A FIFO as a payload entry is rejected before any read as well.
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup-payload");
+        create_backup(&profile, &backup, 1).unwrap();
+        let payload = backup.join(SETTINGS_NAME);
+        std::fs::remove_file(&payload).unwrap();
+        make_fifo(&payload);
+        let restored = dir.path().join("restored");
+        let outcome = restore_backup(&backup, &restored, Some(&profile));
+        assert!(
+            matches!(outcome, Err(BackupError::NotRegular(_))),
+            "{outcome:?}"
+        );
+        assert!(!restored.exists());
+    }
+
+    #[test]
+    fn interrupted_staging_is_cleaned_up_and_unrelated_staging_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        Settings::default()
+            .save_to(&profile.join(SETTINGS_NAME))
+            .unwrap();
+        // A corrupt database makes the SQLite backup fail after staging began.
+        std::fs::write(profile.join(DATABASE_NAME), b"not a database").unwrap();
+        let destination = dir.path().join("backup");
+        assert!(create_backup(&profile, &destination, 1).is_err());
+        assert!(!destination.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".hardwarescope-backup-")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "owned staging must be removed: {leftovers:?}"
+        );
+
+        // An unrelated pre-existing staging entry is never touched.
+        let unrelated = dir.path().join(".hardwarescope-backup-unrelated.tmp");
+        std::fs::create_dir(&unrelated).unwrap();
+        std::fs::write(unrelated.join("keep"), b"x").unwrap();
+        std::fs::remove_file(profile.join(DATABASE_NAME)).unwrap();
+        Settings::default()
+            .save_to(&profile.join(SETTINGS_NAME))
+            .unwrap();
+        create_backup(&profile, &destination, 2).unwrap();
+        assert!(unrelated.join("keep").is_file());
     }
 
     #[test]
