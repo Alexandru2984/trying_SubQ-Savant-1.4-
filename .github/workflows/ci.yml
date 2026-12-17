@@ -24,7 +24,13 @@ jobs:
 
       - name: Install native GPUI dependencies
         run: |
-          sudo apt-get update
+          # The GitHub image can ship third-party apt sources (for example
+          # packages.microsoft.com) that intermittently return 403 and break
+          # `apt-get update`. Only the Ubuntu sources are needed here.
+          sudo apt-get update \
+            -o Dir::Etc::sourcelist="sources.list.d/ubuntu.sources" \
+            -o Dir::Etc::sourceparts="-" \
+            -o APT::Get::List-Cleanup="0"
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libwayland-dev libvulkan-dev libfontconfig-dev \
