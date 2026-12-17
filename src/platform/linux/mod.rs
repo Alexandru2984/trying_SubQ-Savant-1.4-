@@ -7,6 +7,7 @@ pub mod cpu_diag;
 pub mod direct_io;
 pub mod disk;
 pub mod gpu;
+pub mod hotplug;
 pub mod memory;
 pub mod network;
 pub mod pci;

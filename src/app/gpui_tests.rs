@@ -93,6 +93,7 @@ fn test_app_with_inventory(
         smart_cancel: Arc::new(AtomicBool::new(false)),
         inventory_pending: None,
         inventory_handle: None,
+        hotplug: None,
         history_cancel: Arc::new(AtomicBool::new(false)),
         last_inventory_refresh: std::time::Instant::now(),
         settings_path: std::env::temp_dir().join(format!(
@@ -1989,4 +1990,48 @@ async fn process_details_show_cgroup_information(cx: &mut TestAppContext) {
         "unexpected availability: {:?}",
         info.availability
     );
+}
+
+#[gpui::test]
+async fn hotplug_event_triggers_inventory_refresh(cx: &mut TestAppContext) {
+    use hardwarescope::platform::linux::hotplug::HotplugMonitor;
+    let watch = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.hotplug = Some(
+            HotplugMonitor::start(&[watch.path().to_path_buf()], Duration::from_millis(50))
+                .unwrap(),
+        );
+    });
+    std::fs::write(watch.path().join("new-device"), b"x").unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        app.update(cx, |app, cx| {
+            app.poll(cx);
+        });
+        if app.read_with(cx, |app, _| app.inventory_pending.is_some()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hotplug event did not start a refresh"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Let the refresh finish so the worker is not left running.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        app.update(cx, |app, cx| {
+            app.poll(cx);
+        });
+        if app.read_with(cx, |app, _| app.inventory_pending.is_none()) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }

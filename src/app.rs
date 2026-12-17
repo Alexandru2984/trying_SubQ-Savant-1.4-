@@ -302,6 +302,7 @@ pub struct HardwareScopeApp {
     smart_cancel: Arc<AtomicBool>,
     inventory_pending: Option<Receiver<Inventory>>,
     inventory_handle: Option<JoinHandle<()>>,
+    pub(crate) hotplug: Option<hardwarescope::platform::linux::hotplug::HotplugMonitor>,
     history_cancel: Arc<AtomicBool>,
     last_inventory_refresh: std::time::Instant,
     settings_path: std::path::PathBuf,
@@ -468,6 +469,11 @@ impl HardwareScopeApp {
             smart_pending: None,
             smart_cancel: Arc::new(AtomicBool::new(false)),
             inventory_pending: None,
+            hotplug: hardwarescope::platform::linux::hotplug::HotplugMonitor::start(
+                &[PathBuf::from("/run/udev/data")],
+                Duration::from_millis(500),
+            )
+            .ok(),
             inventory_handle: None,
             history_cancel: Arc::new(AtomicBool::new(false)),
             last_inventory_refresh: std::time::Instant::now(),
@@ -539,6 +545,19 @@ impl HardwareScopeApp {
     /// so the ticker only requests a redraw when needed.
     pub(crate) fn poll(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        // Event-driven discovery: udev database changes are debounced by the
+        // monitor; a single inventory refresh is shared with the periodic path.
+        let hotplug_batch = self
+            .hotplug
+            .as_mut()
+            .and_then(|monitor| monitor.try_latest());
+        if let Some(batch) = hotplug_batch {
+            tracing::debug!(entries = batch.len(), "hotplug change batch");
+            if self.inventory_pending.is_none() {
+                self.refresh_inventory();
+            }
+            changed = true;
+        }
         // Conservative periodic rediscovery: no full scan per udev event, no
         // overlapping refreshes, and identities are preserved by the collectors.
         if self.inventory_pending.is_none()
