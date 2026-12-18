@@ -17,7 +17,7 @@ Superseded 0.7.0 details remain in Git history.
 | Platform | Linux (Wayland/X11) |
 | Local suite | 539 tests: 455 library, 79 binary, 5 integration; zero failures |
 | Lints | `cargo clippy --all-targets -D warnings` passed |
-| CI | 0.8.0 remote run pending first push of this tree |
+| CI | GitHub Actions run `50388942639` passed on `b0f6f94` (Linux build and tests, 5m00s) |
 
 ## 0.8.0 gates
 

@@ -4,10 +4,10 @@
 
 - Target: **HardwareScope 0.8.0** — native hardware diagnostics and benchmarking suite.
 - Baseline: verified 0.7.0 at `16b9671`.
-- Current tree: uncommitted 0.8.0 implementation on `main`.
-- Last known good commit: `16b9671` (0.7.0, remote CI passed).
+- Current tree: committed 0.8.0 implementation on `main` at `b0f6f94`.
+- Previous good commit: `16b9671` (0.7.0).
 
-## Implemented in this working tree
+## Implemented for 0.8.0
 
 - Unified topology graph and capability matrix (`src/topology.rs`) from kernel-reported
   CPU/NUMA/cache/PCI/USB/GPU/storage/network/battery/sensor relationships.
@@ -75,14 +75,15 @@ cargo test --locked
   integration:   5 passed, 0 failed
   total:       539 passed, 0 failed
 
-cargo clippy --locked --all-targets -- -D warnings   passed before the final docs/version edits
+cargo clippy --locked --all-targets -- -D warnings   passed
+GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
 The 0.7.0 baseline had 508 tests. This tree adds 31 tests.
 
 ## Outstanding issues
 
-- Final 0.8.0 Clippy/doc/release/package run and remote CI are pending.
+- Final 0.8.0 release archive and package hash are generated after this checkpoint commit.
 - Continuous p95 is unavailable; exact p95 is per-bucket or rebuild-based.
 - ECC counters, GPU engine-specific utilization, memory channel mapping and some vendor
   telemetry remain unavailable because the kernel does not expose them through current
