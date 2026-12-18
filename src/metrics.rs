@@ -412,6 +412,54 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
             };
             push(&mut metrics, metric.with_device(gpu.id.clone()));
         }
+        let throttle_source = if gpu.throttle.source.is_empty() {
+            gpu.source.as_str()
+        } else {
+            gpu.throttle.source.as_str()
+        };
+        let active = if gpu.throttle.availability == Availability::Available {
+            Some(u8::from(gpu.throttle.throttled) as f64)
+        } else {
+            None
+        };
+        let active_metric = match active {
+            Some(value) => Metric::new(
+                format!("gpu.{}.throttle.active", gpu.id),
+                "GPU throttle active".to_string(),
+                Unit::Count,
+                MetricKind::VendorReported,
+                throttle_source,
+                Some(value),
+                timestamp_ms,
+            ),
+            None => Metric::unavailable(
+                format!("gpu.{}.throttle.active", gpu.id),
+                "GPU throttle active",
+                Unit::Count,
+                MetricKind::VendorReported,
+                throttle_source,
+                gpu.throttle.availability,
+                timestamp_ms,
+            ),
+        };
+        push(&mut metrics, active_metric.with_device(gpu.id.clone()));
+        if gpu.throttle.availability == Availability::Available {
+            for reason in &gpu.throttle.reasons {
+                push(
+                    &mut metrics,
+                    Metric::new(
+                        format!("gpu.{}.throttle.{}", gpu.id, reason.slug()),
+                        format!("GPU throttle {}", reason.slug()),
+                        Unit::Count,
+                        MetricKind::VendorReported,
+                        throttle_source,
+                        Some(1.0),
+                        timestamp_ms,
+                    )
+                    .with_device(gpu.id.clone()),
+                );
+            }
+        }
     }
 
     for battery in &snapshot.batteries {

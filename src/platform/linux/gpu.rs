@@ -13,10 +13,12 @@
 use std::path::Path;
 
 use nvml_wrapper::Nvml;
+use nvml_wrapper::bitmasks::device::ThrottleReasons;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 
 use crate::model::snapshot::{
-    GpuEngineUtilization, GpuInfo, GpuSample, GpuVendor, SensorCategory, SensorReading,
+    GpuEngineUtilization, GpuInfo, GpuSample, GpuThrottleReason, GpuThrottleState, GpuVendor,
+    SensorCategory, SensorReading,
 };
 use crate::platform::linux::sensors::collect_hwmon_chip;
 use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse};
@@ -242,6 +244,7 @@ fn sample_drm_card(card: &DrmCard, timestamp_ms: u64) -> GpuSample {
     sample.vram_total_bytes = read_parse::<u64>(format!("{device}/mem_info_vram_total"));
     sample.pcie_link = pcie_link(&card.pci_address);
     sample.engine_utilization = GpuEngineUtilization::unsupported("drm/hwmon");
+    sample.throttle = GpuThrottleState::unsupported("drm/hwmon");
 
     // Intel exposes the current GT frequency in MHz at the card level.
     let intel_freq = read_parse::<f64>(format!("/sys/class/drm/{}/gt_cur_freq_mhz", card.card))
@@ -271,6 +274,59 @@ fn sample_drm_card(card: &DrmCard, timestamp_ms: u64) -> GpuSample {
         }
     }
     sample
+}
+
+fn throttle_state(
+    current: ThrottleReasons,
+    supported: ThrottleReasons,
+    source: &str,
+) -> GpuThrottleState {
+    let checks = [
+        (ThrottleReasons::GPU_IDLE, GpuThrottleReason::Idle),
+        (
+            ThrottleReasons::APPLICATIONS_CLOCKS_SETTING,
+            GpuThrottleReason::ApplicationsClocks,
+        ),
+        (
+            ThrottleReasons::SW_POWER_CAP,
+            GpuThrottleReason::SoftwarePowerCap,
+        ),
+        (
+            ThrottleReasons::HW_SLOWDOWN,
+            GpuThrottleReason::HardwareSlowdown,
+        ),
+        (ThrottleReasons::SYNC_BOOST, GpuThrottleReason::SyncBoost),
+        (
+            ThrottleReasons::SW_THERMAL_SLOWDOWN,
+            GpuThrottleReason::SoftwareThermal,
+        ),
+        (
+            ThrottleReasons::HW_THERMAL_SLOWDOWN,
+            GpuThrottleReason::HardwareThermal,
+        ),
+        (
+            ThrottleReasons::HW_POWER_BRAKE_SLOWDOWN,
+            GpuThrottleReason::HardwarePowerBrake,
+        ),
+        (
+            ThrottleReasons::DISPLAY_CLOCK_SETTING,
+            GpuThrottleReason::DisplayClock,
+        ),
+    ];
+    let mut reasons = Vec::new();
+    let mut known = ThrottleReasons::NONE;
+    for (flag, reason) in checks {
+        known |= flag;
+        if supported.contains(flag) && current.contains(flag) {
+            reasons.push(reason);
+        }
+    }
+    let unknown_bits = current.bits() & !known.bits();
+    if unknown_bits != 0 {
+        reasons.push(GpuThrottleReason::Unknown);
+    }
+    let benign = ThrottleReasons::NONE.bits() | ThrottleReasons::GPU_IDLE.bits();
+    GpuThrottleState::from_reported(reasons, unknown_bits, current.bits() & !benign != 0, source)
 }
 
 fn pstate_label(raw: &str) -> String {
@@ -305,6 +361,10 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
             crate::model::Availability::TemporarilyUnavailable,
             "nvml",
         );
+        sample.throttle = GpuThrottleState::unavailable(
+            crate::model::Availability::TemporarilyUnavailable,
+            "nvml",
+        );
         return sample;
     }
 
@@ -334,6 +394,17 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
                 .map(|info| info.utilization),
             "nvml",
         );
+        sample.throttle = match (
+            device.current_throttle_reasons(),
+            device.supported_throttle_reasons(),
+        ) {
+            (Ok(current), Ok(supported)) => throttle_state(current, supported, "nvml"),
+            (Ok(current), Err(_)) => throttle_state(current, current, "nvml"),
+            (Err(_), _) => GpuThrottleState::unavailable(
+                crate::model::Availability::TemporarilyUnavailable,
+                "nvml",
+            ),
+        };
         if let Ok(memory) = device.memory_info() {
             sample.vram_used_bytes = Some(memory.used);
             sample.vram_total_bytes = Some(memory.total);
@@ -437,6 +508,10 @@ impl GpuCollector {
                             status.as_deref().unwrap_or("unknown")
                         ),
                         engine_utilization: GpuEngineUtilization::unavailable(
+                            crate::model::Availability::TemporarilyUnavailable,
+                            "nvml",
+                        ),
+                        throttle: GpuThrottleState::unavailable(
                             crate::model::Availability::TemporarilyUnavailable,
                             "nvml",
                         ),
@@ -549,6 +624,38 @@ mod tests {
         );
         assert_eq!(unsupported.encoder_percent, None);
         assert_eq!(unsupported.decoder_percent, None);
+    }
+
+    #[test]
+    fn throttle_reasons_are_mapped_from_reported_bits() {
+        let current =
+            ThrottleReasons::SW_THERMAL_SLOWDOWN | ThrottleReasons::HW_POWER_BRAKE_SLOWDOWN;
+        let supported = current | ThrottleReasons::GPU_IDLE;
+        let state = throttle_state(current, supported, "fixture");
+        assert!(state.throttled);
+        assert!(state.thermal_reason());
+        assert!(state.reasons.contains(&GpuThrottleReason::SoftwareThermal));
+        assert!(
+            state
+                .reasons
+                .contains(&GpuThrottleReason::HardwarePowerBrake)
+        );
+
+        let idle = throttle_state(
+            ThrottleReasons::GPU_IDLE,
+            ThrottleReasons::GPU_IDLE,
+            "fixture",
+        );
+        assert!(!idle.throttled);
+        assert_eq!(idle.reasons, vec![GpuThrottleReason::Idle]);
+
+        let unknown = throttle_state(
+            ThrottleReasons::from_bits_retain(1 << 63),
+            ThrottleReasons::NONE,
+            "fixture",
+        );
+        assert!(unknown.unknown_bits != 0);
+        assert!(unknown.reasons.contains(&GpuThrottleReason::Unknown));
     }
 
     #[test]

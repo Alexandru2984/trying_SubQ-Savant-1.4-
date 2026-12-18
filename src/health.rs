@@ -716,6 +716,45 @@ fn gpu_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
                     gpu.engine_utilization.availability
                 ));
             }
+            if gpu.throttle.availability == Availability::Available {
+                if gpu.throttle.throttled {
+                    state = state.max(HealthState::Attention);
+                    for reason in &gpu.throttle.reasons {
+                        component.add_evidence(HealthEvidence::new(
+                            EvidenceNature::HardwareReported,
+                            format!("gpu.throttle.{}", reason.slug()),
+                            format!("GPU throttle reason {}", reason.slug()),
+                            &gpu.throttle.source,
+                            Availability::Available,
+                        ));
+                    }
+                } else {
+                    component.add_evidence(HealthEvidence::new(
+                        EvidenceNature::HardwareReported,
+                        "gpu.throttle.none",
+                        "no active GPU throttle reason",
+                        &gpu.throttle.source,
+                        Availability::Available,
+                    ));
+                }
+                if gpu.throttle.unknown_bits != 0 {
+                    component.add_limitation(format!(
+                        "Unknown GPU throttle bits: {:#x}",
+                        gpu.throttle.unknown_bits
+                    ));
+                }
+                if gpu.throttle.thermal_reason() {
+                    component.add_limitation(
+                        "Hardware reported a thermal throttle reason; this is evidence, not a measured cause"
+                            .to_string(),
+                    );
+                }
+            } else {
+                component.add_missing(format!(
+                    "GPU throttle reasons ({:?})",
+                    gpu.throttle.availability
+                ));
+            }
             component.with_state(state)
         })
         .collect()
@@ -1465,6 +1504,12 @@ mod tests {
                     Some(20),
                     "fixture",
                 ),
+                throttle: crate::model::snapshot::GpuThrottleState::from_reported(
+                    vec![crate::model::snapshot::GpuThrottleReason::SoftwareThermal],
+                    0,
+                    true,
+                    "fixture",
+                ),
                 source: "fixture".to_string(),
                 ..GpuSample::default()
             }],
@@ -1489,6 +1534,14 @@ mod tests {
                 .evidence
                 .iter()
                 .any(|evidence| evidence.metric == "gpu.encoder.utilization")
+        );
+        assert!(
+            profile
+                .component("gpu-gpu0")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "gpu.throttle.software_thermal")
         );
         assert_eq!(
             profile.component("battery-BAT0").unwrap().state,

@@ -534,6 +534,118 @@ impl GpuEngineUtilization {
     }
 }
 
+/// Hardware-reported GPU throttle reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuThrottleReason {
+    Idle,
+    ApplicationsClocks,
+    SoftwarePowerCap,
+    HardwareSlowdown,
+    SyncBoost,
+    SoftwareThermal,
+    HardwareThermal,
+    HardwarePowerBrake,
+    DisplayClock,
+    Unknown,
+}
+
+impl GpuThrottleReason {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::ApplicationsClocks => "applications_clocks",
+            Self::SoftwarePowerCap => "software_power_cap",
+            Self::HardwareSlowdown => "hardware_slowdown",
+            Self::SyncBoost => "sync_boost",
+            Self::SoftwareThermal => "software_thermal",
+            Self::HardwareThermal => "hardware_thermal",
+            Self::HardwarePowerBrake => "hardware_power_brake",
+            Self::DisplayClock => "display_clock",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Idle => "gpu.throttle.idle",
+            Self::ApplicationsClocks => "gpu.throttle.applications_clocks",
+            Self::SoftwarePowerCap => "gpu.throttle.software_power_cap",
+            Self::HardwareSlowdown => "gpu.throttle.hardware_slowdown",
+            Self::SyncBoost => "gpu.throttle.sync_boost",
+            Self::SoftwareThermal => "gpu.throttle.software_thermal",
+            Self::HardwareThermal => "gpu.throttle.hardware_thermal",
+            Self::HardwarePowerBrake => "gpu.throttle.hardware_power_brake",
+            Self::DisplayClock => "gpu.throttle.display_clock",
+            Self::Unknown => "gpu.throttle.unknown",
+        }
+    }
+}
+
+/// Hardware-reported throttle reasons plus explicit availability.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuThrottleState {
+    pub reasons: Vec<GpuThrottleReason>,
+    pub unknown_bits: u64,
+    pub throttled: bool,
+    pub availability: Availability,
+    pub source: String,
+}
+
+impl Default for GpuThrottleState {
+    fn default() -> Self {
+        Self {
+            reasons: Vec::new(),
+            unknown_bits: 0,
+            throttled: false,
+            availability: Availability::NotSampled,
+            source: String::new(),
+        }
+    }
+}
+
+impl GpuThrottleState {
+    pub fn unsupported(source: impl Into<String>) -> Self {
+        Self {
+            availability: Availability::Unsupported,
+            source: source.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn unavailable(availability: Availability, source: impl Into<String>) -> Self {
+        Self {
+            availability,
+            source: source.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn from_reported(
+        reasons: Vec<GpuThrottleReason>,
+        unknown_bits: u64,
+        throttled: bool,
+        source: impl Into<String>,
+    ) -> Self {
+        Self {
+            reasons,
+            unknown_bits,
+            throttled,
+            availability: Availability::Available,
+            source: source.into(),
+        }
+    }
+
+    pub fn thermal_reason(&self) -> bool {
+        self.reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                GpuThrottleReason::SoftwareThermal | GpuThrottleReason::HardwareThermal
+            )
+        })
+    }
+}
+
 /// Live GPU telemetry. Every field is optional and vendor-dependent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GpuSample {
@@ -554,6 +666,8 @@ pub struct GpuSample {
     pub pcie_link: Option<String>,
     #[serde(default)]
     pub engine_utilization: GpuEngineUtilization,
+    #[serde(default)]
+    pub throttle: GpuThrottleState,
     pub source: String,
 }
 

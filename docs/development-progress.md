@@ -33,6 +33,8 @@
 - Network interface appearance/disappearance, link-state, speed and MTU change
   events from inventory refreshes, integrated into the incident timeline and
   Network health evidence.
+- NVML GPU throttle reasons with explicit unsupported states, unknown-bit
+  preservation and Topology/Health/Metrics integration.
 - SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
   recordings, incidents and aggregates remain compatible.
 - Benchmark environment capture, full-run boundaries and structured telemetry links.
@@ -88,16 +90,16 @@ Final 0.8.0 verification and release preparation:
 
 ```text
 cargo test --locked
-  library:     478 passed, 0 failed
+  library:     479 passed, 0 failed
   binary:       81 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       564 passed, 0 failed
+  total:       565 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 56 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 57 tests.
 
 ## Outstanding issues
 

@@ -32,6 +32,9 @@ database uses an independent schema version.
 - Deterministic network-interface state-change events (appearance,
   disappearance, link state, negotiated speed and MTU) from inventory refreshes,
   integrated into the incident timeline and hardware health evidence.
+- Hardware-reported NVML GPU throttle reasons with unknown-bit preservation,
+  explicit unsupported states for DRM/hwmon adapters, and Topology/Health/Metrics
+  integration. Throttle reasons are evidence, not automatic causal diagnosis.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

@@ -185,7 +185,7 @@ are kept because they are distinct kernel interfaces, and each retains its prove
 | hwmon (attached to DRM device) | AMD/Intel | temperature (edge/junction/memory by label), power, fan, frequency |
 | `pp_dpm_sclk` | AMD | current shader clock (marked entry) |
 | `gt_cur_freq_mhz` | Intel | current GT frequency |
-| NVML | NVIDIA | utilization, memory utilization, encoder/decoder utilization where reported, VRAM, temperature, power, clocks, fan, P-state, PCIe generation/width |
+| NVML | NVIDIA | utilization, memory utilization, encoder/decoder utilization where reported, hardware-reported throttle reasons, VRAM, temperature, power, clocks, fan, P-state, PCIe generation/width |
 
 The GPU collector's NVML state (`available`, `unavailable (library not loaded)` or
 `not queried yet`) is surfaced in the Topology capability matrix as `gpu.nvml` and as health
@@ -195,6 +195,12 @@ Engine-specific utilization is vendor-dependent. NVML encoder/decoder utilizatio
 when reported; DRM/hwmon adapters report `Unsupported` rather than an invented engine value.
 Individual missing engines remain `NotSampled` or `Unsupported`, never zero. The Topology
 matrix exposes `gpu.engine_utilization` for the aggregate capability.
+
+NVML throttle reasons are preserved as hardware-reported bit flags (idle, application clocks,
+software power cap, hardware slowdown, sync boost, software/hardware thermal, hardware power
+brake, display clock) with any unknown bits recorded. They are evidence that throttling
+occurred, not proof of its cause. DRM/hwmon adapters report `Unsupported`; the Topology matrix
+exposes `gpu.throttle_reasons`.
 
 ### GPU wake policy
 

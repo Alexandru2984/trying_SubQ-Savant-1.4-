@@ -1099,6 +1099,34 @@ impl<'a> Builder<'a> {
             },
             "NVML/DRM hwmon",
         );
+        let throttle_state = if self
+            .snapshot
+            .gpus
+            .iter()
+            .any(|gpu| gpu.throttle.availability == Availability::Available)
+        {
+            CapabilityState::Supported
+        } else if self
+            .snapshot
+            .gpus
+            .iter()
+            .any(|gpu| gpu.throttle.availability == Availability::PermissionRestricted)
+        {
+            CapabilityState::PermissionRestricted
+        } else {
+            CapabilityState::Unsupported
+        };
+        self.add_capability(
+            "gpu.throttle_reasons",
+            "GPU",
+            throttle_state,
+            if throttle_state == CapabilityState::Supported {
+                "Hardware-reported GPU throttle reasons are exposed".to_string()
+            } else {
+                "Hardware-reported GPU throttle reasons are not exposed".to_string()
+            },
+            "NVML",
+        );
         for gpu in &self.inventory.gpus {
             let pci_parent = format!("pci-{}", gpu.id);
             let parent = if self.ids.contains(&pci_parent) {
@@ -1120,6 +1148,29 @@ impl<'a> Builder<'a> {
                         )
                     } else {
                         format!("{:?}", sample.engine_utilization.availability)
+                    }
+                })
+                .unwrap_or_else(|| "not sampled".to_string());
+            let throttle_text = self
+                .snapshot
+                .gpus
+                .iter()
+                .find(|sample| sample.id == gpu.id || sample.id == format!("pci:{}", gpu.id))
+                .map(|sample| {
+                    if sample.throttle.availability == Availability::Available {
+                        if sample.throttle.throttled {
+                            sample
+                                .throttle
+                                .reasons
+                                .iter()
+                                .map(|reason| reason.slug())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        } else {
+                            "none".to_string()
+                        }
+                    } else {
+                        format!("{:?}", sample.throttle.availability)
                     }
                 })
                 .unwrap_or_else(|| "not sampled".to_string());
@@ -1161,6 +1212,7 @@ impl<'a> Builder<'a> {
                             .unwrap_or_else(|| "unavailable".to_string()),
                     ),
                     ("engine utilization".to_string(), engine_text),
+                    ("throttle reasons".to_string(), throttle_text),
                 ],
                 sensor_ids: Vec::new(),
                 availability: Availability::Available,
@@ -1873,6 +1925,12 @@ mod tests {
                 Some(4),
                 "nvml",
             ),
+            throttle: crate::model::snapshot::GpuThrottleState::from_reported(
+                vec![crate::model::snapshot::GpuThrottleReason::SoftwareThermal],
+                0,
+                true,
+                "nvml",
+            ),
             source: "nvml".to_string(),
             ..crate::model::snapshot::GpuSample::default()
         }];
@@ -1881,12 +1939,21 @@ mod tests {
             capability.id == "gpu.engine_utilization"
                 && capability.state == CapabilityState::Supported
         }));
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "gpu.throttle_reasons"
+                && capability.state == CapabilityState::Supported
+        }));
         let gpu = topology.node("gpu-0000:01:00.0").unwrap();
         assert!(
             gpu.details
                 .iter()
                 .any(|(key, value)| key == "engine utilization" && value.contains("encoder"))
         );
+        assert!(gpu
+            .details
+            .iter()
+            .any(|(key, value)| key == "throttle reasons"
+                && value.contains("software_thermal")));
     }
 
     #[test]
