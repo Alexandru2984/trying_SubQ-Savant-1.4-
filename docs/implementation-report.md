@@ -217,3 +217,18 @@ Remaining partial workstreams and accepted blockers: deeper multiple-recording t
 analysis, full benchmark warm-up methodology, further native UX polish, and the documented
 platform limits for screen-reader output, real input-method engines and the `MinimizeToTray`
 window call in `TestPlatform`.
+
+## 0.6.0 stabilization checkpoint
+
+- Latest verified code commit `85f45e7`; CI run `50334961228` passed.
+- Local suite: 421 tests (342 library + 77 binary + 2 integration), zero failures; GPU tests
+  6 passed with 2 intentionally ignored (physical adapter required).
+- Added after the 0.6.0 release tag: four-recording historical comparison, cross-domain
+  correlation observations in the timeline, compact-window metric selection, alert sensor
+  bindings, storage-controller and SMBIOS memory-device inventory, sensor source/freshness
+  inspection, progressive configurable benchmark repetitions, and in-project accessibility
+  assertions.
+- `fmt`, Clippy (default and `gpu-compute`), documentation with `-D warnings`, Release build
+  and native startup pass on this code.
+- Remaining platform blockers are unchanged: screen-reader output, a real input-method engine
+  and `Window::minimize_window` in `TestPlatform`.

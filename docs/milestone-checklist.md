@@ -11,9 +11,9 @@ marked with its actual status and the evidence that supports it. Version remains
 | Branch | `main` |
 | Toolchain | Rust 1.100.0 (pinned, matches upstream GPUI 0.3.0) |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
-| Latest verified code commit | `364d4c8` |
-| Latest verified CI run | `50307574730` (passed) |
-| Local suite at that commit | 410 tests: 334 library + 74 binary + 2 integration, zero failures |
+| Latest verified code commit | `85f45e7` |
+| Latest verified CI run | `50334961228` (passed) |
+| Local suite at that commit | 421 tests: 342 library + 77 binary + 2 integration, zero failures |
 
 ## Gate matrix
 
