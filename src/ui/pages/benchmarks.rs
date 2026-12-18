@@ -422,6 +422,30 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .child(tagged_chip(
+                        theme,
+                        "WARM-UP",
+                        "bench-warmup",
+                        self.benchmark.warm_up,
+                        cx.listener(|app, _, _, cx| {
+                            app.benchmark.warm_up = !app.benchmark.warm_up;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        format!("REPEAT x{}", self.benchmark.repeats),
+                        "bench-repeat",
+                        self.benchmark.repeats > 1,
+                        cx.listener(|app, _, _, cx| {
+                            app.benchmark.repeats = match app.benchmark.repeats {
+                                1 => 3,
+                                3 => 5,
+                                _ => 1,
+                            };
+                            cx.notify();
+                        }),
+                    ))
                     .when(workload.is_gpu(), |this| {
                         this.child(tagged_chip(
                             theme,

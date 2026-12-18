@@ -229,6 +229,10 @@ async fn benchmark_controls_update_configuration(cx: &mut TestAppContext) {
     assert!(app.read_with(cx, |app, _| app.benchmark.direct_io));
     click(cx, "correlate-telemetry");
     assert!(app.read_with(cx, |app, _| app.benchmark.correlate_telemetry));
+    click(cx, "bench-warmup");
+    assert!(app.read_with(cx, |app, _| app.benchmark.warm_up));
+    click(cx, "bench-repeat");
+    assert_eq!(app.read_with(cx, |app, _| app.benchmark.repeats), 3);
 }
 
 #[gpui::test]

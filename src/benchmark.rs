@@ -169,6 +169,16 @@ pub struct BenchmarkConfig {
     /// Use the software Vulkan adapter for GPU workloads (development only).
     #[serde(default)]
     pub gpu_software: bool,
+    /// Run one untimed warm-up iteration before measuring.
+    #[serde(default)]
+    pub warm_up: bool,
+    /// Independent measured repetitions (1-5).
+    #[serde(default = "default_repeats")]
+    pub repeats: u32,
+}
+
+fn default_repeats() -> u32 {
+    1
 }
 
 impl Default for BenchmarkConfig {
@@ -181,6 +191,8 @@ impl Default for BenchmarkConfig {
             storage_file_bytes: 16 * 1024 * 1024,
             direct_io: false,
             gpu_software: false,
+            warm_up: false,
+            repeats: 1,
         }
     }
 }
@@ -227,6 +239,19 @@ pub struct BenchmarkResult {
     /// Workload parameters needed to judge comparability.
     #[serde(default)]
     pub workload_parameters: Option<String>,
+    /// Number of measured repetitions contributing to the statistics.
+    #[serde(default)]
+    pub repeat_count: Option<u32>,
+    /// Sample standard deviation across repetitions.
+    #[serde(default)]
+    pub throughput_stddev: Option<f64>,
+    #[serde(default)]
+    pub throughput_min: Option<f64>,
+    #[serde(default)]
+    pub throughput_max: Option<f64>,
+    /// Coefficient of variation (stddev / mean).
+    #[serde(default)]
+    pub throughput_cv: Option<f64>,
     pub cancelled: bool,
     pub error: Option<String>,
     pub notes: Vec<String>,
@@ -260,6 +285,11 @@ impl BenchmarkResult {
             adapter: None,
             adapter_class: None,
             workload_parameters: None,
+            repeat_count: None,
+            throughput_stddev: None,
+            throughput_min: None,
+            throughput_max: None,
+            throughput_cv: None,
             cancelled: false,
             error: None,
             notes: Vec::new(),
@@ -302,7 +332,72 @@ fn set_progress(progress: &AtomicU8, value: u8) {
 
 /// Run one bounded benchmark synchronously. Callers that need responsiveness
 /// run it on a worker thread and poll the progress/cancel handles.
+/// Run a bounded benchmark with optional warm-up and repeated measurement.
+///
+/// Each repetition executes the whole workload independently. The reported
+/// throughput is the mean of the repetitions, with min/max, sample standard
+/// deviation and coefficient of variation attached.
 pub fn run_benchmark(
+    config: &BenchmarkConfig,
+    limits: &BenchmarkLimits,
+    cancel: Arc<AtomicBool>,
+    progress: Arc<AtomicU8>,
+) -> BenchmarkResult {
+    let config = bounded_config(config, limits);
+    let repeats = config.repeats.clamp(1, 5) as usize;
+    let mut samples: Vec<f64> = Vec::new();
+    let mut last: Option<BenchmarkResult> = None;
+    let iterations = repeats + usize::from(config.warm_up);
+    for index in 0..iterations {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        set_progress(&progress, (index as f64 / iterations as f64 * 100.0) as u8);
+        let result = run_once(&config, limits, Arc::clone(&cancel), Arc::clone(&progress));
+        let warm_up = config.warm_up && index == 0;
+        if result.error.is_some() || result.cancelled || cancel.load(Ordering::Relaxed) {
+            last = Some(result);
+            break;
+        }
+        if !warm_up {
+            if let Some(value) = result
+                .throughput_ops_per_sec
+                .or(result.throughput_bytes_per_sec)
+            {
+                samples.push(value);
+            }
+            last = Some(result);
+        }
+    }
+    let mut result =
+        last.unwrap_or_else(|| BenchmarkResult::empty(config.workload, config.threads));
+    result.repeat_count = Some(samples.len() as u32);
+    if let Some(stats) = crate::bench_suite::variability(&samples) {
+        result.throughput_stddev = Some(stats.stddev);
+        result.throughput_min = Some(stats.min);
+        result.throughput_max = Some(stats.max);
+        result.throughput_cv = Some(stats.coefficient_of_variation);
+        if result.throughput_ops_per_sec.is_some() {
+            result.throughput_ops_per_sec = Some(stats.mean);
+        }
+        if result.throughput_bytes_per_sec.is_some() {
+            result.throughput_bytes_per_sec = Some(stats.mean);
+        }
+        result.notes.push(format!(
+            "Repeated {} times{}; mean {:.2}, sd {:.2}, CV {:.1} %.",
+            stats.samples,
+            if config.warm_up { " after warm-up" } else { "" },
+            stats.mean,
+            stats.stddev,
+            stats.coefficient_of_variation * 100.0
+        ));
+    }
+    result.cancelled = cancel.load(Ordering::Relaxed);
+    set_progress(&progress, 100);
+    result
+}
+
+fn run_once(
     config: &BenchmarkConfig,
     limits: &BenchmarkLimits,
     cancel: Arc<AtomicBool>,
@@ -1993,6 +2088,50 @@ mod tests {
                 "{workload:?}: {parameters}"
             );
         }
+    }
+
+    #[test]
+    fn repeated_runs_report_variability_and_warm_up_is_untimed() {
+        let result = run(
+            BenchmarkConfig {
+                workload: Workload::CpuInteger,
+                duration: Duration::from_millis(10),
+                repeats: 3,
+                warm_up: true,
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert_eq!(result.repeat_count, Some(3));
+        let stddev = result.throughput_stddev.expect("stddev");
+        assert!(stddev >= 0.0);
+        let min = result.throughput_min.unwrap();
+        let max = result.throughput_max.unwrap();
+        assert!(min <= max);
+        let mean = result.throughput_ops_per_sec.unwrap();
+        assert!(mean >= min && mean <= max);
+        assert!(result.throughput_cv.is_some());
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|note| note.contains("after warm-up")),
+            "{:?}",
+            result.notes
+        );
+
+        // Defaults preserve the previous single-run behavior.
+        let single = run(
+            BenchmarkConfig {
+                workload: Workload::CpuInteger,
+                duration: Duration::from_millis(10),
+                ..Default::default()
+            },
+            fast_limits(),
+        );
+        assert_eq!(single.repeat_count, Some(1));
+        assert_eq!(single.throughput_stddev, Some(0.0));
     }
 
     #[test]

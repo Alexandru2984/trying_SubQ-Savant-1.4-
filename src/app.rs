@@ -216,6 +216,8 @@ pub(crate) struct BenchmarkUi {
     pub storage_confirmed: bool,
     pub direct_io: bool,
     pub gpu_software: bool,
+    pub warm_up: bool,
+    pub repeats: u32,
     pub correlate_telemetry: bool,
     pub telemetry_session: Option<i64>,
     pub telemetry_started_by_app: bool,
@@ -238,6 +240,8 @@ impl BenchmarkUi {
             storage_confirmed: false,
             direct_io: false,
             gpu_software: false,
+            warm_up: false,
+            repeats: 1,
             correlate_telemetry: false,
             telemetry_session: None,
             telemetry_started_by_app: false,
@@ -2190,6 +2194,8 @@ impl HardwareScopeApp {
             storage_file_bytes: self.benchmark.file_mb * 1024 * 1024,
             direct_io: self.benchmark.direct_io,
             gpu_software: self.benchmark.gpu_software,
+            warm_up: self.benchmark.warm_up,
+            repeats: self.benchmark.repeats,
         };
         // Opt-in telemetry correlation reuses the existing recording engine.
         self.benchmark.telemetry_session = None;
