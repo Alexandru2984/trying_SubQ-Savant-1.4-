@@ -461,6 +461,9 @@ pub struct Settings {
     pub selected_suite: usize,
     pub report_directory: Option<std::path::PathBuf>,
     pub export_directory: Option<std::path::PathBuf>,
+    /// Optional user-supplied local inference executable. No model is bundled.
+    #[serde(default)]
+    pub local_inference_command: Option<std::path::PathBuf>,
     pub report_redact: bool,
     pub sidebar_collapsed: bool,
     /// Desktop notifications are opt-in.
@@ -503,6 +506,7 @@ impl Default for Settings {
             selected_suite: 0,
             report_directory: None,
             export_directory: None,
+            local_inference_command: None,
             report_redact: true,
             sidebar_collapsed: false,
             notifications_enabled: false,

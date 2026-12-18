@@ -210,6 +210,32 @@ impl HardwareScopeApp {
                     |this, row| this.child(row),
                 )
         });
+        let command_name = self
+            .settings
+            .local_inference_command
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| self.tr("assistant.not_configured").to_string());
+        let local_output: Option<AnyElement> = match &self.investigation.local_result {
+            Some(Ok(draft)) => {
+                let mut list = div().flex().flex_col().gap_1();
+                for statement in draft.statements.iter().take(8) {
+                    list = list.child(div().text_size(px(9.5)).text_color(theme.text_muted).child(
+                        format!("{} [{}]", statement.text, statement.evidence.join(", ")),
+                    ));
+                }
+                Some(list.into_any_element())
+            }
+            Some(Err(error)) => Some(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.warning)
+                    .child(error.clone())
+                    .into_any_element(),
+            ),
+            None => None,
+        };
         panel(theme)
             .p_3()
             .flex()
@@ -224,7 +250,38 @@ impl HardwareScopeApp {
                     .child(badge(theme, self.tr("assistant.backend"), theme.text_muted)),
             )
             .child(chips)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(badge(theme, command_name, theme.text_muted))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("assistant.configure"),
+                        "assistant-configure-local",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.prompt_local_inference_command(cx);
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("assistant.run"),
+                        "assistant-run-local",
+                        self.investigation.local_running,
+                        cx.listener(|app, _, _, cx| {
+                            app.run_local_inference();
+                            cx.notify();
+                        }),
+                    ))
+                    .when(self.investigation.local_running, |this| {
+                        this.child(badge(theme, self.tr("assistant.running"), theme.accent))
+                    }),
+            )
             .when_some(answer, |this, answer| this.child(answer))
+            .when_some(local_output, |this, output| this.child(output))
     }
 
     fn incident_chart(

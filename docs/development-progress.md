@@ -17,6 +17,11 @@
   missing measurements, limitations and no composite score or failure prediction.
 - hwmon temperature max/critical limits, optional battery chemistry and NVML
   availability surfaced in Topology capability/details and Health evidence.
+- Optional user-supplied local inference command adapter behind the grounded
+  draft validator, with bounded request/output, timeout, cancellation,
+  process-group cleanup and explicit configuration in the Investigation UI.
+- Keyboard-focusable Topology tree rows with button roles, labels and
+  Enter/Space activation.
 - SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
   recordings, incidents and aggregates remain compatible.
 - Benchmark environment capture, full-run boundaries and structured telemetry links.
@@ -72,16 +77,16 @@ Final 0.8.0 verification and release preparation:
 
 ```text
 cargo test --locked
-  library:     457 passed, 0 failed
-  binary:       80 passed, 0 failed
+  library:     460 passed, 0 failed
+  binary:       81 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       542 passed, 0 failed
+  total:       546 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 34 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 38 tests.
 
 ## Outstanding issues
 

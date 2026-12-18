@@ -83,6 +83,8 @@ impl HardwareScopeApp {
             let selected = self.view.topology_selected.as_deref() == Some(node.id.as_str());
             let toggle_id = node.id.clone();
             let select_id = node.id.clone();
+            let key_id = node.id.clone();
+            let accessible_label = node.label.clone();
             let marker = if has_children {
                 if collapsed { "▸" } else { "▾" }
             } else {
@@ -125,10 +127,20 @@ impl HardwareScopeApp {
                     .border_b_1()
                     .border_color(theme.border)
                     .cursor_pointer()
+                    .focusable()
+                    .tab_stop(true)
+                    .role(gpui::Role::Button)
+                    .aria_label(accessible_label)
                     .when(selected, |this| this.bg(theme.accent_soft))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.view.select_topology_node(&select_id);
                         cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            app.view.select_topology_node(&key_id);
+                            cx.notify();
+                        }
                     }))
                     .child(toggle)
                     .child(

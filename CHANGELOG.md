@@ -99,8 +99,9 @@ database uses an independent schema version.
 - Deterministic replay with seeking, speed control, pause/resume, event
   navigation, anomaly re-running, detection-configuration comparison and
   labelled synthetic regression scenarios.
-- Deterministic evidence-grounded local assistant and structured draft
-  validation. No language-model runtime is bundled.
+- Deterministic evidence-grounded local assistant, structured draft validation
+  and an optional user-supplied local command adapter. No model or inference
+  runtime is bundled or downloaded.
 - CLI commands `replay` and `evidence`.
 - Anomaly sensitivity setting and manual baseline reset.
 

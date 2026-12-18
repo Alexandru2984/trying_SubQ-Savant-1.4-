@@ -18,7 +18,8 @@ use hardwarescope::alerts::{
     AlertEngine, AlertEvent, AlertMetric, AlertRule, values_from_snapshot,
 };
 use hardwarescope::assistant::{
-    AssistantContext, AssistantQuestion, GroundedAnswer, answer as assistant_answer,
+    AssistantContext, AssistantQuestion, GroundedAnswer, GroundedDraft, LocalCommandAdapter,
+    LocalInferenceAdapter, LocalInferenceRequest, answer as assistant_answer,
 };
 use hardwarescope::benchmark::{
     BenchmarkConfig, BenchmarkEnvironment, BenchmarkLimits, BenchmarkResult,
@@ -320,6 +321,11 @@ pub(crate) struct InvestigationUi {
     pub correlations: Vec<hardwarescope::investigation::HistoricalCorrelation>,
     pub assistant_question: AssistantQuestion,
     pub assistant_answer: Option<GroundedAnswer>,
+    pub local_running: bool,
+    pub local_pending: Option<Receiver<Result<GroundedDraft, String>>>,
+    pub local_handle: Option<JoinHandle<()>>,
+    pub local_cancel: Arc<AtomicBool>,
+    pub local_result: Option<Result<GroundedDraft, String>>,
     pub message: Option<String>,
 }
 
@@ -334,6 +340,11 @@ impl InvestigationUi {
             correlations: Vec::new(),
             assistant_question: AssistantQuestion::Summarize,
             assistant_answer: None,
+            local_running: false,
+            local_pending: None,
+            local_handle: None,
+            local_cancel: Arc::new(AtomicBool::new(false)),
+            local_result: None,
             message: None,
         }
     }
@@ -1004,6 +1015,26 @@ impl HardwareScopeApp {
             changed = true;
         }
 
+        let mut local_result = None;
+        if let Some(receiver) = &self.investigation.local_pending {
+            match receiver.try_recv() {
+                Ok(result) => local_result = Some(result),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    local_result = Some(Err("local inference worker exited".to_string()));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(result) = local_result {
+            self.investigation.local_pending = None;
+            self.investigation.local_running = false;
+            if let Some(handle) = self.investigation.local_handle.take() {
+                let _ = handle.join();
+            }
+            self.investigation.local_result = Some(result);
+            changed = true;
+        }
+
         if let Some(session) = &self.recording {
             let status = session.status();
             if status != self.recording_status {
@@ -1057,6 +1088,7 @@ impl HardwareScopeApp {
         self.investigation.replay_playing = false;
         self.investigation.correlations.clear();
         self.investigation.assistant_answer = None;
+        self.investigation.local_result = None;
     }
 
     pub(crate) fn cycle_incident_filter(&mut self) {
@@ -1227,6 +1259,110 @@ impl HardwareScopeApp {
         };
         self.investigation.assistant_question = question;
         self.investigation.assistant_answer = Some(assistant_answer(&context, question));
+    }
+
+    /// Choose the optional local inference executable. No model is downloaded.
+    pub(crate) fn prompt_local_inference_command(&mut self, cx: &mut Context<Self>) {
+        let prompt = SharedString::from(self.tr("assistant.configure").to_string());
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            app.settings.local_inference_command = Some(path);
+                            app.persist();
+                            app.status_message = app.tr("assistant.configured").to_string();
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        app.status_message = app.tr("destination.cancelled").to_string()
+                    }
+                    Ok(Err(error)) => {
+                        app.status_message =
+                            format!("{} {error}", app.tr("destination.picker_failed"))
+                    }
+                    Err(error) => {
+                        app.status_message =
+                            format!("{} {error}", app.tr("destination.picker_failed"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Run the optional user-supplied local inference executable in the
+    /// background. Its output is validated against the same evidence seam.
+    pub(crate) fn run_local_inference(&mut self) {
+        let Some(command) = self.settings.local_inference_command.clone() else {
+            self.status_message = self.tr("assistant.not_configured").to_string();
+            return;
+        };
+        if self.investigation.local_running {
+            return;
+        }
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            self.status_message = self.tr("investigation.select").to_string();
+            return;
+        };
+        let Some(incident) = self.incident_store.get(&id).cloned() else {
+            return;
+        };
+        let metrics: std::collections::HashSet<String> = incident
+            .events
+            .iter()
+            .flat_map(|event| {
+                event
+                    .evidence
+                    .iter()
+                    .filter_map(|evidence| evidence.metric.clone())
+            })
+            .collect();
+        let anomalies: Vec<_> = self
+            .anomaly_monitor
+            .events()
+            .iter()
+            .filter(|anomaly| metrics.contains(&anomaly.metric))
+            .cloned()
+            .collect();
+        let diagnoses = incident.diagnoses.clone();
+        let correlations = self.investigation.correlations.clone();
+        let context = AssistantContext {
+            incident: &incident,
+            diagnoses: &diagnoses,
+            anomalies: &anomalies,
+            correlations: &correlations,
+            limitations: &[],
+        };
+        let request =
+            LocalInferenceRequest::from_context(&context, self.investigation.assistant_question);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.investigation.local_cancel = Arc::clone(&cancel);
+        let (sender, receiver) = channel();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-local-inference".to_string())
+            .spawn(move || {
+                let result = match LocalCommandAdapter::new(command) {
+                    Ok(mut adapter) => adapter
+                        .infer(&request, &cancel)
+                        .map_err(|error| error.to_string()),
+                    Err(error) => Err(error.to_string()),
+                };
+                let _ = sender.send(result);
+            })
+            .ok();
+        self.investigation.local_pending = Some(receiver);
+        self.investigation.local_handle = handle;
+        self.investigation.local_running = true;
+        self.investigation.local_result = None;
     }
 
     /// Build a deterministic replay from the selected incident's live metric
@@ -4737,7 +4873,14 @@ impl HardwareScopeApp {
         if let Some(handle) = self.benchmark.handle.take() {
             let _ = handle.join();
         }
-        // 2. Cancel and join a background export.
+        // 2. Cancel and join optional local inference.
+        self.investigation
+            .local_cancel
+            .store(true, Ordering::Relaxed);
+        if let Some(handle) = self.investigation.local_handle.take() {
+            let _ = handle.join();
+        }
+        // 3. Cancel and join a background export.
         if let Some(cancel) = &self.export_cancel {
             cancel.store(true, Ordering::Relaxed);
         }

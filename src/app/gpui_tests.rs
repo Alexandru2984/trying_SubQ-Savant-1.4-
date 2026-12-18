@@ -2406,6 +2406,73 @@ async fn health_history_compares_two_persisted_profiles(cx: &mut TestAppContext)
     }));
 }
 
+#[cfg(unix)]
+#[gpui::test]
+async fn local_inference_result_is_validated_in_the_workspace(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let evidence_id = app.update(cx, |app, cx| {
+        let event = hardwarescope::incident::IncidentEvent::new(
+            1_000,
+            hardwarescope::incident::EventCategory::Thermal,
+            hardwarescope::incident::IncidentSeverity::Warning,
+            "investigation.event.thermal",
+            hardwarescope::incident::Provenance::live("test"),
+        )
+        .with_component("cpu0")
+        .with_evidence(hardwarescope::incident::Evidence::new(
+            hardwarescope::incident::EvidenceClass::MeasuredObservation,
+            1_000,
+            "test",
+            "package temperature high",
+        ));
+        let change = app.incident_store.ingest(event);
+        app.select_incident(&change.incident_id);
+        cx.notify();
+        app.incident_store.get(&change.incident_id).unwrap().events[0].evidence[0]
+            .id
+            .clone()
+    });
+
+    let directory = tempfile::tempdir().unwrap();
+    let adapter = directory.path().join("adapter.sh");
+    std::fs::write(
+        &adapter,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{{\"statements\":[{{\"text\":\"observed\",\"evidence\":[\"{evidence_id}\"],\"classification\":\"measured_observation\"}}]}}'\n"
+        ),
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&adapter).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&adapter, permissions).unwrap();
+
+    app.update(cx, |app, _| {
+        app.settings.local_inference_command = Some(adapter);
+        app.run_local_inference();
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while app.read_with(cx, |app, _| app.investigation.local_running) {
+        app.update(cx, |app, cx| {
+            app.poll(cx);
+        });
+        assert!(
+            std::time::Instant::now() < deadline,
+            "local inference did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let result = app
+        .read_with(cx, |app, _| app.investigation.local_result.clone())
+        .expect("local result");
+    assert_eq!(result.unwrap().statements.len(), 1);
+}
+
 #[gpui::test]
 async fn investigation_workspace_opens_and_acknowledges(cx: &mut TestAppContext) {
     let settings = Settings {

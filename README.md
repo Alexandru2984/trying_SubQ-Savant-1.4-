@@ -50,7 +50,7 @@ and privacy-conscious diagnostic reports.
 | Performance reports | Benchmark environment capture, structured telemetry-window links, compatible-run comparison, environment-difference reporting, exact telemetry window statistics and text/CSV/HTML/JSON exports |
 | Percentile semantics | Exact nearest-rank bucket percentiles from retained raw samples, bounded rebuild p95, and explicitly unavailable continuous p95 |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 542 automated tests (457 library + 80 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison, hwmon limits, battery chemistry and investigation workflows |
+| Tests | 546 automated tests (460 library + 81 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison, hwmon limits, battery chemistry, local inference validation and investigation workflows |
 
 > **0.8.0 status:** this is a diagnostics-and-benchmarking milestone on Linux. The completion
 > matrix in [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with
@@ -77,8 +77,9 @@ These are documented limitations, not hidden placeholders:
 - Root-only SMART attributes.
 - Automatic hotplug events (device inventory refresh is conservative and periodic).
 - Public installers or binary distributions (project licensing remains undecided).
-- A bundled local language model. The optional assistant is deterministic and grounded in
-  existing evidence; it does not generate free-form model output or use the network.
+- A bundled local language model. The assistant is deterministic and grounded in existing
+  evidence, with an optional adapter for a user-supplied local executable; HardwareScope
+  neither ships nor downloads a model or inference runtime.
 - Automatic aggregate maintenance during recording. Multi-resolution aggregates are rebuilt
   explicitly from the History workspace on a background worker.
 - Cryptographic signing of evidence bundles. SHA-256 detects payload corruption or tampering

@@ -8,11 +8,18 @@
 //! changing the deterministic workflows.
 
 use std::collections::HashSet;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::anomaly::AnomalyEvent;
-use crate::incident::{Diagnosis, EvidenceClass, Incident, IncidentEvent, IncidentSeverity};
+use crate::incident::{
+    Diagnosis, EvidenceClass, Incident, IncidentEvent, IncidentSeverity, ResolutionStatus,
+};
 use crate::investigation::HistoricalCorrelation;
 
 pub const MAX_ASSISTANT_STATEMENTS: usize = 64;
@@ -326,6 +333,405 @@ pub fn single_event_incident(event: IncidentEvent) -> Incident {
     }
 }
 
+pub const MAX_LOCAL_REQUEST_BYTES: usize = 256 * 1024;
+pub const MAX_LOCAL_OUTPUT_BYTES: usize = 1024 * 1024;
+pub const MAX_LOCAL_ARGS: usize = 16;
+pub const MAX_LOCAL_ARG_CHARS: usize = 256;
+pub const DEFAULT_LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_LOCAL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Bounded, structured context sent to an optional local inference process.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalInferenceRequest {
+    pub question: AssistantQuestion,
+    pub incident_id: String,
+    pub incident_title_key: String,
+    pub incident_summary: String,
+    pub severity: IncidentSeverity,
+    pub status: ResolutionStatus,
+    pub components: Vec<String>,
+    pub diagnoses: Vec<LocalDiagnosis>,
+    pub anomalies: Vec<LocalAnomaly>,
+    pub correlations: Vec<LocalCorrelation>,
+    pub limitations: Vec<String>,
+    pub known_evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalDiagnosis {
+    pub id: String,
+    pub title_key: String,
+    pub classification: EvidenceClass,
+    pub supporting_evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalAnomaly {
+    pub id: String,
+    pub metric: String,
+    pub observed: f64,
+    pub baseline: f64,
+    pub method: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalCorrelation {
+    pub id: String,
+    pub left_metric: String,
+    pub right_metric: String,
+    pub lag_ms: i64,
+    pub coefficient: f64,
+    pub limitations: Vec<String>,
+}
+
+impl LocalInferenceRequest {
+    pub fn from_context(context: &AssistantContext<'_>, question: AssistantQuestion) -> Self {
+        let mut known: Vec<String> = context.known_evidence().into_iter().collect();
+        known.sort();
+        Self {
+            question,
+            incident_id: clip(&context.incident.id, 256),
+            incident_title_key: clip(&context.incident.title_key, 256),
+            incident_summary: clip(&context.incident.summary, 1024),
+            severity: context.incident.severity,
+            status: context.incident.status,
+            components: context
+                .incident
+                .components
+                .iter()
+                .take(32)
+                .map(|component| clip(component, 256))
+                .collect(),
+            diagnoses: context
+                .diagnoses
+                .iter()
+                .take(16)
+                .map(|diagnosis| LocalDiagnosis {
+                    id: clip(&diagnosis.id, 256),
+                    title_key: clip(&diagnosis.title_key, 256),
+                    classification: diagnosis.classification,
+                    supporting_evidence: diagnosis
+                        .supporting_evidence
+                        .iter()
+                        .take(32)
+                        .map(|reference| clip(reference, 256))
+                        .collect(),
+                })
+                .collect(),
+            anomalies: context
+                .anomalies
+                .iter()
+                .take(16)
+                .map(|anomaly| LocalAnomaly {
+                    id: clip(&anomaly.id, 256),
+                    metric: clip(&anomaly.metric, 256),
+                    observed: anomaly.observed_value,
+                    baseline: anomaly.baseline_value,
+                    method: anomaly.method.label().to_string(),
+                    score: anomaly.score,
+                })
+                .collect(),
+            correlations: context
+                .correlations
+                .iter()
+                .take(8)
+                .map(|correlation| LocalCorrelation {
+                    id: clip(&correlation.id, 256),
+                    left_metric: clip(&correlation.left_metric, 256),
+                    right_metric: clip(&correlation.right_metric, 256),
+                    lag_ms: correlation.lag_ms,
+                    coefficient: correlation.coefficient,
+                    limitations: correlation
+                        .limitations
+                        .iter()
+                        .map(|limitation| format!("{limitation:?}"))
+                        .collect(),
+                })
+                .collect(),
+            limitations: context
+                .limitations
+                .iter()
+                .take(16)
+                .map(|limitation| clip(limitation, 512))
+                .collect(),
+            known_evidence: known.into_iter().take(256).collect(),
+        }
+    }
+
+    pub fn known_evidence_set(&self) -> HashSet<String> {
+        self.known_evidence.iter().cloned().collect()
+    }
+}
+
+fn clip(text: &str, max: usize) -> String {
+    let single_line: String = text
+        .chars()
+        .filter(|character| !character.is_control() || *character == ' ')
+        .collect();
+    if single_line.chars().count() <= max {
+        single_line
+    } else {
+        let mut value: String = single_line.chars().take(max).collect();
+        value.push('…');
+        value
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LocalInferenceError {
+    #[error("invalid local inference command: {0}")]
+    InvalidCommand(String),
+    #[error("local inference I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("local inference JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("local inference was rejected: {0}")]
+    Rejected(String),
+    #[error("local inference timed out after {millis} ms")]
+    Timeout { millis: u64 },
+    #[error("local inference was cancelled")]
+    Cancelled,
+    #[error("local inference output is too large")]
+    OutputTooLarge,
+    #[error(transparent)]
+    Validation(#[from] AssistantError),
+}
+
+/// Optional backend behind the grounded-draft validation seam. No model is
+/// bundled or downloaded by HardwareScope.
+pub trait LocalInferenceAdapter {
+    fn name(&self) -> &str;
+    fn infer(
+        &mut self,
+        request: &LocalInferenceRequest,
+        cancel: &AtomicBool,
+    ) -> Result<GroundedDraft, LocalInferenceError>;
+}
+
+/// One-shot adapter for a user-supplied local executable.
+///
+/// The executable receives one JSON request on stdin and must write a
+/// `GroundedDraft` JSON object on stdout. It runs with a cleared environment, a
+/// bounded timeout and a hard output cap. HardwareScope does not provide or
+/// download the executable or any model.
+#[derive(Debug, Clone)]
+pub struct LocalCommandAdapter {
+    command: PathBuf,
+    args: Vec<String>,
+    timeout: Duration,
+    name: String,
+}
+
+impl LocalCommandAdapter {
+    pub fn new(command: impl Into<PathBuf>) -> Result<Self, LocalInferenceError> {
+        let command = command.into();
+        validate_local_command(&command)?;
+        let name = command
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "local inference".to_string());
+        Ok(Self {
+            command,
+            args: Vec::new(),
+            timeout: DEFAULT_LOCAL_TIMEOUT,
+            name,
+        })
+    }
+
+    pub fn with_arg(mut self, arg: impl Into<String>) -> Result<Self, LocalInferenceError> {
+        if self.args.len() >= MAX_LOCAL_ARGS {
+            return Err(LocalInferenceError::InvalidCommand(
+                "too many arguments".to_string(),
+            ));
+        }
+        let arg = arg.into();
+        if arg.chars().count() > MAX_LOCAL_ARG_CHARS || arg.contains('\0') {
+            return Err(LocalInferenceError::InvalidCommand(
+                "argument is too long or contains NUL".to_string(),
+            ));
+        }
+        self.args.push(arg);
+        Ok(self)
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout.clamp(Duration::from_millis(100), MAX_LOCAL_TIMEOUT);
+        self
+    }
+
+    pub fn command(&self) -> &Path {
+        &self.command
+    }
+}
+
+impl LocalInferenceAdapter for LocalCommandAdapter {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn infer(
+        &mut self,
+        request: &LocalInferenceRequest,
+        cancel: &AtomicBool,
+    ) -> Result<GroundedDraft, LocalInferenceError> {
+        let input = serde_json::to_vec(request)?;
+        if input.len() > MAX_LOCAL_REQUEST_BYTES {
+            return Err(LocalInferenceError::InvalidCommand(
+                "request exceeds the local inference limit".to_string(),
+            ));
+        }
+        let mut command = Command::new(&self.command);
+        command
+            .args(&self.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_clear()
+            .env("LC_ALL", "C");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
+        let mut child = command.spawn()?;
+        let stdin = child.stdin.take();
+        let writer = std::thread::spawn(move || {
+            if let Some(mut stdin) = stdin {
+                let _ = stdin.write_all(&input);
+            }
+        });
+        let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+        let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+        let stdout_handle = child.stdout.take().map(|pipe| {
+            std::thread::spawn(move || {
+                let _ = stdout_tx.send(read_local(pipe, MAX_LOCAL_OUTPUT_BYTES));
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|pipe| {
+            std::thread::spawn(move || {
+                let _ = stderr_tx.send(read_local(pipe, MAX_LOCAL_OUTPUT_BYTES));
+            })
+        });
+
+        let deadline = Instant::now() + self.timeout;
+        let mut failure = None;
+        let status = loop {
+            if cancel.load(Ordering::Relaxed) {
+                kill_local_child(&mut child);
+                failure = Some(LocalInferenceError::Cancelled);
+                break None;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        kill_local_child(&mut child);
+                        failure = Some(LocalInferenceError::Timeout {
+                            millis: self.timeout.as_millis() as u64,
+                        });
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(error) => {
+                    kill_local_child(&mut child);
+                    failure = Some(LocalInferenceError::Io(error));
+                    break None;
+                }
+            }
+        };
+        let _ = writer.join();
+        let stdout = stdout_handle
+            .map(|handle| join_local_reader(stdout_rx, handle))
+            .unwrap_or_default();
+        let stderr = stderr_handle
+            .map(|handle| join_local_reader(stderr_rx, handle))
+            .unwrap_or_default();
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if !status.is_some_and(|status| status.success()) {
+            return Err(LocalInferenceError::Rejected(format!(
+                "local inference exited unsuccessfully: {}",
+                String::from_utf8_lossy(&stderr)
+            )));
+        }
+        let draft: GroundedDraft = serde_json::from_slice(&stdout)?;
+        draft.validate(&request.known_evidence_set())?;
+        Ok(draft)
+    }
+}
+
+fn validate_local_command(path: &Path) -> Result<(), LocalInferenceError> {
+    if !path.is_absolute() {
+        return Err(LocalInferenceError::InvalidCommand(
+            "path must be absolute".to_string(),
+        ));
+    }
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| LocalInferenceError::InvalidCommand(error.to_string()))?;
+    if !metadata.is_file() {
+        return Err(LocalInferenceError::InvalidCommand(
+            "path is not a regular file".to_string(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(LocalInferenceError::InvalidCommand(
+                "file is not executable".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_local(mut reader: impl Read, max: usize) -> Vec<u8> {
+    let mut output = Vec::new();
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                let remaining = max.saturating_sub(output.len());
+                if remaining > 0 {
+                    output.extend_from_slice(&buffer[..count.min(remaining)]);
+                }
+            }
+        }
+    }
+    output
+}
+
+fn join_local_reader(
+    receiver: std::sync::mpsc::Receiver<Vec<u8>>,
+    handle: std::thread::JoinHandle<()>,
+) -> Vec<u8> {
+    match receiver.recv_timeout(Duration::from_millis(500)) {
+        Ok(data) => {
+            let _ = handle.join();
+            data
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+fn kill_local_child(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        // SAFETY: the child was spawned with `process_group(0)`, so `-pid`
+        // names exactly its own group. No unrelated process is signalled.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,5 +914,90 @@ mod tests {
                 .iter()
                 .any(|item| item.contains("causation"))
         );
+    }
+
+    #[test]
+    fn local_request_is_bounded_and_grounded() {
+        let incident = incident();
+        let anomalies = vec![anomaly()];
+        let diagnoses = vec![diagnosis()];
+        let context = AssistantContext {
+            incident: &incident,
+            diagnoses: &diagnoses,
+            anomalies: &anomalies,
+            correlations: &[],
+            limitations: &[],
+        };
+        let request = LocalInferenceRequest::from_context(&context, AssistantQuestion::Explain);
+        assert!(
+            request
+                .known_evidence
+                .contains(&"anomaly:cpu.temp:1000".to_string())
+        );
+        assert_eq!(request.diagnoses.len(), 1);
+        assert_eq!(request.anomalies.len(), 1);
+        let json = serde_json::to_vec(&request).unwrap();
+        assert!(json.len() <= MAX_LOCAL_REQUEST_BYTES);
+        let restored: LocalInferenceRequest = serde_json::from_slice(&json).unwrap();
+        assert_eq!(restored, request);
+    }
+
+    #[test]
+    fn local_command_must_be_an_absolute_executable_file() {
+        assert!(matches!(
+            LocalCommandAdapter::new("sh"),
+            Err(LocalInferenceError::InvalidCommand(_))
+        ));
+        assert!(matches!(
+            LocalCommandAdapter::new("/definitely/missing/adapter"),
+            Err(LocalInferenceError::InvalidCommand(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    fn executable_fixture(body: &str) -> (tempfile::TempDir, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("adapter.sh");
+        std::fs::write(&path, body).unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        (dir, path)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_adapter_accepts_only_grounded_output() {
+        let incident = incident();
+        let anomalies = vec![anomaly()];
+        let context = AssistantContext {
+            incident: &incident,
+            diagnoses: &[],
+            anomalies: &anomalies,
+            correlations: &[],
+            limitations: &[],
+        };
+        let request = LocalInferenceRequest::from_context(&context, AssistantQuestion::Explain);
+
+        let (_dir, valid) = executable_fixture(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"statements\":[{\"text\":\"observed\",\"evidence\":[\"anomaly:cpu.temp:1000\"],\"classification\":\"statistical_anomaly\"}]}'\n",
+        );
+        let mut adapter = LocalCommandAdapter::new(valid).unwrap();
+        let draft = adapter
+            .infer(&request, &AtomicBool::new(false))
+            .expect("grounded draft");
+        assert_eq!(draft.statements.len(), 1);
+
+        let (_dir, invalid) = executable_fixture(
+            "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"statements\":[{\"text\":\"invented\",\"evidence\":[\"evidence:missing\"],\"classification\":\"measured_observation\"}]}'\n",
+        );
+        let mut adapter = LocalCommandAdapter::new(invalid).unwrap();
+        assert!(matches!(
+            adapter.infer(&request, &AtomicBool::new(false)),
+            Err(LocalInferenceError::Validation(
+                AssistantError::UnknownEvidence(_)
+            ))
+        ));
     }
 }
