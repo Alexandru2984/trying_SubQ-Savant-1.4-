@@ -30,6 +30,7 @@ pub enum TopologyKind {
     NumaNode,
     Cache,
     Memory,
+    MemoryController,
     MemoryModule,
     PciBridge,
     PciDevice,
@@ -46,7 +47,7 @@ pub enum TopologyKind {
 }
 
 impl TopologyKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::System,
         Self::Cpu,
         Self::CpuPackage,
@@ -55,6 +56,7 @@ impl TopologyKind {
         Self::NumaNode,
         Self::Cache,
         Self::Memory,
+        Self::MemoryController,
         Self::MemoryModule,
         Self::PciBridge,
         Self::PciDevice,
@@ -80,6 +82,7 @@ impl TopologyKind {
             Self::NumaNode => "numa_node",
             Self::Cache => "cache",
             Self::Memory => "memory",
+            Self::MemoryController => "memory_controller",
             Self::MemoryModule => "memory_module",
             Self::PciBridge => "pci_bridge",
             Self::PciDevice => "pci_device",
@@ -106,6 +109,7 @@ impl TopologyKind {
             Self::NumaNode => "topology.numa_node",
             Self::Cache => "topology.cache",
             Self::Memory => "topology.memory",
+            Self::MemoryController => "topology.memory_controller",
             Self::MemoryModule => "topology.memory_module",
             Self::PciBridge => "topology.pci_bridge",
             Self::PciDevice => "topology.pci_device",
@@ -687,6 +691,90 @@ impl<'a> Builder<'a> {
                 availability: device.availability,
             });
         }
+        for edac in self.snapshot.memory.edac.iter().take(64) {
+            self.add_node(TopologyNode {
+                id: format!("edac-{}", edac.identifier().replace(':', "-")),
+                kind: if edac.dimm.is_some() {
+                    TopologyKind::MemoryModule
+                } else {
+                    TopologyKind::MemoryController
+                },
+                label: edac
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| format!("EDAC {}", edac.identifier())),
+                parent: Some(memory_id.clone()),
+                details: vec![
+                    ("controller".to_string(), edac.controller.clone()),
+                    (
+                        "location".to_string(),
+                        edac.location
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "memory type".to_string(),
+                        edac.memory_type
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "corrected errors".to_string(),
+                        edac.corrected_errors
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "uncorrected errors".to_string(),
+                        edac.uncorrected_errors
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                ],
+                sensor_ids: Vec::new(),
+                availability: edac.availability,
+            });
+        }
+        let (ecc_state, ecc_detail) = if self.snapshot.memory.edac.is_empty() {
+            (
+                CapabilityState::Unsupported,
+                "EDAC memory-error counters are not exposed".to_string(),
+            )
+        } else if self
+            .snapshot
+            .memory
+            .edac
+            .iter()
+            .any(|edac| edac.availability == Availability::PermissionRestricted)
+        {
+            (
+                CapabilityState::PermissionRestricted,
+                "Some EDAC counters require permission HardwareScope does not request".to_string(),
+            )
+        } else if self
+            .snapshot
+            .memory
+            .edac
+            .iter()
+            .any(|edac| edac.availability == Availability::Available)
+        {
+            (
+                CapabilityState::Supported,
+                format!("{} EDAC counter row(s)", self.snapshot.memory.edac.len()),
+            )
+        } else {
+            (
+                CapabilityState::TemporarilyUnavailable,
+                "EDAC counters exist but were not readable".to_string(),
+            )
+        };
+        self.add_capability(
+            "memory.ecc",
+            "Memory",
+            ecc_state,
+            ecc_detail,
+            "/sys/devices/system/edac/mc",
+        );
     }
 
     fn add_pci(&mut self) {
@@ -1602,7 +1690,19 @@ mod tests {
 
     #[test]
     fn numa_and_memory_modules_come_from_reported_data() {
-        let topology = build(&inventory(), &snapshot());
+        let mut snapshot = snapshot();
+        snapshot.memory.edac = vec![crate::model::snapshot::MemoryErrorSample {
+            controller: "mc0".to_string(),
+            dimm: Some("dimm0".to_string()),
+            label: Some("DIMM_A1".to_string()),
+            location: Some("ChannelA-DIMM0".to_string()),
+            memory_type: Some("DDR4".to_string()),
+            corrected_errors: Some(0),
+            uncorrected_errors: Some(0),
+            availability: Availability::Available,
+            source: "fixture".to_string(),
+        }];
+        let topology = build(&inventory(), &snapshot);
         assert!(topology.node("numa-0").is_some());
         assert!(
             topology
@@ -1615,6 +1715,10 @@ mod tests {
             topology.node("memory-module-0").unwrap().availability,
             Availability::Available
         );
+        assert!(topology.node("edac-mc0-dimm0").is_some());
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "memory.ecc" && capability.state == CapabilityState::Supported
+        }));
     }
 
     #[test]

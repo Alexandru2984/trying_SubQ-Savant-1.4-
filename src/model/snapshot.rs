@@ -182,6 +182,29 @@ pub struct LoadAverage {
     pub total_threads: Option<u64>,
 }
 
+/// One EDAC memory-controller or DIMM error counter row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryErrorSample {
+    pub controller: String,
+    pub dimm: Option<String>,
+    pub label: Option<String>,
+    pub location: Option<String>,
+    pub memory_type: Option<String>,
+    pub corrected_errors: Option<u64>,
+    pub uncorrected_errors: Option<u64>,
+    pub availability: Availability,
+    pub source: String,
+}
+
+impl MemoryErrorSample {
+    pub fn identifier(&self) -> String {
+        match &self.dimm {
+            Some(dimm) => format!("{}:{}", self.controller, dimm),
+            None => self.controller.clone(),
+        }
+    }
+}
+
 /// Memory and swap telemetry in bytes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemorySample {
@@ -212,6 +235,9 @@ pub struct MemorySample {
     pub numa_nodes: Vec<NumaMemory>,
     pub zram_devices: Vec<ZramDevice>,
     pub zswap_enabled: Option<bool>,
+    /// EDAC controller/DIMM rows, kept separate to avoid double counting.
+    #[serde(default)]
+    pub edac: Vec<MemoryErrorSample>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

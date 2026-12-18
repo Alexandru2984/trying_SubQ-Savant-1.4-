@@ -670,7 +670,40 @@ fn memory_health(snapshot: &Snapshot) -> ComponentHealth {
         ));
         state = state.max(HealthState::Attention);
     }
-    component.add_missing("ECC capability and error counters (not exposed by current collectors)");
+    if snapshot.memory.edac.is_empty() {
+        component.add_missing("ECC capability and error counters (EDAC not exposed)");
+    } else {
+        for edac in snapshot.memory.edac.iter().take(32) {
+            let corrected = edac.corrected_errors.unwrap_or(0);
+            let uncorrected = edac.uncorrected_errors.unwrap_or(0);
+            let text = format!(
+                "{} corrected {corrected}, uncorrected {uncorrected}",
+                edac.identifier()
+            );
+            component.add_evidence(
+                HealthEvidence::new(
+                    EvidenceNature::HardwareReported,
+                    "memory.ecc.errors",
+                    text,
+                    edac.source.clone(),
+                    edac.availability,
+                )
+                .with_value(Some(uncorrected as f64), Some("count")),
+            );
+            if uncorrected > 0 {
+                state = HealthState::Critical;
+            } else if corrected > 0 {
+                state = state.max(HealthState::Attention);
+            }
+            if edac.availability == Availability::PermissionRestricted {
+                state = state.max(HealthState::Unknown);
+                component.add_missing("EDAC counters are permission-restricted");
+            }
+        }
+        component.add_limitation(
+            "EDAC controller and DIMM rows overlap and are never summed into a total".to_string(),
+        );
+    }
     component
         .add_limitation("Physical memory utilization is distinct from cache and available memory");
     component.with_state(state)
@@ -1046,7 +1079,8 @@ mod tests {
     use super::*;
     use crate::model::devices::SmartAttribute;
     use crate::model::snapshot::{
-        BatterySample, CpuSample, GpuSample, MemorySample, NetworkSample, SensorReading,
+        BatterySample, CpuSample, GpuSample, MemoryErrorSample, MemorySample, NetworkSample,
+        SensorReading,
     };
 
     fn smart(health: Option<bool>, media_errors: Option<u64>) -> SmartData {
@@ -1203,6 +1237,36 @@ mod tests {
         assert_eq!(
             profile.component("memory").unwrap().state,
             HealthState::Attention
+        );
+    }
+
+    #[test]
+    fn edac_uncorrected_errors_are_critical_memory_evidence() {
+        let snapshot = Snapshot {
+            memory: MemorySample {
+                edac: vec![MemoryErrorSample {
+                    controller: "mc0".to_string(),
+                    dimm: Some("dimm0".to_string()),
+                    label: Some("DIMM_A1".to_string()),
+                    location: Some("ChannelA-DIMM0".to_string()),
+                    memory_type: Some("DDR4".to_string()),
+                    corrected_errors: Some(2),
+                    uncorrected_errors: Some(1),
+                    availability: Availability::Available,
+                    source: "fixture".to_string(),
+                }],
+                ..MemorySample::default()
+            },
+            ..Snapshot::default()
+        };
+        let profile = inspect(&Inventory::default(), &snapshot, &HashMap::new(), None);
+        let memory = profile.component("memory").unwrap();
+        assert_eq!(memory.state, HealthState::Critical);
+        assert!(
+            memory
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "memory.ecc.errors")
         );
     }
 

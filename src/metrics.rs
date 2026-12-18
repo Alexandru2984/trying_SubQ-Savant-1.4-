@@ -156,6 +156,47 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
             timestamp_ms,
         ),
     );
+    for edac in memory.edac.iter().take(64) {
+        for (suffix, label, value) in [
+            ("corrected", "EDAC corrected errors", edac.corrected_errors),
+            (
+                "uncorrected",
+                "EDAC uncorrected errors",
+                edac.uncorrected_errors,
+            ),
+        ] {
+            let id = format!(
+                "memory.edac.{}.{suffix}",
+                edac.identifier().replace(':', ".")
+            );
+            let availability = if edac.availability == Availability::Available && value.is_none() {
+                Availability::NotSampled
+            } else {
+                edac.availability
+            };
+            let metric = match value {
+                Some(value) if availability == Availability::Available => Metric::new(
+                    id.as_str(),
+                    label,
+                    Unit::Count,
+                    MetricKind::Cumulative,
+                    edac.source.as_str(),
+                    Some(value as f64),
+                    timestamp_ms,
+                ),
+                _ => Metric::unavailable(
+                    id.as_str(),
+                    label,
+                    Unit::Count,
+                    MetricKind::Cumulative,
+                    edac.source.as_str(),
+                    availability,
+                    timestamp_ms,
+                ),
+            };
+            push(&mut metrics, metric);
+        }
+    }
 
     for state in snapshot
         .cpu_idle
@@ -392,7 +433,7 @@ pub fn availability_counts(metrics: &[Metric]) -> std::collections::BTreeMap<Ava
 mod tests {
     use super::*;
     use crate::model::snapshot::{
-        CpuSample, DiskSample, MemorySample, SensorCategory, SensorReading,
+        CpuSample, DiskSample, MemoryErrorSample, MemorySample, SensorCategory, SensorReading,
     };
 
     #[test]
@@ -438,6 +479,53 @@ mod tests {
             .unwrap();
         assert_eq!(disk.value, Some(1234.0));
         assert_eq!(disk.availability, Availability::Available);
+    }
+
+    #[test]
+    fn edac_metrics_keep_unavailable_counters_distinct() {
+        let snapshot = Snapshot {
+            memory: MemorySample {
+                edac: vec![
+                    MemoryErrorSample {
+                        controller: "mc0".to_string(),
+                        dimm: Some("dimm0".to_string()),
+                        label: Some("DIMM_A1".to_string()),
+                        location: None,
+                        memory_type: None,
+                        corrected_errors: Some(2),
+                        uncorrected_errors: None,
+                        availability: Availability::Available,
+                        source: "fixture".to_string(),
+                    },
+                    MemoryErrorSample {
+                        controller: "mc1".to_string(),
+                        dimm: None,
+                        label: None,
+                        location: None,
+                        memory_type: None,
+                        corrected_errors: None,
+                        uncorrected_errors: None,
+                        availability: Availability::PermissionRestricted,
+                        source: "fixture".to_string(),
+                    },
+                ],
+                ..MemorySample::default()
+            },
+            ..Snapshot::default()
+        };
+        let metrics = flatten_snapshot(&snapshot, 1);
+        let corrected = metrics
+            .iter()
+            .find(|metric| metric.id == "memory.edac.mc0.dimm0.corrected")
+            .unwrap();
+        assert_eq!(corrected.value, Some(2.0));
+        assert_eq!(corrected.availability, Availability::Available);
+        let restricted = metrics
+            .iter()
+            .find(|metric| metric.id == "memory.edac.mc1.corrected")
+            .unwrap();
+        assert_eq!(restricted.value, None);
+        assert_eq!(restricted.availability, Availability::PermissionRestricted);
     }
 
     #[test]

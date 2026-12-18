@@ -21,6 +21,9 @@ database uses an independent schema version.
   optional value in Topology and Health evidence.
 - NVML availability from the GPU collector exposed as the `gpu.nvml` capability
   and GPU health evidence instead of being hidden in free text.
+- EDAC memory-controller/DIMM ECC counters, capability reporting and health
+  evidence. Corrected and uncorrected errors are never summed across
+  overlapping controller/DIMM domains.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

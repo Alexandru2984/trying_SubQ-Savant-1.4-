@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::model::snapshot::MemorySample;
+use crate::platform::linux::edac::collect_edac;
 use crate::platform::linux::page_size;
 
 /// Parse `/proc/meminfo` values into bytes (the kernel reports KiB).
@@ -277,6 +278,7 @@ impl MemoryCollector {
         self.previous_faults = current_faults;
         sample.numa_nodes = collect_numa_memory();
         sample.zram_devices = collect_zram();
+        sample.edac = collect_edac();
         sample.zswap_enabled =
             crate::platform::linux::sysfs::read_attr("/sys/module/zswap/parameters/enabled")
                 .ok()

@@ -33,7 +33,10 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   missing power domains.
 - **GPU:** per-adapter temperature, hotspot, utilization and power; stale
   telemetry stays unknown.
-- **Memory:** `MemAvailable`, PSI pressure, swap activity and missing ECC data.
+- **Memory:** `MemAvailable`, PSI pressure, swap activity, EDAC ECC counters
+  when exposed, and explicit missing-ECC data otherwise. Uncorrected ECC
+  errors are critical hardware-reported evidence; corrected errors raise
+  attention. Controller and DIMM rows are never summed together.
 - **Storage:** SMART/NVMe health, critical warning, media errors, sector
   indicators, spare, endurance, temperature, power-on hours and live latency.
 - **Battery:** estimated full/design capacity, cycles and power.

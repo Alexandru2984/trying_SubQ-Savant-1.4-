@@ -58,13 +58,20 @@ values are kept for display but flagged not fresh and excluded from new metric r
 
 | Property | Detail |
 | --- | --- |
-| Interfaces | `/proc/meminfo`, `/proc/vmstat`, `/proc/pressure/memory` |
-| Permissions | World-readable |
+| Interfaces | `/proc/meminfo`, `/proc/vmstat`, `/proc/pressure/memory`, `/sys/devices/system/edac/mc` |
+| Permissions | Mostly world-readable; EDAC counters may be restricted |
 
 `MemAvailable` is used as the kernel's estimate of memory available for new work; it is never
 replaced by `MemFree`. Used memory is `MemTotal − MemAvailable`. Cached memory is
 `Cached + SReclaimable − Shmem` (saturating). Swap activity converts `pswpin`/`pswpout` pages
 using the real kernel page size obtained from `sysconf(_SC_PAGESIZE)`.
+
+EDAC memory-controller and DIMM rows are read separately from
+`/sys/devices/system/edac/mc`. Controller and DIMM counters overlap and are
+never summed into a total. Missing EDAC is reported as unsupported or
+unavailable, not as zero errors. Corrected errors raise attention; uncorrected
+errors are treated as critical hardware-reported evidence. Labels, locations and
+memory types are preserved verbatim when present.
 
 | Metric ID | Kind | Unit |
 | --- | --- | --- |
@@ -78,6 +85,7 @@ using the real kernel page size obtained from `sysconf(_SC_PAGESIZE)`.
 | `memory.hugepages` | instantaneous | count / B |
 | `memory.faults` | derived rate | faults/s |
 | `memory.zram`, `memory.numa` | instantaneous | bytes per device/node |
+| `memory.edac.<controller>[.<dimm>].corrected/uncorrected` | cumulative | count |
 
 ## Storage
 
