@@ -366,6 +366,52 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
                 .with_device(gpu.id.clone()),
             );
         }
+        for (suffix, label, value) in [
+            (
+                "encoder",
+                "encoder utilization",
+                gpu.engine_utilization.encoder_percent,
+            ),
+            (
+                "decoder",
+                "decoder utilization",
+                gpu.engine_utilization.decoder_percent,
+            ),
+        ] {
+            let availability = if value.is_some() {
+                Availability::Available
+            } else if gpu.engine_utilization.availability == Availability::Available {
+                Availability::NotSampled
+            } else {
+                gpu.engine_utilization.availability
+            };
+            let source = if gpu.engine_utilization.source.is_empty() {
+                gpu.source.as_str()
+            } else {
+                gpu.engine_utilization.source.as_str()
+            };
+            let metric = match value {
+                Some(value) => Metric::new(
+                    format!("gpu.{}.{suffix}", gpu.id),
+                    format!("GPU {label}"),
+                    Unit::Percent,
+                    MetricKind::VendorReported,
+                    source,
+                    Some(value),
+                    timestamp_ms,
+                ),
+                None => Metric::unavailable(
+                    format!("gpu.{}.{suffix}", gpu.id),
+                    format!("GPU {label}"),
+                    Unit::Percent,
+                    MetricKind::VendorReported,
+                    source,
+                    availability,
+                    timestamp_ms,
+                ),
+            };
+            push(&mut metrics, metric.with_device(gpu.id.clone()));
+        }
     }
 
     for battery in &snapshot.batteries {
@@ -433,7 +479,8 @@ pub fn availability_counts(metrics: &[Metric]) -> std::collections::BTreeMap<Ava
 mod tests {
     use super::*;
     use crate::model::snapshot::{
-        CpuSample, DiskSample, MemoryErrorSample, MemorySample, SensorCategory, SensorReading,
+        CpuSample, DiskSample, GpuSample, MemoryErrorSample, MemorySample, SensorCategory,
+        SensorReading,
     };
 
     #[test]
@@ -526,6 +573,37 @@ mod tests {
             .unwrap();
         assert_eq!(restricted.value, None);
         assert_eq!(restricted.availability, Availability::PermissionRestricted);
+    }
+
+    #[test]
+    fn gpu_engine_metrics_keep_missing_engines_explicit() {
+        let snapshot = Snapshot {
+            gpu_fresh: true,
+            gpus: vec![GpuSample {
+                id: "gpu0".to_string(),
+                engine_utilization: crate::model::snapshot::GpuEngineUtilization::from_values(
+                    Some(10),
+                    None,
+                    "nvml",
+                ),
+                source: "nvml".to_string(),
+                ..GpuSample::default()
+            }],
+            ..Snapshot::default()
+        };
+        let metrics = flatten_snapshot(&snapshot, 1);
+        let encoder = metrics
+            .iter()
+            .find(|metric| metric.id == "gpu.gpu0.encoder")
+            .unwrap();
+        assert_eq!(encoder.value, Some(10.0));
+        assert_eq!(encoder.availability, Availability::Available);
+        let decoder = metrics
+            .iter()
+            .find(|metric| metric.id == "gpu.gpu0.decoder")
+            .unwrap();
+        assert_eq!(decoder.value, None);
+        assert_eq!(decoder.availability, Availability::NotSampled);
     }
 
     #[test]

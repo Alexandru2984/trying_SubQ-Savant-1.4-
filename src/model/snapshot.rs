@@ -471,6 +471,69 @@ pub struct GpuInfo {
     pub pcie_link: Option<String>,
 }
 
+/// Engine-specific GPU utilization. Vendors expose different engines; absent
+/// values are explicit unsupported/unavailable states, never zero.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuEngineUtilization {
+    pub encoder_percent: Option<f64>,
+    pub decoder_percent: Option<f64>,
+    pub availability: Availability,
+    pub source: String,
+}
+
+impl Default for GpuEngineUtilization {
+    fn default() -> Self {
+        Self {
+            encoder_percent: None,
+            decoder_percent: None,
+            availability: Availability::NotSampled,
+            source: String::new(),
+        }
+    }
+}
+
+impl GpuEngineUtilization {
+    pub fn unsupported(source: impl Into<String>) -> Self {
+        Self {
+            availability: Availability::Unsupported,
+            source: source.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn unavailable(availability: Availability, source: impl Into<String>) -> Self {
+        Self {
+            availability,
+            source: source.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn from_values(
+        encoder: Option<u32>,
+        decoder: Option<u32>,
+        source: impl Into<String>,
+    ) -> Self {
+        let valid = |value: Option<u32>| {
+            value
+                .filter(|value| *value <= 100)
+                .map(|value| value as f64)
+        };
+        let encoder_percent = valid(encoder);
+        let decoder_percent = valid(decoder);
+        Self {
+            availability: if encoder_percent.is_some() || decoder_percent.is_some() {
+                Availability::Available
+            } else {
+                Availability::Unsupported
+            },
+            encoder_percent,
+            decoder_percent,
+            source: source.into(),
+        }
+    }
+}
+
 /// Live GPU telemetry. Every field is optional and vendor-dependent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GpuSample {
@@ -489,6 +552,8 @@ pub struct GpuSample {
     pub fan_rpm: Option<f64>,
     pub performance_state: Option<String>,
     pub pcie_link: Option<String>,
+    #[serde(default)]
+    pub engine_utilization: GpuEngineUtilization,
     pub source: String,
 }
 

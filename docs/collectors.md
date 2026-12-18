@@ -180,11 +180,16 @@ are kept because they are distinct kernel interfaces, and each retains its prove
 | hwmon (attached to DRM device) | AMD/Intel | temperature (edge/junction/memory by label), power, fan, frequency |
 | `pp_dpm_sclk` | AMD | current shader clock (marked entry) |
 | `gt_cur_freq_mhz` | Intel | current GT frequency |
-| NVML | NVIDIA | utilization, memory utilization, VRAM, temperature, power, clocks, fan, P-state, PCIe generation/width |
+| NVML | NVIDIA | utilization, memory utilization, encoder/decoder utilization where reported, VRAM, temperature, power, clocks, fan, P-state, PCIe generation/width |
 
 The GPU collector's NVML state (`available`, `unavailable (library not loaded)` or
 `not queried yet`) is surfaced in the Topology capability matrix as `gpu.nvml` and as health
 evidence. It is never converted into a telemetry value.
+
+Engine-specific utilization is vendor-dependent. NVML encoder/decoder utilization is used
+when reported; DRM/hwmon adapters report `Unsupported` rather than an invented engine value.
+Individual missing engines remain `NotSampled` or `Unsupported`, never zero. The Topology
+matrix exposes `gpu.engine_utilization` for the aggregate capability.
 
 ### GPU wake policy
 

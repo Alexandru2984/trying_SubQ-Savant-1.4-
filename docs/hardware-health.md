@@ -33,8 +33,10 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   energy-performance preference, advertised/configured/base frequency limits,
   available frequency steps and missing power domains. These capability values
   are evidence, not a thermal diagnosis.
-- **GPU:** per-adapter temperature, hotspot, utilization and power; stale
-  telemetry stays unknown.
+- **GPU:** per-adapter temperature, hotspot, utilization, power and
+  encoder/decoder engine utilization when the vendor interface exposes it;
+  missing engines are listed as unsupported or not sampled. Stale telemetry
+  stays unknown.
 - **Memory:** `MemAvailable`, PSI pressure, swap activity, EDAC ECC counters
   when exposed, and explicit missing-ECC data otherwise. Uncorrected ECC
   errors are critical hardware-reported evidence; corrected errors raise

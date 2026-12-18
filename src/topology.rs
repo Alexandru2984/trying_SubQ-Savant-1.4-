@@ -1073,6 +1073,32 @@ impl<'a> Builder<'a> {
             },
             "snapshot.gpus",
         );
+        let engine_state =
+            if self
+                .snapshot
+                .gpus
+                .iter()
+                .any(|gpu| gpu.engine_utilization.availability == Availability::Available)
+            {
+                CapabilityState::Supported
+            } else if self.snapshot.gpus.iter().any(|gpu| {
+                gpu.engine_utilization.availability == Availability::PermissionRestricted
+            }) {
+                CapabilityState::PermissionRestricted
+            } else {
+                CapabilityState::Unsupported
+            };
+        self.add_capability(
+            "gpu.engine_utilization",
+            "GPU",
+            engine_state,
+            if engine_state == CapabilityState::Supported {
+                "Encoder/decoder engine utilization is exposed".to_string()
+            } else {
+                "Engine-specific utilization is not exposed by the available interfaces".to_string()
+            },
+            "NVML/DRM hwmon",
+        );
         for gpu in &self.inventory.gpus {
             let pci_parent = format!("pci-{}", gpu.id);
             let parent = if self.ids.contains(&pci_parent) {
@@ -1080,6 +1106,23 @@ impl<'a> Builder<'a> {
             } else {
                 Some("system".to_string())
             };
+            let engine_text = self
+                .snapshot
+                .gpus
+                .iter()
+                .find(|sample| sample.id == gpu.id || sample.id == format!("pci:{}", gpu.id))
+                .map(|sample| {
+                    if sample.engine_utilization.availability == Availability::Available {
+                        format!(
+                            "encoder {:?}, decoder {:?}",
+                            sample.engine_utilization.encoder_percent,
+                            sample.engine_utilization.decoder_percent
+                        )
+                    } else {
+                        format!("{:?}", sample.engine_utilization.availability)
+                    }
+                })
+                .unwrap_or_else(|| "not sampled".to_string());
             self.add_node(TopologyNode {
                 id: format!("gpu-{}", gpu.id),
                 kind: TopologyKind::Gpu,
@@ -1117,6 +1160,7 @@ impl<'a> Builder<'a> {
                             .clone()
                             .unwrap_or_else(|| "unavailable".to_string()),
                     ),
+                    ("engine utilization".to_string(), engine_text),
                 ],
                 sensor_ids: Vec::new(),
                 availability: Availability::Available,
@@ -1815,6 +1859,33 @@ mod tests {
                 .parent
                 .as_deref(),
             Some("system")
+        );
+    }
+
+    #[test]
+    fn gpu_engine_utilization_capability_is_explicit() {
+        let mut snapshot = snapshot();
+        snapshot.gpu_fresh = true;
+        snapshot.gpus = vec![crate::model::snapshot::GpuSample {
+            id: "0000:01:00.0".to_string(),
+            engine_utilization: crate::model::snapshot::GpuEngineUtilization::from_values(
+                Some(12),
+                Some(4),
+                "nvml",
+            ),
+            source: "nvml".to_string(),
+            ..crate::model::snapshot::GpuSample::default()
+        }];
+        let topology = build(&inventory(), &snapshot);
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "gpu.engine_utilization"
+                && capability.state == CapabilityState::Supported
+        }));
+        let gpu = topology.node("gpu-0000:01:00.0").unwrap();
+        assert!(
+            gpu.details
+                .iter()
+                .any(|(key, value)| key == "engine utilization" && value.contains("encoder"))
         );
     }
 

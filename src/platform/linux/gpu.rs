@@ -15,7 +15,9 @@ use std::path::Path;
 use nvml_wrapper::Nvml;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 
-use crate::model::snapshot::{GpuInfo, GpuSample, GpuVendor, SensorCategory, SensorReading};
+use crate::model::snapshot::{
+    GpuEngineUtilization, GpuInfo, GpuSample, GpuVendor, SensorCategory, SensorReading,
+};
 use crate::platform::linux::sensors::collect_hwmon_chip;
 use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse};
 
@@ -239,6 +241,7 @@ fn sample_drm_card(card: &DrmCard, timestamp_ms: u64) -> GpuSample {
     sample.vram_used_bytes = read_parse::<u64>(format!("{device}/mem_info_vram_used"));
     sample.vram_total_bytes = read_parse::<u64>(format!("{device}/mem_info_vram_total"));
     sample.pcie_link = pcie_link(&card.pci_address);
+    sample.engine_utilization = GpuEngineUtilization::unsupported("drm/hwmon");
 
     // Intel exposes the current GT frequency in MHz at the card level.
     let intel_freq = read_parse::<f64>(format!("/sys/class/drm/{}/gt_cur_freq_mhz", card.card))
@@ -298,6 +301,10 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
             "nvml (skipped: GPU runtime status {})",
             status.as_deref().unwrap_or("unknown")
         );
+        sample.engine_utilization = GpuEngineUtilization::unavailable(
+            crate::model::Availability::TemporarilyUnavailable,
+            "nvml",
+        );
         return sample;
     }
 
@@ -316,6 +323,17 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
             sample.utilization_percent = Some(utilization.gpu as f64);
             sample.memory_utilization_percent = Some(utilization.memory as f64);
         }
+        sample.engine_utilization = GpuEngineUtilization::from_values(
+            device
+                .encoder_utilization()
+                .ok()
+                .map(|info| info.utilization),
+            device
+                .decoder_utilization()
+                .ok()
+                .map(|info| info.utilization),
+            "nvml",
+        );
         if let Ok(memory) = device.memory_info() {
             sample.vram_used_bytes = Some(memory.used);
             sample.vram_total_bytes = Some(memory.total);
@@ -418,6 +436,10 @@ impl GpuCollector {
                             "nvml (skipped: GPU runtime status {})",
                             status.as_deref().unwrap_or("unknown")
                         ),
+                        engine_utilization: GpuEngineUtilization::unavailable(
+                            crate::model::Availability::TemporarilyUnavailable,
+                            "nvml",
+                        ),
                         ..Default::default()
                     });
                 }
@@ -501,6 +523,32 @@ mod tests {
         let mut empty = GpuSample::default();
         apply_hwmon_sensors(&[unavailable], &mut empty);
         assert_eq!(empty.temperature_c, None);
+    }
+
+    #[test]
+    fn engine_utilization_has_explicit_available_and_unsupported_states() {
+        let available = GpuEngineUtilization::from_values(Some(12), Some(4), "nvml");
+        assert_eq!(
+            available.availability,
+            crate::model::Availability::Available
+        );
+        assert_eq!(available.encoder_percent, Some(12.0));
+        assert_eq!(available.decoder_percent, Some(4.0));
+
+        let invalid = GpuEngineUtilization::from_values(Some(101), None, "nvml");
+        assert_eq!(
+            invalid.availability,
+            crate::model::Availability::Unsupported
+        );
+        assert_eq!(invalid.encoder_percent, None);
+
+        let unsupported = GpuEngineUtilization::unsupported("drm/hwmon");
+        assert_eq!(
+            unsupported.availability,
+            crate::model::Availability::Unsupported
+        );
+        assert_eq!(unsupported.encoder_percent, None);
+        assert_eq!(unsupported.decoder_percent, None);
     }
 
     #[test]

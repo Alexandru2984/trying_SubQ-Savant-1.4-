@@ -31,7 +31,7 @@ and privacy-conscious diagnostic reports.
 | Storage | Block-device inventory, partitions and mounts, diskstats activity with fixed 512-byte sector semantics, latency and utilization, manual read-only SMART/NVMe health |
 | Network | Interface inventory, link state/speed/MTU, delta-based throughput, errors and drops; no packet contents or addresses |
 | Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, kernel-reported max/critical temperature limits linked to stable ids, topology-based stable identities with legacy-favorite compatibility, collapsible device groups, min/max/avg, favorites and hiding |
-| Graphics | DRM/PCI inventory, AMD/Intel hwmon telemetry, NVIDIA NVML telemetry with a conservative no-wake policy |
+| Graphics | DRM/PCI inventory, AMD/Intel hwmon telemetry, NVIDIA NVML telemetry with a conservative no-wake policy, and encoder/decoder engine utilization when the vendor interface exposes it |
 | Devices | PCI inventory (class, driver, NUMA, IOMMU group, PCIe link) and USB inventory (topology, class, speed, power); manual refresh for hotplug |
 | Power | Battery/AC state, optional battery chemistry, estimates clearly labeled, RAPL domains with wraparound-safe average power |
 | Processes | Read-only `/proc` monitor, searchable/sortable, virtualized rows, per-core CPU scale |
@@ -50,7 +50,7 @@ and privacy-conscious diagnostic reports.
 | Performance reports | Benchmark environment capture, structured telemetry-window links, compatible-run comparison, environment-difference reporting, exact telemetry window statistics and text/CSV/HTML/JSON exports |
 | Percentile semantics | Exact nearest-rank bucket percentiles from retained raw samples, bounded rebuild p95, and explicitly unavailable continuous p95 |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 555 automated tests (469 library + 81 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison, hwmon limits, battery chemistry, EDAC ECC counters, CPU frequency capability parsing, local inference validation and investigation workflows |
+| Tests | 558 automated tests (472 library + 81 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison, hwmon limits, battery chemistry, EDAC ECC counters, CPU frequency capability parsing, GPU engine utilization states, local inference validation and investigation workflows |
 
 > **0.8.0 status:** this is a diagnostics-and-benchmarking milestone on Linux. The completion
 > matrix in [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with

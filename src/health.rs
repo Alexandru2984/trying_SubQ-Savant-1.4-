@@ -684,6 +684,38 @@ fn gpu_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
                     .with_value(Some(power), Some("W")),
                 );
             }
+            if gpu.engine_utilization.availability == Availability::Available {
+                for (metric, label, value) in [
+                    (
+                        "gpu.encoder.utilization",
+                        "encoder",
+                        gpu.engine_utilization.encoder_percent,
+                    ),
+                    (
+                        "gpu.decoder.utilization",
+                        "decoder",
+                        gpu.engine_utilization.decoder_percent,
+                    ),
+                ] {
+                    if let Some(value) = value {
+                        component.add_evidence(
+                            HealthEvidence::new(
+                                EvidenceNature::Measured,
+                                metric,
+                                format!("GPU {label} utilization {value:.1} %"),
+                                &gpu.engine_utilization.source,
+                                Availability::Available,
+                            )
+                            .with_value(Some(value), Some("%")),
+                        );
+                    }
+                }
+            } else {
+                component.add_missing(format!(
+                    "GPU engine-specific utilization ({:?})",
+                    gpu.engine_utilization.availability
+                ));
+            }
             component.with_state(state)
         })
         .collect()
@@ -1396,6 +1428,11 @@ mod tests {
             gpus: vec![GpuSample {
                 id: "gpu0".to_string(),
                 temperature_c: Some(90.0),
+                engine_utilization: crate::model::snapshot::GpuEngineUtilization::from_values(
+                    Some(10),
+                    Some(20),
+                    "fixture",
+                ),
                 source: "fixture".to_string(),
                 ..GpuSample::default()
             }],
@@ -1412,6 +1449,14 @@ mod tests {
         assert_eq!(
             profile.component("gpu-gpu0").unwrap().state,
             HealthState::Attention
+        );
+        assert!(
+            profile
+                .component("gpu-gpu0")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "gpu.encoder.utilization")
         );
         assert_eq!(
             profile.component("battery-BAT0").unwrap().state,

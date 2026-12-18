@@ -26,6 +26,9 @@ database uses an independent schema version.
   overlapping controller/DIMM domains.
 - CPU capability reporting for energy-performance preference/choices and
   separate advertised, configured, base and available frequency limits.
+- GPU encoder/decoder engine utilization from NVML where reported, with
+  explicit unsupported/not-sampled states for DRM/hwmon adapters and missing
+  engines. Integrated into GPU metrics, health evidence and topology capability.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,
