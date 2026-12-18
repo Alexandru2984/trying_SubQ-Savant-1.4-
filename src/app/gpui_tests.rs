@@ -64,6 +64,7 @@ fn test_app_with_inventory(
         alert_engine: AlertEngine::new(),
         diagnostics: DiagnosticEngine::new(),
         timeline: hardwarescope::analytics::Timeline::new(10),
+        active_correlations: std::collections::HashSet::new(),
         process_history: Default::default(),
         alert_events: Vec::new(),
         storage: None,
@@ -2264,4 +2265,52 @@ async fn compact_metrics_can_be_selected_in_settings(cx: &mut TestAppContext) {
             .compact_metrics
             .contains(&CompactMetric::Network)
     }));
+}
+
+#[gpui::test]
+async fn correlations_enter_the_timeline_once_while_active(cx: &mut TestAppContext) {
+    use hardwarescope::model::snapshot::{
+        CoreThrottle, CpuSample, SensorCategory, SensorReading, ThrottleSample,
+    };
+    use hardwarescope::model::{Availability, Unit};
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let snapshot = Snapshot {
+        cpu: CpuSample {
+            total_usage_percent: Some(95.0),
+            ..CpuSample::default()
+        },
+        sensors: vec![SensorReading {
+            id: "k10temp:temp:Tctl".to_string(),
+            chip: "k10temp".to_string(),
+            device: None,
+            label: "Tctl".to_string(),
+            category: SensorCategory::Temperature,
+            unit: Unit::Celsius,
+            availability: Availability::Available,
+            value: Some(90.0),
+            source: "fixture".to_string(),
+            timestamp_ms: 0,
+        }],
+        throttling: ThrottleSample {
+            availability: Availability::Available,
+            per_core: vec![CoreThrottle {
+                id: 0,
+                count: 2,
+                delta: Some(1),
+            }],
+            package_count: Some(2),
+            package_delta: Some(1),
+        },
+        ..Snapshot::default()
+    };
+    app.update(cx, |app, _| {
+        app.ingest(snapshot.clone());
+        app.ingest(snapshot);
+    });
+    let events = app.read_with(cx, |app, _| app.timeline.search("correlation").len());
+    assert_eq!(events, 1, "the active correlation is not duplicated");
 }

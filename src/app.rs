@@ -285,6 +285,7 @@ pub struct HardwareScopeApp {
     pub(crate) alert_engine: AlertEngine,
     pub(crate) diagnostics: DiagnosticEngine,
     pub(crate) timeline: hardwarescope::analytics::Timeline,
+    active_correlations: std::collections::HashSet<&'static str>,
     pub(crate) process_history: hardwarescope::process_history::ProcessHistoryStore,
     pub(crate) selected_process: Option<hardwarescope::model::snapshot::ProcessSample>,
     pub(crate) cgroup_info: Option<hardwarescope::platform::linux::cgroup::CgroupInfo>,
@@ -448,6 +449,7 @@ impl HardwareScopeApp {
             alert_engine: AlertEngine::new(),
             diagnostics: DiagnosticEngine::new(),
             timeline: hardwarescope::analytics::Timeline::new(500),
+            active_correlations: std::collections::HashSet::new(),
             process_history: Default::default(),
             selected_process: None,
             cgroup_info: None,
@@ -927,6 +929,40 @@ impl HardwareScopeApp {
                 metric: Some(update.title_key.to_string()),
             });
         }
+
+        // Cross-domain correlations are logged once while they remain active.
+        let correlations = hardwarescope::correlation::correlate(&snapshot);
+        let active: std::collections::HashSet<&'static str> = correlations
+            .iter()
+            .map(|observation| observation.id)
+            .collect();
+        for observation in &correlations {
+            if !self.active_correlations.contains(observation.id) {
+                self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                    at_ms: timestamp,
+                    kind: hardwarescope::analytics::EventKind::Correlation,
+                    text: format!(
+                        "{} [{}]",
+                        observation.headline_key,
+                        observation
+                            .domains
+                            .iter()
+                            .map(|domain| domain.label())
+                            .collect::<Vec<_>>()
+                            .join("+")
+                    ),
+                    metric: Some(
+                        observation
+                            .evidence
+                            .iter()
+                            .map(|(key, value)| format!("{key}={value}"))
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                });
+            }
+        }
+        self.active_correlations = active;
 
         if snapshot.process_fresh {
             self.process_history.observe(&snapshot.processes, timestamp);

@@ -7,6 +7,7 @@ pub mod backup;
 pub mod bench_suite;
 pub mod benchmark;
 pub mod config;
+pub mod correlation;
 pub mod destination;
 pub mod diagnostics;
 pub mod export;
