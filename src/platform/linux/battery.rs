@@ -66,6 +66,13 @@ pub fn estimate_time_remaining(
     (hours.is_finite() && hours >= 0.0).then_some(hours * 3600.0)
 }
 
+fn battery_chemistry(dir: &Path) -> Option<String> {
+    read_attr(dir.join("technology"))
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+}
+
 /// Read all batteries and the AC-adapter state.
 pub fn collect_batteries() -> Vec<BatterySample> {
     let supplies = list_dir("/sys/class/power_supply");
@@ -111,6 +118,7 @@ pub fn collect_batteries() -> Vec<BatterySample> {
         batteries.push(BatterySample {
             name,
             status: status.clone(),
+            chemistry: battery_chemistry(&dir),
             capacity_percent: capacity,
             energy_now_wh: energy_now,
             energy_full_wh: energy_full,
@@ -139,6 +147,14 @@ mod tests {
             fs::write(dir.path().join(name), contents).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn battery_chemistry_is_optional_and_verbatim() {
+        let dir = fixture(&[("technology", "Li-ion\n")]);
+        assert_eq!(battery_chemistry(dir.path()), Some("Li-ion".to_string()));
+        let empty = fixture(&[]);
+        assert_eq!(battery_chemistry(empty.path()), None);
     }
 
     #[test]

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::model::snapshot::{SensorCategory, SensorReading};
+use crate::model::snapshot::{SensorCategory, SensorLimit, SensorLimitKind, SensorReading};
 use crate::model::{Availability, Unit};
 use crate::platform::linux::sysfs::{list_dir, read_attr};
 
@@ -125,8 +125,15 @@ fn split_attribute(name: &str) -> Option<(&str, u32, &str)> {
     Some((prefix, index, suffix))
 }
 
-/// Collect every supported sensor from one hwmon chip directory.
-pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> Vec<SensorReading> {
+#[derive(Debug, Default)]
+pub struct HwmonChipSample {
+    pub readings: Vec<SensorReading>,
+    pub limits: Vec<SensorLimit>,
+}
+
+/// Collect every supported sensor and kernel-reported limit from one hwmon
+/// chip directory.
+pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> HwmonChipSample {
     let chip = read_attr(dir.join("name"))
         .ok()
         .flatten()
@@ -145,6 +152,7 @@ pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> Vec<SensorReading> {
     });
 
     let mut readings = Vec::new();
+    let mut limits = Vec::new();
     let mut seen: HashMap<String, u32> = HashMap::new();
     for entry in &entries {
         let Some((prefix, index, suffix)) = split_attribute(entry) else {
@@ -196,11 +204,12 @@ pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> Vec<SensorReading> {
         } else {
             format!("{base_id}#{count}")
         };
+        let sensor_id = id.clone();
         readings.push(SensorReading {
             id,
             chip: chip.clone(),
             device: Some(chip.clone()),
-            label,
+            label: label.clone(),
             category,
             unit,
             availability,
@@ -208,6 +217,39 @@ pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> Vec<SensorReading> {
             source,
             timestamp_ms,
         });
+        if category == SensorCategory::Temperature {
+            for (suffix, kind) in [
+                ("max", SensorLimitKind::Max),
+                ("crit", SensorLimitKind::Critical),
+            ] {
+                let limit_path = dir.join(format!("{prefix}{index}_{suffix}"));
+                if !limit_path.exists() {
+                    continue;
+                }
+                let (limit_availability, limit_value) = match read_attr(&limit_path) {
+                    Ok(Some(text)) => match text.parse::<f64>() {
+                        Ok(raw) => match normalize(SensorCategory::Temperature, raw) {
+                            Some((value, _)) => (Availability::Available, Some(value)),
+                            None => (Availability::InvalidReading, None),
+                        },
+                        Err(_) => (Availability::InvalidReading, None),
+                    },
+                    Ok(None) => (Availability::TemporarilyUnavailable, None),
+                    Err(error) => (availability_for(&error), None),
+                };
+                limits.push(SensorLimit {
+                    sensor_id: sensor_id.clone(),
+                    chip: chip.clone(),
+                    label: label.clone(),
+                    kind,
+                    unit: Unit::Celsius,
+                    value: limit_value,
+                    availability: limit_availability,
+                    source: limit_path.display().to_string(),
+                    timestamp_ms,
+                });
+            }
+        }
     }
 
     // GPU busy percentages have no index and a direct percent unit.
@@ -240,7 +282,7 @@ pub fn collect_hwmon_chip(dir: &Path, timestamp_ms: u64) -> Vec<SensorReading> {
             timestamp_ms,
         });
     }
-    readings
+    HwmonChipSample { readings, limits }
 }
 
 fn unit_for(category: SensorCategory) -> Unit {
@@ -354,6 +396,12 @@ pub fn collect_thermal_limits_from(root: &Path) -> Vec<crate::model::snapshot::T
     limits
 }
 
+#[derive(Debug, Default)]
+pub struct SensorSample {
+    pub readings: Vec<SensorReading>,
+    pub limits: Vec<SensorLimit>,
+}
+
 /// Stateless sensor collector (statistics are kept by the history layer).
 #[derive(Debug, Default)]
 pub struct SensorCollector;
@@ -363,23 +411,24 @@ impl SensorCollector {
         Self
     }
 
-    pub fn sample(&mut self, timestamp_ms: u64) -> Vec<SensorReading> {
+    pub fn sample(&mut self, timestamp_ms: u64) -> SensorSample {
         let mut readings = Vec::new();
+        let mut limits = Vec::new();
         let mut chips = list_dir("/sys/class/hwmon");
         // Deterministic order keeps occurrence-based identifiers stable.
         chips.sort();
         for entry in chips {
-            readings.extend(collect_hwmon_chip(
-                &Path::new("/sys/class/hwmon").join(entry),
-                timestamp_ms,
-            ));
+            let sample =
+                collect_hwmon_chip(&Path::new("/sys/class/hwmon").join(entry), timestamp_ms);
+            readings.extend(sample.readings);
+            limits.extend(sample.limits);
         }
         readings.extend(collect_thermal_zones(
             Path::new("/sys/class/thermal"),
             timestamp_ms,
         ));
         dedupe_ids(&mut readings);
-        readings
+        SensorSample { readings, limits }
     }
 }
 
@@ -394,6 +443,40 @@ mod tests {
             fs::write(dir.path().join(name), contents).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn temperature_limits_are_bounded_and_linked_to_the_sensor() {
+        let dir = fixture(&[
+            ("name", "coretemp\n"),
+            ("temp1_label", "Package id 0\n"),
+            ("temp1_input", "55000\n"),
+            ("temp1_max", "85000\n"),
+            ("temp1_crit", "100000\n"),
+        ]);
+        let sample = collect_hwmon_chip(dir.path(), 42);
+        assert_eq!(sample.readings.len(), 1);
+        assert_eq!(sample.limits.len(), 2);
+        assert!(
+            sample
+                .limits
+                .iter()
+                .all(|limit| limit.sensor_id == sample.readings[0].id)
+        );
+        let max = sample
+            .limits
+            .iter()
+            .find(|limit| limit.kind == SensorLimitKind::Max)
+            .unwrap();
+        assert_eq!(max.value, Some(85.0));
+        assert_eq!(max.unit, Unit::Celsius);
+        let critical = sample
+            .limits
+            .iter()
+            .find(|limit| limit.kind == SensorLimitKind::Critical)
+            .unwrap();
+        assert_eq!(critical.value, Some(100.0));
+        assert_eq!(critical.timestamp_ms, 42);
     }
 
     #[test]
@@ -454,7 +537,7 @@ mod tests {
             ("temp1_max", "100000\n"),
             ("temp1_crit_alarm", "0\n"),
         ]);
-        let readings = collect_hwmon_chip(dir.path(), 123);
+        let readings = collect_hwmon_chip(dir.path(), 123).readings;
         assert_eq!(readings.len(), 5, "{readings:#?}");
         let package = readings
             .iter()
@@ -483,7 +566,7 @@ mod tests {
     #[test]
     fn malformed_value_is_invalid_not_zero() {
         let dir = fixture(&[("name", "test\n"), ("temp1_input", "garbage\n")]);
-        let readings = collect_hwmon_chip(dir.path(), 1);
+        let readings = collect_hwmon_chip(dir.path(), 1).readings;
         assert_eq!(readings.len(), 1);
         assert_eq!(readings[0].availability, Availability::InvalidReading);
         assert_eq!(readings[0].value, None);
@@ -496,7 +579,7 @@ mod tests {
             ("temp1_input", "10000\n"),
             ("temp2_input", "20000\n"),
         ]);
-        let readings = collect_hwmon_chip(dir.path(), 1);
+        let readings = collect_hwmon_chip(dir.path(), 1).readings;
         assert_eq!(readings.len(), 2);
         assert_ne!(readings[0].id, readings[1].id);
     }
@@ -513,13 +596,13 @@ mod tests {
             std::fs::write(target_dir.join("marker"), target).unwrap();
             std::os::unix::fs::symlink("device-target", dir.path().join("device")).unwrap();
         }
-        let first = collect_hwmon_chip(left.path(), 1);
-        let second = collect_hwmon_chip(right.path(), 1);
+        let first = collect_hwmon_chip(left.path(), 1).readings;
+        let second = collect_hwmon_chip(right.path(), 1).readings;
         assert_ne!(first[0].id, second[0].id);
         assert!(first[0].id.contains('@'));
         assert!(!first[0].id.contains("hwmon"));
         // Stable across repeated scans in a different order.
-        let again = collect_hwmon_chip(left.path(), 2);
+        let again = collect_hwmon_chip(left.path(), 2).readings;
         assert_eq!(first[0].id, again[0].id);
     }
 

@@ -248,7 +248,7 @@ fn sample_drm_card(card: &DrmCard, timestamp_ms: u64) -> GpuSample {
     }
 
     for hwmon in hwmon_dirs(&device) {
-        let sensors = collect_hwmon_chip(&hwmon, timestamp_ms);
+        let sensors = collect_hwmon_chip(&hwmon, timestamp_ms).readings;
         apply_hwmon_sensors(&sensors, &mut sample);
     }
 

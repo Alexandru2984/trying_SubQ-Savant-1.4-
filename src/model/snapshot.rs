@@ -349,6 +349,45 @@ impl SensorCategory {
     }
 }
 
+/// A kernel-reported limit associated with one sensor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SensorLimitKind {
+    #[default]
+    Max,
+    Critical,
+}
+
+impl SensorLimitKind {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Max => "max",
+            Self::Critical => "critical",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Max => "sensors.limit.max",
+            Self::Critical => "sensors.limit.critical",
+        }
+    }
+}
+
+/// One hwmon limit (`tempN_max`/`tempN_crit`) tied to the stable sensor id.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SensorLimit {
+    pub sensor_id: String,
+    pub chip: String,
+    pub label: String,
+    pub kind: SensorLimitKind,
+    pub unit: Unit,
+    pub value: Option<f64>,
+    pub availability: Availability,
+    pub source: String,
+    pub timestamp_ms: u64,
+}
+
 /// One normalized sensor reading.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SensorReading {
@@ -431,6 +470,9 @@ pub struct GpuSample {
 pub struct BatterySample {
     pub name: String,
     pub status: String,
+    /// Kernel-reported battery chemistry/technology, verbatim and optional.
+    #[serde(default)]
+    pub chemistry: Option<String>,
     pub capacity_percent: Option<f64>,
     pub energy_now_wh: Option<f64>,
     pub energy_full_wh: Option<f64>,
@@ -501,11 +543,16 @@ pub struct Snapshot {
     pub disks: Vec<DiskSample>,
     pub networks: Vec<NetworkSample>,
     pub sensors: Vec<SensorReading>,
+    #[serde(default)]
+    pub sensor_limits: Vec<SensorLimit>,
     pub gpus: Vec<GpuSample>,
     /// Whether GPU telemetry was collected on this tick. When false, `gpus`
     /// holds the most recent valid state and must not be recorded again.
     pub gpu_fresh: bool,
     pub gpu_sampled_at_ms: Option<u64>,
+    /// NVML availability reported by the GPU collector, when queried.
+    #[serde(default)]
+    pub gpu_nvml_status: Option<String>,
     pub batteries: Vec<BatterySample>,
     pub processes: Vec<ProcessSample>,
     /// Whether the process list was collected on this tick.

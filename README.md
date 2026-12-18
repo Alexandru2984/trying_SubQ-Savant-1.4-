@@ -30,10 +30,10 @@ and privacy-conscious diagnostic reports.
 | Memory | `MemAvailable`-based usage, cache/reclaimable accounting, anonymous/slab, huge pages, page-fault rates, swap activity, PSI pressure, zram/zswap, per-NUMA-node memory |
 | Storage | Block-device inventory, partitions and mounts, diskstats activity with fixed 512-byte sector semantics, latency and utilization, manual read-only SMART/NVMe health |
 | Network | Interface inventory, link state/speed/MTU, delta-based throughput, errors and drops; no packet contents or addresses |
-| Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, topology-based stable identities with legacy-favorite compatibility, collapsible device groups, min/max/avg, favorites and hiding |
+| Sensors | hwmon and thermal-zone discovery, unit normalization, negative values, plausibility checks, kernel-reported max/critical temperature limits linked to stable ids, topology-based stable identities with legacy-favorite compatibility, collapsible device groups, min/max/avg, favorites and hiding |
 | Graphics | DRM/PCI inventory, AMD/Intel hwmon telemetry, NVIDIA NVML telemetry with a conservative no-wake policy |
 | Devices | PCI inventory (class, driver, NUMA, IOMMU group, PCIe link) and USB inventory (topology, class, speed, power); manual refresh for hotplug |
-| Power | Battery/AC state, estimates clearly labeled, RAPL domains with wraparound-safe average power |
+| Power | Battery/AC state, optional battery chemistry, estimates clearly labeled, RAPL domains with wraparound-safe average power |
 | Processes | Read-only `/proc` monitor, searchable/sortable, virtualized rows, per-core CPU scale |
 | Sampling | Central worker, monotonic timing, newest-snapshot slot with replacement counters, per-collector freshness and independent cadences (fast telemetry vs slow diagnostics), pause/resume, configurable interval |
 | Charts | Live multi-series line/area charts drawn with GPUI canvas, interactive crosshair and nearest-sample inspection with exact timestamps and values, multi-series tooltip, min/max markers, zoom, pan, freeze and reset; gaps are not interpolated |
@@ -50,7 +50,7 @@ and privacy-conscious diagnostic reports.
 | Performance reports | Benchmark environment capture, structured telemetry-window links, compatible-run comparison, environment-difference reporting, exact telemetry window statistics and text/CSV/HTML/JSON exports |
 | Percentile semantics | Exact nearest-rank bucket percentiles from retained raw samples, bounded rebuild p95, and explicitly unavailable continuous p95 |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 540 automated tests (455 library + 80 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison and investigation workflows |
+| Tests | 542 automated tests (457 library + 80 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison, hwmon limits, battery chemistry and investigation workflows |
 
 > **0.8.0 status:** this is a diagnostics-and-benchmarking milestone on Linux. The completion
 > matrix in [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with

@@ -15,6 +15,12 @@ database uses an independent schema version.
   reports them.
 - Explicit hardware capability matrix with supported, unavailable, unsupported,
   permission-restricted, stale and not-detected states.
+- hwmon temperature `max`/`critical` limits collected as kernel-reported sensor
+  limits linked to stable sensor ids, shown in Topology and Health.
+- Battery chemistry from `power_supply/technology`, preserved verbatim as an
+  optional value in Topology and Health evidence.
+- NVML availability from the GPU collector exposed as the `gpu.nvml` capability
+  and GPU health evidence instead of being hidden in free text.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

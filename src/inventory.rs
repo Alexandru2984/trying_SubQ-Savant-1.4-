@@ -224,7 +224,7 @@ impl Sampler {
             let memory = self.memory.sample(monotonic_elapsed);
             let disks = self.disks.sample(monotonic_elapsed);
             let networks = self.network.sample(monotonic_elapsed);
-            let sensors = self.sensors.sample(unix_millis());
+            let sensor_sample = self.sensors.sample(unix_millis());
             let timestamp = unix_millis();
             let gpu_due = self.tick.is_multiple_of(config.gpu_every) || self.last_gpu.is_none();
             let gpu_fresh;
@@ -287,10 +287,12 @@ impl Sampler {
                 memory,
                 disks,
                 networks,
-                sensors,
+                sensors: sensor_sample.readings,
+                sensor_limits: sensor_sample.limits,
                 gpus,
                 gpu_fresh,
                 gpu_sampled_at_ms: self.last_gpu_ms,
+                gpu_nvml_status: Some(self.gpu.nvml_status().to_string()),
                 batteries: collect_batteries(),
                 processes,
                 process_fresh,

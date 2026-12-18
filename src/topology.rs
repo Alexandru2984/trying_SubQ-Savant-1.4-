@@ -855,6 +855,25 @@ impl<'a> Builder<'a> {
     }
 
     fn add_gpus(&mut self) {
+        let (nvml_state, nvml_detail) = match self.snapshot.gpu_nvml_status.as_deref() {
+            Some("available") => (
+                CapabilityState::Supported,
+                "NVML telemetry is available".to_string(),
+            ),
+            Some("not queried yet") => (
+                CapabilityState::NotDetected,
+                "NVML has not been queried yet".to_string(),
+            ),
+            Some(status) if status.contains("unavailable") => {
+                (CapabilityState::Unsupported, status.to_string())
+            }
+            Some(status) => (CapabilityState::Unsupported, status.to_string()),
+            None => (
+                CapabilityState::NotDetected,
+                "GPU collector did not report NVML status".to_string(),
+            ),
+        };
+        self.add_capability("gpu.nvml", "GPU", nvml_state, nvml_detail, "NVML");
         if self.inventory.gpus.is_empty() {
             self.add_capability(
                 "gpu.inventory",
@@ -1174,6 +1193,13 @@ impl<'a> Builder<'a> {
                             .unwrap_or_else(|| "unavailable".to_string()),
                     ),
                     (
+                        "chemistry".to_string(),
+                        battery
+                            .chemistry
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
                         "cycles".to_string(),
                         battery
                             .cycle_count
@@ -1210,12 +1236,44 @@ impl<'a> Builder<'a> {
                 .filter(|sensor| &sensor.chip == chip)
                 .map(|sensor| sensor.id.clone())
                 .collect();
+            let limit_summary = self
+                .snapshot
+                .sensor_limits
+                .iter()
+                .filter(|limit| {
+                    sensor_ids.iter().any(|id| {
+                        id == &limit.sensor_id || id.starts_with(&format!("{}#", limit.sensor_id))
+                    })
+                })
+                .take(12)
+                .map(|limit| {
+                    format!(
+                        "{} {} {}",
+                        limit.label,
+                        limit.kind.slug(),
+                        limit
+                            .value
+                            .map(|value| format!("{value:.1} C"))
+                            .unwrap_or_else(|| "unavailable".to_string())
+                    )
+                })
+                .collect::<Vec<_>>();
             self.add_node(TopologyNode {
                 id: format!("sensor-chip-{chip}"),
                 kind: TopologyKind::SensorChip,
                 label: chip.clone(),
                 parent: Some("system".to_string()),
-                details: vec![("sensors".to_string(), sensor_ids.len().to_string())],
+                details: vec![
+                    ("sensors".to_string(), sensor_ids.len().to_string()),
+                    (
+                        "reported limits".to_string(),
+                        if limit_summary.is_empty() {
+                            "none".to_string()
+                        } else {
+                            limit_summary.join("; ")
+                        },
+                    ),
+                ],
                 sensor_ids,
                 availability: Availability::Available,
             });
@@ -1561,7 +1619,21 @@ mod tests {
 
     #[test]
     fn battery_and_sensor_capabilities_are_explicit() {
-        let topology = build(&inventory(), &snapshot());
+        let mut snapshot = snapshot();
+        snapshot.batteries[0].chemistry = Some("Li-ion".to_string());
+        snapshot.gpu_nvml_status = Some("unavailable (library not loaded)".to_string());
+        snapshot.sensor_limits = vec![crate::model::snapshot::SensorLimit {
+            sensor_id: "coretemp:Package".to_string(),
+            chip: "coretemp".to_string(),
+            label: "Package".to_string(),
+            kind: crate::model::snapshot::SensorLimitKind::Critical,
+            unit: crate::model::Unit::Celsius,
+            value: Some(100.0),
+            availability: Availability::Available,
+            source: "fixture".to_string(),
+            timestamp_ms: 5_000,
+        }];
+        let topology = build(&inventory(), &snapshot);
         assert!(topology.node("battery-BAT0").is_some());
         assert!(
             topology
@@ -1575,6 +1647,25 @@ mod tests {
                 .capabilities
                 .iter()
                 .any(|capability| capability.id == "sensors.inventory")
+        );
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "gpu.nvml" && capability.state == CapabilityState::Unsupported
+        }));
+        assert!(
+            topology
+                .node("battery-BAT0")
+                .unwrap()
+                .details
+                .iter()
+                .any(|(key, value)| key == "chemistry" && value == "Li-ion")
+        );
+        assert!(
+            topology
+                .node("sensor-chip-coretemp")
+                .unwrap()
+                .details
+                .iter()
+                .any(|(key, value)| key == "reported limits" && value.contains("critical"))
         );
     }
 

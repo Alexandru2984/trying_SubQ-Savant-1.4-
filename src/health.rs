@@ -532,6 +532,23 @@ fn gpu_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
                 return component.with_state(HealthState::Unknown);
             }
             let mut state = HealthState::Unknown;
+            if let Some(nvml) = &snapshot.gpu_nvml_status {
+                component.add_evidence(HealthEvidence::new(
+                    if nvml == "available" {
+                        EvidenceNature::HardwareReported
+                    } else {
+                        EvidenceNature::Unavailable
+                    },
+                    "gpu.nvml",
+                    nvml.clone(),
+                    "NVML",
+                    if nvml == "available" {
+                        Availability::Available
+                    } else {
+                        Availability::TemporarilyUnavailable
+                    },
+                ));
+            }
             if let Some(temperature) = gpu.temperature_c {
                 component.add_evidence(
                     HealthEvidence::new(
@@ -863,6 +880,15 @@ fn battery_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
             } else {
                 component.add_missing("Compatible design and full-charge capacity");
             }
+            if let Some(chemistry) = &battery.chemistry {
+                component.add_evidence(HealthEvidence::new(
+                    EvidenceNature::HardwareReported,
+                    "battery.chemistry",
+                    chemistry.clone(),
+                    "power_supply",
+                    Availability::Available,
+                ));
+            }
             if let Some(cycles) = battery.cycle_count {
                 component.add_evidence(
                     HealthEvidence::new(
@@ -947,6 +973,22 @@ fn sensor_health(snapshot: &Snapshot) -> ComponentHealth {
         "hwmon",
         Availability::Available,
     ));
+    for limit in snapshot.sensor_limits.iter().take(32) {
+        let text = match limit.value {
+            Some(value) => format!("{} {} limit {value:.1} C", limit.label, limit.kind.slug()),
+            None => format!("{} {} limit unavailable", limit.label, limit.kind.slug()),
+        };
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                format!("sensor.limit.{}", limit.kind.slug()),
+                text,
+                limit.source.clone(),
+                limit.availability,
+            )
+            .with_value(limit.value, Some("C")),
+        );
+    }
     let state = if total == 0 {
         HealthState::Unsupported
     } else if permission > 0 {
@@ -1176,6 +1218,7 @@ mod tests {
             }],
             batteries: vec![BatterySample {
                 name: "BAT0".to_string(),
+                chemistry: Some("Li-ion".to_string()),
                 health_percent_estimate: Some(70.0),
                 capacity_percent: Some(80.0),
                 ..BatterySample::default()
@@ -1190,6 +1233,14 @@ mod tests {
         assert_eq!(
             profile.component("battery-BAT0").unwrap().state,
             HealthState::Attention
+        );
+        assert!(
+            profile
+                .component("battery-BAT0")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "battery.chemistry")
         );
     }
 

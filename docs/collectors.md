@@ -146,8 +146,10 @@ resets and zero intervals yield unavailable rates.
 
 Negative temperatures and voltages are valid and preserved. Values outside the ranges above are
 marked `invalid_reading`; they are never clamped or replaced. Averages are preferred over
-instantaneous power when a driver exposes both. `_max`, `_crit`, `_alarm`, `_enable` and PWM
-control attributes are not treated as measurements (PWM is a control value and is not read).
+instantaneous power when a driver exposes both. `tempN_max` and `tempN_crit` are collected as
+kernel-reported `SensorLimit` values linked to the sensor id, never as measurements or safety
+recommendations. `_alarm`, `_enable` and PWM control attributes are not treated as measurements
+(PWM is a control value and is not read).
 
 Thermal zones are listed separately with their zone type. They may mirror a hwmon sensor; both
 are kept because they are distinct kernel interfaces, and each retains its provenance.
@@ -161,6 +163,10 @@ are kept because they are distinct kernel interfaces, and each retains its prove
 | `pp_dpm_sclk` | AMD | current shader clock (marked entry) |
 | `gt_cur_freq_mhz` | Intel | current GT frequency |
 | NVML | NVIDIA | utilization, memory utilization, VRAM, temperature, power, clocks, fan, P-state, PCIe generation/width |
+
+The GPU collector's NVML state (`available`, `unavailable (library not loaded)` or
+`not queried yet`) is surfaced in the Topology capability matrix as `gpu.nvml` and as health
+evidence. It is never converted into a telemetry value.
 
 ### GPU wake policy
 
@@ -219,7 +225,8 @@ inventory refresh.
 Energy is read from `energy_*` (µWh) or derived as `charge (µAh) × voltage (µV) / 10¹²` Wh.
 Power is `power_now` (µW) or `current × voltage`. Health is
 `energy_full / energy_full_design × 100`, explicitly an estimate. Remaining time requires a
-positive power value and is an estimate, never a guarantee.
+positive power value and is an estimate, never a guarantee. `technology` is preserved verbatim
+as optional battery chemistry ("Li-ion", "Li-poly", ...); absence stays unavailable.
 
 RAPL average power uses energy deltas over a monotonic interval. Wraparound adds
 `max_energy_range_uj` when the counter decreases. Invalid intervals, missing range information
