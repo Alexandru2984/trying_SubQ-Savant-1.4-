@@ -69,6 +69,12 @@ pub(crate) struct HistoryQuery {
     pub summary: Option<hardwarescope::storage::MetricSummary>,
     pub compare_series: Option<Vec<hardwarescope::history::SeriesPoint>>,
     pub compare_summary: Option<hardwarescope::storage::MetricSummary>,
+    /// Additional compared recordings (bounded), with their own series.
+    pub extra: Vec<(
+        i64,
+        Vec<hardwarescope::history::SeriesPoint>,
+        hardwarescope::storage::MetricSummary,
+    )>,
     pub error: Option<String>,
 }
 
@@ -82,7 +88,15 @@ type HistoryPayload = (
     Option<hardwarescope::storage::MetricSummary>,
     Option<Vec<hardwarescope::history::SeriesPoint>>,
     Option<hardwarescope::storage::MetricSummary>,
+    Vec<(
+        i64,
+        Vec<hardwarescope::history::SeriesPoint>,
+        hardwarescope::storage::MetricSummary,
+    )>,
 );
+
+/// Deferred history request: session, optional B recording, extra ids, metric.
+type DeferredHistoryQuery = (i64, Option<i64>, Vec<i64>, Option<String>);
 
 /// Historical analysis state. Only one query is outstanding at a time and
 /// results from an older generation are discarded.
@@ -96,6 +110,13 @@ pub(crate) struct RecordingAnalysis {
     pub compare_series: Vec<hardwarescope::history::SeriesPoint>,
     pub summary: Option<hardwarescope::storage::MetricSummary>,
     pub compare_summary: Option<hardwarescope::storage::MetricSummary>,
+    /// Additional compared recordings (bounded to three total comparisons).
+    pub extra_compare_ids: Vec<i64>,
+    pub extra: Vec<(
+        i64,
+        Vec<hardwarescope::history::SeriesPoint>,
+        hardwarescope::storage::MetricSummary,
+    )>,
     /// The compared recording has no data for the selected metric.
     pub compare_incompatible: bool,
     /// Visible chart interval (zoom/pan), used for exact range statistics.
@@ -103,7 +124,7 @@ pub(crate) struct RecordingAnalysis {
     pub loading: bool,
     pub error: Option<String>,
     generation: u64,
-    deferred: Option<(i64, Option<i64>, Option<String>)>,
+    deferred: Option<DeferredHistoryQuery>,
 }
 
 impl RecordingAnalysis {
@@ -129,6 +150,7 @@ impl RecordingAnalysis {
             self.compare_series = series;
             self.compare_summary = result.compare_summary;
         }
+        self.extra = result.extra;
         if self.selected_metric.is_none()
             && let Some(first) = self.metrics.first().cloned()
         {
@@ -806,9 +828,10 @@ impl HardwareScopeApp {
             let follow_up = self.analysis.accept(result);
             if let Some((session, metric)) = follow_up {
                 let compare = self.analysis.compare_session_id;
-                self.request_history_query(session, compare, Some(metric));
-            } else if let Some((session, compare, metric)) = self.analysis.deferred.take() {
-                self.spawn_history_query(session, compare, metric);
+                let extra = self.analysis.extra_compare_ids.clone();
+                self.request_history_query(session, compare, extra, Some(metric));
+            } else if let Some((session, compare, extra, metric)) = self.analysis.deferred.take() {
+                self.spawn_history_query(session, compare, extra, metric);
             }
             changed = true;
         }
@@ -1250,6 +1273,7 @@ impl HardwareScopeApp {
         &mut self,
         session_id: i64,
         compare_session_id: Option<i64>,
+        extra_ids: Vec<i64>,
         metric: Option<String>,
     ) {
         let generation = self.analysis.generation;
@@ -1270,7 +1294,7 @@ impl HardwareScopeApp {
                         .map(|(metric, _)| metric)
                         .collect();
                     let Some(metric) = &worker_metric else {
-                        return Ok((metrics, None, None, None, None));
+                        return Ok((metrics, None, None, None, None, Vec::new()));
                     };
                     if cancel.load(Ordering::Relaxed) {
                         return Err("historical query cancelled".to_string());
@@ -1305,16 +1329,36 @@ impl HardwareScopeApp {
                         }
                         None => (None, None),
                     };
+                    let mut extra = Vec::new();
+                    for other in extra_ids {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err("historical query cancelled".to_string());
+                        }
+                        let series = storage
+                            .query_series(
+                                other,
+                                metric,
+                                0,
+                                hardwarescope::storage::MAX_TIMESTAMP_MS,
+                                2000,
+                            )
+                            .map_err(|error| error.to_string())?;
+                        let summary = storage
+                            .metric_summary(other, metric)
+                            .map_err(|error| error.to_string())?;
+                        extra.push((other, series, summary));
+                    }
                     Ok((
                         metrics,
                         Some(series),
                         Some(summary),
                         compare_series,
                         compare_summary,
+                        extra,
                     ))
                 })();
                 let payload = match result {
-                    Ok((metrics, series, summary, compare_series, compare_summary)) => {
+                    Ok((metrics, series, summary, compare_series, compare_summary, extra)) => {
                         HistoryQuery {
                             generation,
                             session_id,
@@ -1323,6 +1367,7 @@ impl HardwareScopeApp {
                             summary,
                             compare_series,
                             compare_summary,
+                            extra,
                             error: None,
                         }
                     }
@@ -1334,6 +1379,7 @@ impl HardwareScopeApp {
                         summary: None,
                         compare_series: None,
                         compare_summary: None,
+                        extra: Vec::new(),
                         error: Some(error),
                     },
                 };
@@ -1349,15 +1395,16 @@ impl HardwareScopeApp {
         &mut self,
         session_id: i64,
         compare_session_id: Option<i64>,
+        extra_ids: Vec<i64>,
         metric: Option<String>,
     ) {
         self.analysis.generation += 1;
         self.analysis.loading = true;
         self.analysis.error = None;
         if self.history_pending.is_some() {
-            self.analysis.deferred = Some((session_id, compare_session_id, metric));
+            self.analysis.deferred = Some((session_id, compare_session_id, extra_ids, metric));
         } else {
-            self.spawn_history_query(session_id, compare_session_id, metric);
+            self.spawn_history_query(session_id, compare_session_id, extra_ids, metric);
         }
     }
 
@@ -1389,7 +1436,7 @@ impl HardwareScopeApp {
             loading: true,
             ..RecordingAnalysis::default()
         };
-        self.request_history_query(session_id, None, None);
+        self.request_history_query(session_id, None, Vec::new(), None);
     }
 
     pub(crate) fn close_recording(&mut self) {
@@ -1405,7 +1452,13 @@ impl HardwareScopeApp {
             return;
         };
         self.analysis.selected_metric = Some(metric.clone());
-        self.request_history_query(session, self.analysis.compare_session_id, Some(metric));
+        let extra = self.analysis.extra_compare_ids.clone();
+        self.request_history_query(
+            session,
+            self.analysis.compare_session_id,
+            extra,
+            Some(metric),
+        );
     }
 
     pub(crate) fn compare_recording(&mut self, session_id: i64) {
@@ -1414,7 +1467,8 @@ impl HardwareScopeApp {
         };
         self.analysis.compare_session_id = Some(session_id);
         if let Some(metric) = self.analysis.selected_metric.clone() {
-            self.request_history_query(session, Some(session_id), Some(metric));
+            let extra = self.analysis.extra_compare_ids.clone();
+            self.request_history_query(session, Some(session_id), extra, Some(metric));
         }
     }
 
@@ -1422,6 +1476,37 @@ impl HardwareScopeApp {
         self.analysis.compare_session_id = None;
         self.analysis.compare_series.clear();
         self.analysis.compare_summary = None;
+    }
+
+    /// Toggle one of up to two additional compared recordings.
+    pub(crate) fn toggle_extra_comparison(&mut self, session_id: i64) {
+        let Some(session) = self.analysis.session_id else {
+            return;
+        };
+        if session_id == session || Some(session_id) == self.analysis.compare_session_id {
+            return;
+        }
+        if let Some(index) = self
+            .analysis
+            .extra_compare_ids
+            .iter()
+            .position(|id| *id == session_id)
+        {
+            self.analysis.extra_compare_ids.remove(index);
+        } else {
+            if self.analysis.extra_compare_ids.len() >= 2 {
+                self.analysis.extra_compare_ids.remove(0);
+            }
+            self.analysis.extra_compare_ids.push(session_id);
+        }
+        if let Some(metric) = self.analysis.selected_metric.clone() {
+            self.request_history_query(
+                session,
+                self.analysis.compare_session_id,
+                self.analysis.extra_compare_ids.clone(),
+                Some(metric),
+            );
+        }
     }
 
     /// Select a process and read its cgroup v2 usage (small read-only files).
@@ -3683,6 +3768,7 @@ mod tests {
             summary: None,
             compare_series: Some(Vec::new()),
             compare_summary: None,
+            extra: Vec::new(),
             error: None,
         });
         assert!(analysis.compare_incompatible);
@@ -3694,6 +3780,7 @@ mod tests {
             summary: None,
             compare_series: Some(vec![point]),
             compare_summary: None,
+            extra: Vec::new(),
             error: None,
         });
         assert!(!analysis.compare_incompatible);
@@ -3717,6 +3804,7 @@ mod tests {
             summary: None,
             compare_series: None,
             compare_summary: None,
+            extra: Vec::new(),
             error: None,
         };
         assert!(analysis.accept(obsolete).is_none());
@@ -3736,6 +3824,7 @@ mod tests {
             summary: None,
             compare_series: None,
             compare_summary: None,
+            extra: Vec::new(),
             error: None,
         };
         let follow = analysis.accept(current);

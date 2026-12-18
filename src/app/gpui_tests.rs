@@ -2314,3 +2314,37 @@ async fn correlations_enter_the_timeline_once_while_active(cx: &mut TestAppConte
     let events = app.read_with(cx, |app, _| app.timeline.search("correlation").len());
     assert_eq!(events, 1, "the active correlation is not duplicated");
 }
+
+#[gpui::test]
+async fn extra_comparison_is_bounded_and_excludes_primary(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let entity = cx.update(|cx| cx.new(|cx| test_app(settings, Snapshot::default(), cx)));
+    cx.update(|cx| {
+        entity.update(cx, |app, _| {
+            app.analysis.session_id = Some(1);
+            app.analysis.compare_session_id = Some(2);
+            app.toggle_extra_comparison(3);
+            app.toggle_extra_comparison(4);
+            // Bounded: a third extra evicts the oldest.
+            app.toggle_extra_comparison(5);
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| entity.read(cx).analysis.extra_compare_ids.clone()),
+        vec![4, 5]
+    );
+    cx.update(|cx| {
+        entity.update(cx, |app, _| {
+            // The primary and the B recording are not extras.
+            app.toggle_extra_comparison(1);
+            app.toggle_extra_comparison(2);
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| entity.read(cx).analysis.extra_compare_ids.clone()),
+        vec![4, 5]
+    );
+}

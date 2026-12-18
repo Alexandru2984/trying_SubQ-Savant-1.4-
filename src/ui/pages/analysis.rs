@@ -53,6 +53,14 @@ impl HardwareScopeApp {
             chart_series.push((analysis.compare_series.clone(), theme.warning));
             legend.push(("B", theme.warning));
         }
+        let extra_colors = [theme.chart_disk, theme.chart_gpu];
+        let extra_labels = ["C", "D"];
+        for (index, (_, series, _)) in analysis.extra.iter().enumerate().take(2) {
+            if !series.is_empty() {
+                chart_series.push((series.clone(), extra_colors[index]));
+                legend.push((extra_labels[index], extra_colors[index]));
+            }
+        }
 
         let mut comparison_choices = div().flex().flex_wrap().gap_2();
         for row in self
@@ -69,6 +77,28 @@ impl HardwareScopeApp {
                 compare == Some(id),
                 cx.listener(move |app, _, _, cx| {
                     app.compare_recording(id);
+                    cx.notify();
+                }),
+            ));
+        }
+        let mut extra_choices = div().flex().flex_wrap().gap_2();
+        for row in self
+            .sessions
+            .iter()
+            .filter(|row| {
+                Some(row.id) != analysis.session_id && Some(row.id) != analysis.compare_session_id
+            })
+            .take(8)
+        {
+            let id = row.id;
+            let active = analysis.extra_compare_ids.contains(&id);
+            extra_choices = extra_choices.child(tagged_chip(
+                theme,
+                format!("#{id} {}", row.label),
+                format!("cmp-extra-{id}"),
+                active,
+                cx.listener(move |app, _, _, cx| {
+                    app.toggle_extra_comparison(id);
                     cx.notify();
                 }),
             ));
@@ -250,13 +280,16 @@ impl HardwareScopeApp {
                 )
             })
             .when(analysis.compare_session_id.is_some(), |this| {
-                let recordings = vec![
+                let mut recordings = vec![
                     (session, analysis.series.clone()),
                     (
                         analysis.compare_session_id.unwrap_or(0),
                         analysis.compare_series.clone(),
                     ),
                 ];
+                for (id, series, _) in &analysis.extra {
+                    recordings.push((*id, series.clone()));
+                }
                 let stats = hardwarescope::analytics::compare_recordings(&recordings, None);
                 let differences = hardwarescope::analytics::differences_from_baseline(&stats);
                 let mut rows = div().flex().flex_col().gap_1();
@@ -313,7 +346,8 @@ impl HardwareScopeApp {
                     .flex_wrap()
                     .gap_2()
                     .child(section_title(theme, self.tr("history.compare")))
-                    .child(comparison_choices),
+                    .child(comparison_choices)
+                    .child(extra_choices),
             )
             .when_some(analysis.compare_summary.clone(), |this, summary| {
                 let rows = comparison_rows(analysis.summary.as_ref(), &summary);
