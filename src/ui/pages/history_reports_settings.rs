@@ -386,6 +386,7 @@ impl HardwareScopeApp {
             )
             .when(self.analysis.session_id.is_some(), |this| {
                 this.child(self.history_analysis_panel(theme, cx))
+                    .child(self.history_aggregate_panel(theme, cx))
             })
             .when(!recording, |this| {
                 this.child(self.recording_metric_config(theme, cx))
@@ -727,7 +728,9 @@ impl HardwareScopeApp {
                                         };
                                 }
                                 8 => app.settings.report_redact = !app.settings.report_redact,
-                                _ => app.toggle_sidebar(),
+                                9 => app.toggle_sidebar(),
+                                10 => app.toggle_notifications(),
+                                _ => {}
                             }
                             let _ = app
                                 .settings

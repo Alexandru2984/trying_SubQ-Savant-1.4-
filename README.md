@@ -18,7 +18,7 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.6.0
+## Implemented in 0.7.0
 
 | Area | What is implemented |
 | --- | --- |
@@ -40,14 +40,20 @@ and privacy-conscious diagnostic reports.
 | History | Bounded in-memory ring buffers with time-windowed charts; optional SQLite recording through a dedicated writer thread, profile ownership lock, versioned schema, batching, interrupted-session recovery, streaming exports and collision-safe file publication |
 | Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, sequential and random 4 KiB storage with latency percentiles (p50/p95/p99), Zstandard compression/decompression with round-trip verification; explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
+| Anomaly detection | Bounded rolling baselines with mean/variance, EMA, median/MAD, robust z-scores, percentile baselines, abrupt-change and trend detection, hysteresis, minimum duration, cooldown and recovery; metric-specific profiles and explicit missing/stale/counter-reset handling |
+| Operating baselines | Context keys separate idle/CPU/GPU/memory/storage workloads, AC/battery power, thermal saturation and startup/resume; suspend/resume and sensitivity changes invalidate baselines instead of mixing conditions |
+| Incident investigation | Unified evidence-bearing timeline, conservative event merging, incident grouping, severity/status filters, historical correlations, evidence-linked diagnoses, multi-metric charts, replay controls and a deterministic local assistant |
+| Evidence bundles | Versioned, bounded, SHA-256-checked JSON/Zstandard bundles with privacy redaction, strict import validation, text/JSON/CSV/HTML rendering and offline inspection |
+| Replay | Deterministic synthetic/recorded telemetry replay with seeking, speed, pause/resume, incident navigation, anomaly re-run, detector-configuration comparison and regression scenarios |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 421 automated tests (342 library + 77 binary + 2 integration), including 60 entity-level tests in the official GPUI TestAppContext harness (interaction and state assertions), covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state and localization |
+| Tests | 506 automated tests (423 library + 78 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism and investigation workflows |
 
-> **0.6.0 status:** this is a stabilized milestone on Linux. The completion matrix in
+> **0.7.0 status:** this is an investigation-focused milestone on Linux. The completion matrix in
 > [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with its evidence.
-> Screen-reader output, real input-method-engine behavior and the `MinimizeToTray` window call
-> cannot be verified in this environment (no GPUI test API, no IME engine, no
-> `Window::minimize_window` in `TestPlatform`); they are explicitly documented as platform
+> Statistical anomalies are relative to configured baselines, not hardware safety limits;
+> correlations are temporal, not causal. No language-model runtime is bundled: the local
+> assistant is deterministic and evidence-grounded. Screen-reader output, real
+> input-method-engine behavior and the `MinimizeToTray` window call remain documented platform
 > blockers, not claimed as completed verification.
 
 ## Not implemented / explicitly deferred
@@ -66,6 +72,12 @@ These are documented limitations, not hidden placeholders:
 - Root-only SMART attributes.
 - Automatic hotplug events (device inventory refresh is conservative and periodic).
 - Public installers or binary distributions (project licensing remains undecided).
+- A bundled local language model. The optional assistant is deterministic and grounded in
+  existing evidence; it does not generate free-form model output or use the network.
+- Automatic aggregate maintenance during recording. Multi-resolution aggregates are rebuilt
+  explicitly from the History workspace on a background worker.
+- Cryptographic signing of evidence bundles. SHA-256 detects payload corruption or tampering
+  but does not prove origin.
 - Accessibility-standard conformance (keyboard traversal and labels exist; no conformance is
   claimed).
 
@@ -209,6 +221,9 @@ hardwarescope inventory --json
 hardwarescope snapshot --count 2   # real metrics after two samples
 hardwarescope metrics
 hardwarescope collectors          # which read-only interfaces exist
+hardwarescope replay --scenario sustained_cpu_overload --compare
+hardwarescope replay --scenario multiple_incidents --json
+hardwarescope evidence path/to/evidence.hseb --format html
 ```
 
 The CLI uses the same collectors as the GUI; it starts no server and makes no network calls.
@@ -227,6 +242,9 @@ Recordings are opt-in. The database uses WAL mode; `-wal`/`-shm` files are gitig
 - Samples are batched in transactions; the schema is versioned through `PRAGMA user_version`.
 - A session left active by a crash is marked `interrupted` on the next start.
 - Retention deletes old, non-active sessions; deleting a session is always an explicit action.
+- Multi-resolution aggregates (10 s, 60 s, 5 min) can be rebuilt explicitly for a recording on a
+  background worker. Min/max/mean, sample and missing counts and a bounded p95 are preserved;
+  raw samples are never replaced.
 - No writes occur during ordinary monitoring when recording is disabled.
 
 ## Benchmark methodology
@@ -252,7 +270,9 @@ never overwrite an existing file. See [docs/benchmarking.md](docs/benchmarking.m
 HardwareScope collects no telemetry, has no accounts and performs no network access. It never
 reads credentials, environment dumps, browser data or process command lines. Reports redact
 identifying data by default: serial numbers, GPU UUIDs, machine IDs, hostnames, usernames,
-MAC/IP addresses, Wi-Fi names, personal paths and command lines. See
+MAC/IP addresses, Wi-Fi names, personal paths and command lines. Evidence bundles apply the
+same path/identifier redaction by default and are validated as untrusted data on import; they
+cannot execute commands or change configuration. See
 [docs/privacy-security.md](docs/privacy-security.md).
 
 ## Read-only hardware access guarantee
@@ -297,6 +317,14 @@ awake, which is why suspended GPUs are skipped by default.
 - GPU marketing names are not invented from PCI IDs; adapters are shown factually.
 - GUI rendering is verified by startup smoke tests and manual visual inspection, not automated
   pixel tests.
+- Anomaly profiles are statistical heuristics. They do not encode vendor thermal, voltage or
+  power specifications, and a detected deviation is not a diagnosis.
+- Historical correlation reports association with explicit lag and sampling limitations. It does
+  not establish causation.
+- Replay is deterministic over supplied telemetry, but it cannot reconstruct data that was not
+  recorded. Synthetic scenarios are labelled and are not physical measurements.
+- Evidence-bundle integrity is a SHA-256 payload check, not a signature or attestation of the
+  producing machine.
 
 ## Roadmap
 

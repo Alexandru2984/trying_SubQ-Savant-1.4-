@@ -17,6 +17,9 @@ use gpui::{
 use hardwarescope::alerts::{
     AlertEngine, AlertEvent, AlertMetric, AlertRule, values_from_snapshot,
 };
+use hardwarescope::assistant::{
+    AssistantContext, AssistantQuestion, GroundedAnswer, answer as assistant_answer,
+};
 use hardwarescope::benchmark::{
     BenchmarkConfig, BenchmarkLimits, BenchmarkResult, Workload, run_benchmark,
 };
@@ -311,6 +314,9 @@ pub(crate) struct InvestigationUi {
     pub status_filter: Option<hardwarescope::incident::ResolutionStatus>,
     pub replay: Option<hardwarescope::replay::ReplaySession>,
     pub replay_playing: bool,
+    pub correlations: Vec<hardwarescope::investigation::HistoricalCorrelation>,
+    pub assistant_question: AssistantQuestion,
+    pub assistant_answer: Option<GroundedAnswer>,
     pub message: Option<String>,
 }
 
@@ -322,8 +328,27 @@ impl InvestigationUi {
             status_filter: None,
             replay: None,
             replay_playing: false,
+            correlations: Vec::new(),
+            assistant_question: AssistantQuestion::Summarize,
+            assistant_answer: None,
             message: None,
         }
+    }
+
+    /// Advance automatic playback by one ticker interval.
+    fn advance_replay(&mut self, elapsed_ms: u64) -> bool {
+        if !self.replay_playing {
+            return false;
+        }
+        let Some(replay) = &mut self.replay else {
+            self.replay_playing = false;
+            return true;
+        };
+        replay.advance(elapsed_ms);
+        if replay.position() + 1 >= replay.frames().len() {
+            self.replay_playing = false;
+        }
+        true
     }
 }
 
@@ -573,6 +598,8 @@ impl HardwareScopeApp {
             ui_font,
             mono_font,
         };
+        app.anomaly_monitor
+            .set_threshold_scale(app.settings.anomaly_sensitivity.threshold_scale());
         // Diagnostic/developer switch for runtime tray verification. Ordinary
         // users enable the tray from Settings.
         if std::env::var("HARDWARESCOPE_ENABLE_TRAY").as_deref() == Ok("1") {
@@ -884,6 +911,10 @@ impl HardwareScopeApp {
             }
         }
 
+        if self.investigation.advance_replay(400) {
+            changed = true;
+        }
+
         changed
     }
 
@@ -923,6 +954,8 @@ impl HardwareScopeApp {
         self.investigation.selected_evidence = None;
         self.investigation.replay = None;
         self.investigation.replay_playing = false;
+        self.investigation.correlations.clear();
+        self.investigation.assistant_answer = None;
     }
 
     pub(crate) fn cycle_incident_filter(&mut self) {
@@ -1034,6 +1067,7 @@ impl HardwareScopeApp {
             },
         );
         let diagnosis_count = report.diagnoses.len();
+        self.investigation.correlations = report.correlations.clone();
         if let Some(incident) = self.incident_store.get_mut(&id) {
             for diagnosis in report.diagnoses {
                 incident.add_diagnosis(diagnosis);
@@ -1052,6 +1086,46 @@ impl HardwareScopeApp {
             correlations.len()
         );
         self.investigation.message = Some(message);
+    }
+
+    /// Ask the deterministic, evidence-grounded local assistant. No model
+    /// runtime or network is involved.
+    pub(crate) fn ask_investigation_assistant(&mut self, question: AssistantQuestion) {
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            self.status_message = self.tr("investigation.select").to_string();
+            return;
+        };
+        let Some(incident) = self.incident_store.get(&id).cloned() else {
+            return;
+        };
+        let metrics: std::collections::HashSet<String> = incident
+            .events
+            .iter()
+            .flat_map(|event| {
+                event
+                    .evidence
+                    .iter()
+                    .filter_map(|evidence| evidence.metric.clone())
+            })
+            .collect();
+        let anomalies: Vec<_> = self
+            .anomaly_monitor
+            .events()
+            .iter()
+            .filter(|anomaly| metrics.contains(&anomaly.metric))
+            .cloned()
+            .collect();
+        let diagnoses = incident.diagnoses.clone();
+        let correlations = self.investigation.correlations.clone();
+        let context = AssistantContext {
+            incident: &incident,
+            diagnoses: &diagnoses,
+            anomalies: &anomalies,
+            correlations: &correlations,
+            limitations: &[],
+        };
+        self.investigation.assistant_question = question;
+        self.investigation.assistant_answer = Some(assistant_answer(&context, question));
     }
 
     /// Build a deterministic replay from the selected incident's live metric
@@ -1103,6 +1177,17 @@ impl HardwareScopeApp {
             Err(error) => {
                 self.status_message = format!("{} {error}", self.tr("investigation.replay"));
             }
+        }
+    }
+
+    pub(crate) fn reset_anomaly_baselines(&mut self) {
+        self.anomaly_monitor.reset_all(unix_millis());
+        self.status_message = self.tr("investigation.baselines_reset").to_string();
+    }
+
+    pub(crate) fn set_replay_speed(&mut self, speed: f64) {
+        if let Some(replay) = &mut self.investigation.replay {
+            let _ = replay.set_speed(speed);
         }
     }
 
@@ -1509,6 +1594,39 @@ impl HardwareScopeApp {
         events
     }
 
+    /// Rebuild one aggregate resolution for the open recording on a worker.
+    pub(crate) fn build_history_aggregates(&mut self, resolution_ms: u32) {
+        let Some(session_id) = self.analysis.session_id else {
+            self.status_message = self.tr("history.no_metric_selected").to_string();
+            return;
+        };
+        if !self.profile_owned {
+            self.status_message = self.tr("history.read_only_secondary").to_string();
+            return;
+        }
+        let database = self.database_path.clone();
+        let (sender, receiver) = channel();
+        let handle = std::thread::Builder::new()
+            .name("hardwarescope-aggregate".to_string())
+            .spawn(move || {
+                let message = match Storage::open(&database) {
+                    Ok(storage) => match storage.rebuild_aggregates(session_id, resolution_ms) {
+                        Ok(buckets) => format!(
+                            "Aggregates: {buckets} buckets at {resolution_ms} ms for session #{session_id}"
+                        ),
+                        Err(error) => format!("Aggregate build failed: {error}"),
+                    },
+                    Err(error) => format!("Aggregate build failed: {error}"),
+                };
+                let _ = sender.send(message);
+            })
+            .ok();
+        if handle.is_some() {
+            self.pending_message = Some(receiver);
+            self.status_message = self.tr("history.aggregates.building").to_string();
+        }
+    }
+
     fn ingest_incident_event(&mut self, event: hardwarescope::incident::IncidentEvent) {
         let change = self.incident_store.ingest(event);
         if let Some(incident) = self.incident_store.get(&change.incident_id)
@@ -1812,6 +1930,19 @@ impl HardwareScopeApp {
         self.settings.sampling_interval_ms = OPTIONS[(index + 1) % OPTIONS.len()];
         self.settings.validate();
         self.apply_sampling_config();
+        self.persist();
+    }
+
+    pub(crate) fn toggle_notifications(&mut self) {
+        self.settings.notifications_enabled = !self.settings.notifications_enabled;
+        self.persist();
+    }
+
+    pub(crate) fn cycle_anomaly_sensitivity(&mut self) {
+        self.settings.anomaly_sensitivity = self.settings.anomaly_sensitivity.next();
+        self.anomaly_monitor
+            .set_threshold_scale(self.settings.anomaly_sensitivity.threshold_scale());
+        self.anomaly_monitor.reset_all(unix_millis());
         self.persist();
     }
 

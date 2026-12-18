@@ -1,6 +1,7 @@
 //! Investigation workspace: incident list, evidence timeline, diagnoses and
 //! deterministic replay controls.
 
+use hardwarescope::assistant::AssistantQuestion;
 use hardwarescope::incident::{EvidenceClass, Incident, IncidentSeverity, ResolutionStatus};
 
 use super::*;
@@ -142,6 +143,179 @@ impl HardwareScopeApp {
                     )),
             )
             .child(list)
+    }
+
+    fn assistant_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut chips = div().flex().flex_wrap().gap_2();
+        for question in AssistantQuestion::ALL {
+            chips = chips.child(tagged_chip(
+                theme,
+                self.tr(question.label_key()),
+                format!("inv-ai-{}", question.label_key()),
+                self.investigation.assistant_question == question,
+                cx.listener(move |app, _, _, cx| {
+                    app.ask_investigation_assistant(question);
+                    cx.notify();
+                }),
+            ));
+        }
+        let answer = self.investigation.assistant_answer.as_ref().map(|answer| {
+            let statements = answer
+                .observations
+                .iter()
+                .chain(answer.explanations.iter())
+                .map(|statement| {
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(theme.text_muted)
+                        .child(format!(
+                            "{} [{}]",
+                            statement.text,
+                            statement.evidence.join(", ")
+                        ))
+                })
+                .collect::<Vec<_>>();
+            let list = |title: &'static str, values: &[String]| {
+                (!values.is_empty()).then(|| {
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(theme.text_faint)
+                        .child(format!("{title}: {}", values.join("; ")))
+                })
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text)
+                        .child(answer.summary.clone()),
+                )
+                .children(statements)
+                .when_some(
+                    list(
+                        self.tr("investigation.missing_measurements"),
+                        &answer.missing,
+                    ),
+                    |this, row| this.child(row),
+                )
+                .when_some(
+                    list(self.tr("evidence.temporal"), &answer.uncertainty),
+                    |this, row| this.child(row),
+                )
+                .when_some(
+                    list(self.tr("investigation.verification"), &answer.verification),
+                    |this, row| this.child(row),
+                )
+        });
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(section_title(theme, self.tr("assistant.title")))
+                    .child(badge(theme, self.tr("assistant.backend"), theme.text_muted)),
+            )
+            .child(chips)
+            .when_some(answer, |this, answer| this.child(answer))
+    }
+
+    fn incident_chart(
+        &self,
+        theme: &Theme,
+        incident: &Incident,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let metrics: std::collections::BTreeSet<String> = incident
+            .events
+            .iter()
+            .flat_map(|event| {
+                event
+                    .evidence
+                    .iter()
+                    .filter_map(|evidence| evidence.metric.clone())
+            })
+            .collect();
+        let colors = [
+            theme.accent,
+            theme.warning,
+            theme.chart_disk,
+            theme.chart_gpu,
+        ];
+        let mut chart_series = Vec::new();
+        let mut legend = div().flex().flex_wrap().gap_3();
+        for (index, metric) in metrics.iter().take(colors.len()).enumerate() {
+            let points = self.series(metric);
+            if points.is_empty() {
+                continue;
+            }
+            let color = colors[index];
+            chart_series.push(ChartSeries::new(
+                metric.clone(),
+                points,
+                color,
+                metric_unit(metric),
+            ));
+            legend = legend.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().size(px(5.0)).rounded_full().bg(color))
+                    .child(
+                        div()
+                            .text_size(px(9.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(metric.clone()),
+                    ),
+            );
+        }
+        if chart_series.is_empty() {
+            return panel(theme)
+                .p_3()
+                .child(empty_state(theme, self.tr("history.no_metrics")))
+                .into_any_element();
+        }
+        let key = "investigation-detail".to_string();
+        let state = self.view.chart_state(&key);
+        let entity = cx.entity();
+        let handler_key = key.clone();
+        let on_event = move |event, _window: &mut Window, cx: &mut App| {
+            entity.update(cx, |app, cx| {
+                app.handle_chart_event(&handler_key, event);
+                cx.notify();
+            });
+        };
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_title(theme, self.tr("investigation.timeline")))
+                    .child(legend),
+            )
+            .child(interactive_chart(
+                theme,
+                "investigation-detail",
+                chart_series,
+                140.0,
+                state,
+                on_event,
+            ))
+            .into_any_element()
     }
 
     fn incident_detail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -369,6 +543,36 @@ impl HardwareScopeApp {
                                 app.step_replay();
                                 cx.notify();
                             }),
+                        ))
+                        .child(tagged_chip(
+                            theme,
+                            "1x",
+                            "inv-speed-1",
+                            replay.speed() == 1.0,
+                            cx.listener(|app, _, _, cx| {
+                                app.set_replay_speed(1.0);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(tagged_chip(
+                            theme,
+                            "2x",
+                            "inv-speed-2",
+                            replay.speed() == 2.0,
+                            cx.listener(|app, _, _, cx| {
+                                app.set_replay_speed(2.0);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(tagged_chip(
+                            theme,
+                            "4x",
+                            "inv-speed-4",
+                            replay.speed() == 4.0,
+                            cx.listener(|app, _, _, cx| {
+                                app.set_replay_speed(4.0);
+                                cx.notify();
+                            }),
                         )),
                 )
                 .child(
@@ -479,6 +683,16 @@ impl HardwareScopeApp {
                         cx.listener(|app, _, _, cx| {
                             app.prompt_evidence_import(cx);
                         }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("investigation.reset_baselines"),
+                        "inv-reset-baselines",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.reset_anomaly_baselines();
+                            cx.notify();
+                        }),
                     )),
             )
             .child(
@@ -488,6 +702,8 @@ impl HardwareScopeApp {
                     .child(incident.summary.clone()),
             )
             .when_some(replay, |this, replay| this.child(replay))
+            .child(self.incident_chart(theme, incident, cx))
+            .child(self.assistant_panel(theme, cx))
             .child(section_title(theme, self.tr("investigation.diagnoses")))
             .child(diagnoses)
             .child(section_title(theme, self.tr("investigation.timeline")))
@@ -509,6 +725,20 @@ impl HardwareScopeApp {
                 self.tr("nav.investigation"),
                 self.tr("investigation.subtitle"),
             ))
+            .child(div().flex().items_center().gap_2().child(tagged_chip(
+                theme,
+                format!(
+                    "{}: {}",
+                    self.tr("settings.anomaly_sensitivity"),
+                    self.tr(self.settings.anomaly_sensitivity.label_key())
+                ),
+                "inv-sensitivity",
+                false,
+                cx.listener(|app, _, _, cx| {
+                    app.cycle_anomaly_sensitivity();
+                    cx.notify();
+                }),
+            )))
             .when_some(self.investigation.message.clone(), |this, message| {
                 this.child(
                     div()
@@ -525,5 +755,34 @@ impl HardwareScopeApp {
                     .child(self.incident_list(theme, cx))
                     .child(self.incident_detail(theme, cx)),
             )
+    }
+}
+
+fn metric_unit(metric: &str) -> Unit {
+    let id = metric.to_ascii_lowercase();
+    if id.contains("temp") || id.contains("thermal") {
+        Unit::Celsius
+    } else if id.contains("fan") {
+        Unit::Rpm
+    } else if id.contains("freq") {
+        Unit::Hertz
+    } else if id.contains("power") || id.contains("watt") {
+        Unit::Watts
+    } else if id.contains("latency") || id.contains("await") {
+        Unit::Seconds
+    } else if id.contains("network") || id.contains("throughput") || id.contains("bytes_per_sec") {
+        Unit::BytesPerSecond
+    } else if id.contains("usage")
+        || id.contains("util")
+        || id.contains("percent")
+        || id.contains("pressure")
+        || id.contains("battery")
+        || id.contains("charge")
+    {
+        Unit::Percent
+    } else if id.contains("memory") || id.contains("bytes") {
+        Unit::Bytes
+    } else {
+        Unit::Count
     }
 }

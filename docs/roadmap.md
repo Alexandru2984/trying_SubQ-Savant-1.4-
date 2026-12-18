@@ -41,6 +41,16 @@ availability reporting. The following items are deliberately deferred.
 - Benchmark variability statistics, repeated suites and alert bindings to concrete sensors.
 - Further module splits and a 30-minute ordinary-monitoring soak with a stable resource profile.
 
+## Completed in 0.7.0
+
+- Robust bounded anomaly detection with operating-context baselines and metric profiles.
+- Unified evidence-bearing incident timeline with deduplication, filtering and persistence.
+- Historical telemetry correlation and evidence-linked investigation diagnoses.
+- Multi-resolution historical aggregates with explicit rebuilds and peak/gap preservation.
+- Interactive Investigation workspace with multi-metric charts, replay and a grounded assistant.
+- Portable evidence bundles with privacy redaction, integrity checks and offline inspection.
+- Deterministic replay scenarios, detector comparison and CLI access.
+
 ## Near term
 
 

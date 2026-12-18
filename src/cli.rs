@@ -68,9 +68,9 @@ pub enum Command {
     Evidence {
         /// Bundle file (.hseb or plain JSON).
         file: std::path::PathBuf,
-        /// Emit JSON instead of text.
-        #[arg(long)]
-        json: bool,
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = EvidenceFormat::Text)]
+        format: EvidenceFormat,
     },
     /// Narrow, marked acceptance mode used by the restart integration test.
     /// It performs fixed persistence operations only and requires
@@ -87,6 +87,14 @@ pub enum Command {
 pub enum AcceptanceStep {
     Write,
     Read,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum EvidenceFormat {
+    Text,
+    Json,
+    Csv,
+    Html,
 }
 
 impl Arguments {
@@ -466,7 +474,7 @@ fn run_replay(scenario: SyntheticScenario, compare: bool, json: bool) -> i32 {
     0
 }
 
-fn run_evidence(file: &Path, json: bool) -> i32 {
+fn run_evidence(file: &Path, format: EvidenceFormat) -> i32 {
     let metadata = match std::fs::metadata(file) {
         Ok(metadata) => metadata,
         Err(error) => {
@@ -494,40 +502,35 @@ fn run_evidence(file: &Path, json: bool) -> i32 {
             return 1;
         }
     };
-    if json {
-        let value = serde_json::json!({
-            "format": bundle.manifest.format,
-            "version": bundle.manifest.version,
-            "created_at_ms": bundle.manifest.created_at_ms,
-            "app_version": bundle.manifest.app_version,
-            "schema_version": bundle.manifest.schema_version,
-            "time_range": bundle.manifest.time_range,
-            "series": bundle.manifest.series_count,
-            "points": bundle.manifest.point_count,
-            "timeline_events": bundle.manifest.timeline_events,
-            "incidents": bundle.manifest.incidents,
-            "anomalies": bundle.manifest.anomalies,
-            "diagnoses": bundle.manifest.diagnoses,
-            "payload_bytes": bundle.manifest.payload_bytes,
-            "privacy": bundle.manifest.privacy,
-        });
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&value).unwrap_or_default()
-        );
-    } else {
-        println!("format: {}", bundle.manifest.format);
-        println!("version: {}", bundle.manifest.version);
-        println!("created: {}", bundle.manifest.created_at_ms);
-        println!("app: {}", bundle.manifest.app_version);
-        println!("series: {}", bundle.manifest.series_count);
-        println!("points: {}", bundle.manifest.point_count);
-        println!("timeline: {}", bundle.manifest.timeline_events);
-        println!("incidents: {}", bundle.manifest.incidents);
-        println!("anomalies: {}", bundle.manifest.anomalies);
-        println!("diagnoses: {}", bundle.manifest.diagnoses);
-        println!("payload bytes: {}", bundle.manifest.payload_bytes);
-        println!("integrity: verified");
+    match format {
+        EvidenceFormat::Text => {
+            println!("{}", bundle.render_text());
+            println!("integrity: verified");
+        }
+        EvidenceFormat::Json => {
+            let value = serde_json::json!({
+                "format": bundle.manifest.format,
+                "version": bundle.manifest.version,
+                "created_at_ms": bundle.manifest.created_at_ms,
+                "app_version": bundle.manifest.app_version,
+                "schema_version": bundle.manifest.schema_version,
+                "time_range": bundle.manifest.time_range,
+                "series": bundle.manifest.series_count,
+                "points": bundle.manifest.point_count,
+                "timeline_events": bundle.manifest.timeline_events,
+                "incidents": bundle.manifest.incidents,
+                "anomalies": bundle.manifest.anomalies,
+                "diagnoses": bundle.manifest.diagnoses,
+                "payload_bytes": bundle.manifest.payload_bytes,
+                "privacy": bundle.manifest.privacy,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            );
+        }
+        EvidenceFormat::Csv => print!("{}", bundle.render_csv()),
+        EvidenceFormat::Html => print!("{}", bundle.render_html()),
     }
     0
 }
@@ -549,7 +552,7 @@ pub fn run(command: Command) -> i32 {
             compare,
             json,
         } => return run_replay(scenario, compare, json),
-        Command::Evidence { file, json } => return run_evidence(&file, json),
+        Command::Evidence { file, format } => return run_evidence(&file, format),
         Command::Acceptance { profile, step } => return run_acceptance(&profile, step),
     }
     0

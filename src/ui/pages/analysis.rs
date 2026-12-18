@@ -381,6 +381,47 @@ impl HardwareScopeApp {
             })
     }
 
+    pub(crate) fn history_aggregate_panel(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let session = self.analysis.session_id.unwrap_or(0);
+        let available = self
+            .storage
+            .as_ref()
+            .and_then(|storage| storage.aggregate_resolutions(session).ok())
+            .unwrap_or_default();
+        let mut chips = div().flex().flex_wrap().gap_2();
+        for resolution in hardwarescope::storage::DEFAULT_AGGREGATE_RESOLUTIONS_MS {
+            let is_available = available.contains(&resolution);
+            chips = chips.child(tagged_chip(
+                theme,
+                format!("{} s", resolution / 1000),
+                format!("agg-{resolution}"),
+                is_available,
+                cx.listener(move |app, _, _, cx| {
+                    app.build_history_aggregates(resolution);
+                    cx.notify();
+                }),
+            ));
+        }
+        self.panel_with(
+            theme,
+            self.tr("history.aggregates"),
+            Some(format!("#{session}")),
+            div().flex().flex_col().gap_2().child(chips).child(
+                div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                    if available.is_empty() {
+                        self.tr("history.aggregates.none")
+                    } else {
+                        self.tr("history.aggregates.hint")
+                    },
+                ),
+            ),
+        )
+    }
+
     pub(crate) fn command_palette(
         &self,
         theme: &Theme,

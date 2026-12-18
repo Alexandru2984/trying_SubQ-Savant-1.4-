@@ -717,6 +717,216 @@ impl EvidenceBundle {
         zstd::stream::encode_all(json.as_slice(), 3).map_err(EvidenceError::Io)
     }
 
+    /// Human-readable summary without machine identifiers or unbounded text.
+    pub fn render_text(&self) -> String {
+        use std::fmt::Write as _;
+        let mut output = String::new();
+        let _ = writeln!(output, "HardwareScope evidence bundle");
+        let _ = writeln!(
+            output,
+            "Format: {} v{}",
+            self.manifest.format, self.manifest.version
+        );
+        let _ = writeln!(output, "Created: {}", self.manifest.created_at_ms);
+        let _ = writeln!(output, "Application: {}", self.manifest.app_version);
+        if let Some(range) = self.manifest.time_range {
+            let _ = writeln!(output, "Range: {} .. {}", range.start_ms, range.end_ms);
+        }
+        let _ = writeln!(
+            output,
+            "Series: {} · points: {} · timeline: {} · incidents: {} · anomalies: {} · diagnoses: {}",
+            self.manifest.series_count,
+            self.manifest.point_count,
+            self.manifest.timeline_events,
+            self.manifest.incidents,
+            self.manifest.anomalies,
+            self.manifest.diagnoses
+        );
+        if let Some(inventory) = &self.payload.inventory {
+            let _ = writeln!(output, "\n== Hardware ==");
+            if let Some(model) = &inventory.cpu_model {
+                let _ = writeln!(output, "CPU: {model}");
+            }
+            let _ = writeln!(
+                output,
+                "Cores: {} physical / {} logical · memory: {} bytes",
+                inventory.physical_cores,
+                inventory.logical_processors,
+                inventory.total_memory_bytes
+            );
+            if !inventory.gpu_names.is_empty() {
+                let _ = writeln!(output, "GPU: {}", inventory.gpu_names.join(", "));
+            }
+            if !inventory.disk_models.is_empty() {
+                let _ = writeln!(output, "Disks: {}", inventory.disk_models.join(", "));
+            }
+        }
+        for incident in &self.payload.incidents {
+            let _ = writeln!(output, "\n== Incident {} ==", incident.id);
+            let _ = writeln!(
+                output,
+                "Severity: {:?} · status: {:?}",
+                incident.severity, incident.status
+            );
+            if !incident.summary.is_empty() {
+                let _ = writeln!(output, "{}", incident.summary);
+            }
+            for event in &incident.events {
+                let _ = writeln!(
+                    output,
+                    "{}  {:?}  {}  {}",
+                    event.at_ms,
+                    event.severity,
+                    event.category.slug(),
+                    event.summary
+                );
+                for evidence in &event.evidence {
+                    let _ = writeln!(
+                        output,
+                        "    [{}] {} ({})",
+                        evidence.class.label_key(),
+                        evidence.text,
+                        evidence.id
+                    );
+                }
+            }
+            for diagnosis in &incident.diagnoses {
+                let _ = writeln!(
+                    output,
+                    "  diagnosis {}: {:?}",
+                    diagnosis.title_key, diagnosis.classification
+                );
+                if !diagnosis.supporting_evidence.is_empty() {
+                    let _ = writeln!(
+                        output,
+                        "    supporting: {}",
+                        diagnosis.supporting_evidence.join(", ")
+                    );
+                }
+                if !diagnosis.missing_measurements.is_empty() {
+                    let _ = writeln!(
+                        output,
+                        "    missing: {}",
+                        diagnosis.missing_measurements.join("; ")
+                    );
+                }
+            }
+        }
+        for anomaly in &self.payload.anomalies {
+            let _ = writeln!(
+                output,
+                "anomaly {} at {}: {} {} score {:.2}",
+                anomaly.id,
+                anomaly.detected_at_ms,
+                anomaly.metric,
+                anomaly.method.label(),
+                anomaly.score
+            );
+        }
+        for diagnosis in &self.payload.diagnoses {
+            let _ = writeln!(
+                output,
+                "diagnosis {}: {:?}",
+                diagnosis.id, diagnosis.classification
+            );
+        }
+        for limitation in &self.payload.limitations {
+            let _ = writeln!(output, "limitation: {limitation}");
+        }
+        output
+    }
+
+    /// Self-contained HTML report. Every value is escaped.
+    pub fn render_html(&self) -> String {
+        let mut rows = String::new();
+        for incident in &self.payload.incidents {
+            rows.push_str(&format!(
+                "<section><h2>{}</h2><p>{:?} · {:?}</p>",
+                escape_html(&incident.id),
+                incident.severity,
+                incident.status
+            ));
+            for event in &incident.events {
+                rows.push_str(&format!(
+                    "<article><h3>{}</h3><p class=mono>{}</p><p>{}</p>",
+                    escape_html(event.category.slug()),
+                    event.at_ms,
+                    escape_html(&event.summary)
+                ));
+                for evidence in &event.evidence {
+                    rows.push_str(&format!(
+                        "<p class=evidence>[{}] {} <span class=mono>{}</span></p>",
+                        escape_html(evidence.class.label_key()),
+                        escape_html(&evidence.text),
+                        escape_html(&evidence.id)
+                    ));
+                }
+                rows.push_str("</article>");
+            }
+            for diagnosis in &incident.diagnoses {
+                rows.push_str(&format!(
+                    "<p><strong>{}</strong> · {}</p>",
+                    escape_html(&diagnosis.title_key),
+                    escape_html(diagnosis.classification.label_key())
+                ));
+            }
+            rows.push_str("</section>");
+        }
+        format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><title>HardwareScope evidence</title>\
+             <style>body{{font-family:system-ui,sans-serif;margin:2rem;line-height:1.45;color:#20242b}}\
+             h1,h2,h3{{margin-bottom:.35rem}}section{{border-top:1px solid #ccd2dc;margin-top:1.5rem}}\
+             article{{margin:1rem 0 1rem 1rem}}.mono{{font-family:monospace}}.evidence{{margin-left:1rem;color:#555}}</style>\
+             </head><body><h1>HardwareScope evidence bundle</h1>\
+             <p>Format {} v{} · app {} · created {}</p>{rows}</body></html>",
+            escape_html(&self.manifest.format),
+            self.manifest.version,
+            escape_html(&self.manifest.app_version),
+            self.manifest.created_at_ms
+        )
+    }
+
+    /// Spreadsheet-friendly export with formula-injection guards.
+    pub fn render_csv(&self) -> String {
+        let mut output = String::from("section,id,at_ms,severity,component,text\n");
+        for incident in &self.payload.incidents {
+            for event in &incident.events {
+                output.push_str(&format!(
+                    "{},{},{},{},{},{}\n",
+                    csv_cell("event"),
+                    csv_cell(&event.id),
+                    event.at_ms,
+                    csv_cell(&format!("{:?}", event.severity)),
+                    csv_cell(event.component.as_deref().unwrap_or("")),
+                    csv_cell(&event.summary)
+                ));
+                for evidence in &event.evidence {
+                    output.push_str(&format!(
+                        "{},{},{},{},{},{}\n",
+                        csv_cell("evidence"),
+                        csv_cell(&evidence.id),
+                        evidence.at_ms,
+                        csv_cell(evidence.class.label_key()),
+                        csv_cell(evidence.component.as_deref().unwrap_or("")),
+                        csv_cell(&evidence.text)
+                    ));
+                }
+            }
+        }
+        for anomaly in &self.payload.anomalies {
+            output.push_str(&format!(
+                "{},{},{},{},{},{}\n",
+                csv_cell("anomaly"),
+                csv_cell(&anomaly.id),
+                anomaly.detected_at_ms,
+                csv_cell(&format!("{:?}", anomaly.severity)),
+                csv_cell(anomaly.component.as_deref().unwrap_or("")),
+                csv_cell(&format!("{} {}", anomaly.metric, anomaly.method.label()))
+            ));
+        }
+        output
+    }
+
     pub fn from_json(bytes: &[u8]) -> Result<Self, EvidenceError> {
         if bytes.len() > MAX_DECOMPRESSED_BUNDLE_BYTES {
             return Err(EvidenceError::TooLarge(MAX_DECOMPRESSED_BUNDLE_BYTES));
@@ -757,6 +967,31 @@ impl EvidenceBundle {
 struct EnvelopeOwned {
     manifest: BundleManifest,
     payload: EvidencePayload,
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn csv_cell(text: &str) -> String {
+    let guarded = if text
+        .chars()
+        .next()
+        .is_some_and(|character| matches!(character, '=' | '+' | '-' | '@' | '\t' | '\r'))
+    {
+        format!("'{text}")
+    } else {
+        text.to_string()
+    };
+    if guarded.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -921,6 +1156,42 @@ mod tests {
             bundle.manifest.privacy.dropped_sections,
             vec!["inventory".to_string()]
         );
+    }
+
+    #[test]
+    fn report_renderers_escape_and_guard_untrusted_text() {
+        let event = IncidentEvent::new(
+            1_000,
+            EventCategory::Thermal,
+            IncidentSeverity::Warning,
+            "investigation.event.thermal",
+            Provenance::live("test"),
+        )
+        .with_summary("<script>alert(1)</script>")
+        .with_evidence(crate::incident::Evidence::new(
+            crate::incident::EvidenceClass::MeasuredObservation,
+            1_000,
+            "test",
+            "=HYPERLINK(\"https://example.invalid\")",
+        ));
+        let incident = crate::assistant::single_event_incident(event);
+        let bundle = EvidenceBundle::new(
+            EvidencePayload {
+                incidents: vec![incident],
+                ..EvidencePayload::default()
+            },
+            0,
+            "0.7.0",
+            BundlePrivacy::default(),
+        )
+        .unwrap();
+        let text = bundle.render_text();
+        assert!(text.contains("HardwareScope evidence bundle"));
+        let html = bundle.render_html();
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(!html.contains("<script>alert"));
+        let csv = bundle.render_csv();
+        assert!(csv.contains("'=HYPERLINK"));
     }
 
     #[test]

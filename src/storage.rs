@@ -3103,6 +3103,51 @@ mod tests {
     }
 
     #[test]
+    fn version_5_database_migrates_to_six_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v5.sqlite3");
+        {
+            let mut storage = Storage::open(&path).unwrap();
+            let session = storage.start_session("v5", 1_000, 1_000).unwrap();
+            storage
+                .insert_samples(session, &[sample("m", 1_000, Some(2.5))])
+                .unwrap();
+            // Simulate a 0.6.0 database: v5 schema and no investigation tables.
+            storage
+                .connection
+                .execute_batch(
+                    "DROP TABLE incident_events;
+                     DROP TABLE incident_diagnoses;
+                     DROP TABLE incidents;
+                     DROP TABLE metric_aggregates;
+                     PRAGMA user_version = 5;",
+                )
+                .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(storage.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(storage.sessions().unwrap()[0].label, "v5");
+        assert_eq!(storage.session_samples(1).unwrap()[0].value, Some(2.5));
+        assert!(storage.integrity_check().is_ok());
+        for table in [
+            "incidents",
+            "incident_events",
+            "incident_diagnoses",
+            "metric_aggregates",
+        ] {
+            let count: i64 = storage
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing migrated table {table}");
+        }
+    }
+
+    #[test]
     fn hardware_snapshots_persist_validate_and_delete() {
         use crate::snapshot::HardwareSnapshot;
 

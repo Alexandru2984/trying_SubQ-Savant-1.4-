@@ -35,6 +35,23 @@ Reports redact by default:
 
 The user may explicitly disable redaction, in which case the report is their responsibility.
 
+Evidence bundles use the same path and IPv4/MAC redaction by default. Their
+manifest records whether redaction was applied and whether the inventory
+section was dropped. Imported free-form text remains untrusted data.
+
+## Evidence-bundle safety
+
+- A bundle is one bounded JSON document (optionally Zstandard-compressed), not a
+  path-bearing archive. No archive entry path is ever opened or extracted.
+- Compressed input is capped at 32 MiB and decompression is capped at 128 MiB
+  while streaming, before the document is accepted.
+- Format/version, counts, text lengths, timestamps, duplicate identifiers,
+  evidence references and the SHA-256 payload digest are validated.
+- Import only restores data into the investigation store; it cannot execute a
+  command, load a library or change settings or hardware state.
+- The digest detects corruption or payload tampering but is not a signature and
+  does not authenticate the producer.
+
 ## Output safety
 
 - Every value placed in HTML is escaped (`& < > " '`), including device-derived strings.
@@ -82,7 +99,9 @@ The user may explicitly disable redaction, in which case the report is their res
 | Unsafe output paths | Directory validation, raw-device rejection, `create_new`, inode-checked cleanup, no-clobber publication |
 | External tool output | Absolute trusted tool paths, explicit argv, cleared environment, timeout, bounded output, owned-child kill |
 | Concurrent recording access | `flock` profile ownership; read-only secondary connections |
-| Unbounded resource use | Bounded queues, ring buffers, alert history, benchmark limits |
+| Unbounded resource use | Bounded queues, ring buffers, alert history, benchmark limits, capped statistical windows and replay frames |
+| Malformed or oversized evidence bundle | Size caps, bounded decompression, schema/count/text validation, digest check, pure-data import |
+| Incident/evidence duplication | Fingerprint merging, bounded incident/event stores and indexed persisted queries |
 | Privilege escalation | No elevation path exists in the application |
 
 ## Permissions

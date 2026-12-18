@@ -1261,6 +1261,7 @@ pub struct AnomalyMonitor {
     detectors: HashMap<String, MonitoredDetector>,
     context: u64,
     limit: usize,
+    threshold_scale: f64,
     events: VecDeque<AnomalyEvent>,
     recoveries: VecDeque<AnomalyRecovery>,
     event_limit: usize,
@@ -1272,6 +1273,7 @@ impl AnomalyMonitor {
             detectors: HashMap::new(),
             context: 0,
             limit: limit.max(1),
+            threshold_scale: 1.0,
             events: VecDeque::new(),
             recoveries: VecDeque::new(),
             event_limit: 500,
@@ -1286,6 +1288,16 @@ impl AnomalyMonitor {
 
     pub fn context(&self) -> u64 {
         self.context
+    }
+
+    /// Scale statistical thresholds. Existing detectors keep their original
+    /// configuration until they are reset or evicted.
+    pub fn set_threshold_scale(&mut self, scale: f64) {
+        self.threshold_scale = if scale.is_finite() {
+            scale.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
     }
 
     pub fn detector_count(&self) -> usize {
@@ -1326,7 +1338,10 @@ impl AnomalyMonitor {
         if !self.detectors.contains_key(&key) {
             self.make_room();
             let profile = profile_for(metric);
-            let config = AnomalyConfig::for_profile(profile);
+            let mut config = AnomalyConfig::for_profile(profile);
+            config.z_threshold *= self.threshold_scale;
+            config.robust_z_threshold *= self.threshold_scale;
+            let config = config.validated();
             self.detectors.insert(
                 key.clone(),
                 MonitoredDetector {

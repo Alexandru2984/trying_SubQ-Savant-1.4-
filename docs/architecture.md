@@ -12,9 +12,10 @@ binary contains the GPUI workspace and the CLI dispatch.
 | Domain model | `model/*` | Availability states, units, metrics, snapshots, inventory |
 | Collection orchestration | `inventory.rs` | Static inventory assembly and stateful `Sampler` |
 | Concurrency | `sampling.rs` | One worker thread, commands, bounded snapshot queue |
-| Retention & analysis | `history.rs`, `metrics.rs`, `alerts.rs` | Ring buffers, statistics, downsampling, flattening, thresholds |
-| Persistence | `storage.rs` | Versioned SQLite schema, batched recordings, benchmark results |
-| Output | `report.rs`, `benchmark.rs`, `cli.rs` | Sanitized reports, bounded workloads, headless commands |
+| Retention & analysis | `history.rs`, `metrics.rs`, `analytics.rs`, `alerts.rs` | Ring buffers, statistics, downsampling, flattening, thresholds |
+| Investigation | `anomaly.rs`, `baseline.rs`, `incident.rs`, `investigation.rs`, `evidence.rs`, `replay.rs`, `assistant.rs` | Robust anomaly detection, operating contexts, unified evidence timeline, correlation/diagnosis, portable bundles, deterministic replay and grounded-assistant validation |
+| Persistence | `storage.rs` | Versioned SQLite schema (v6), batched recordings, incidents/evidence and multi-resolution aggregates |
+| Output | `report.rs`, `benchmark.rs`, `cli.rs` | Sanitized reports, bounded workloads, headless commands including replay/evidence inspection |
 | Presentation | `app.rs`, `ui/*`, `ui_state.rs` | GPUI state and rendering; `ui/cpu_views.rs` and `ui/device_tree.rs` keep independent views out of the main page module; pure interface state |
 
 Dependencies point downward: collectors never import UI code, and the UI never reads `/proc`
@@ -32,9 +33,13 @@ or `/sys` directly.
    Recording does not depend on the UI: the sampling worker forwards flattened samples to a
    bounded recording queue drained by a dedicated writer thread.
 5. The GPUI ticker (foreground, 400 ms) drains the channel, keeps the latest snapshot, updates
-   bounded histories, sensor statistics, alert evaluation and optional recording, then
-   requests a redraw.
-6. Rendering reads only in-memory state.
+   bounded histories, sensor statistics, alert evaluation, anomaly baselines and the incident
+   store, and advances any active replay, then requests a redraw.
+6. Anomalies, diagnostics, correlations and alerts become evidence-bearing incident events;
+   repeated conditions merge instead of flooding the timeline.
+7. Investigation queries historical series from SQLite read-only, runs bounded correlation and
+   diagnosis, and can export/import a portable evidence bundle or replay a labelled series.
+8. Rendering reads only in-memory state.
 
 ## Concurrency and lifecycle
 
@@ -77,6 +82,12 @@ or `/sys` directly.
 | Benchmark duration | At most 120 s in the UI, hard-capped by `BenchmarkLimits` |
 | Benchmark memory | At most 64 MiB, checked against `MemAvailable` |
 | Benchmark file | At most 1 GiB configured, additionally checked against free space |
+| Anomaly detectors | 512 per monitor; rolling windows capped at 4096 samples and 24 h |
+| Incident store | 200 incidents, 500 events each, 64 evidence entries per event |
+| Persisted timeline queries | 1000 rows per query; incident pages 100 |
+| Evidence bundles | 32 MiB compressed, 128 MiB decompressed, per-section caps |
+| Replay | 100,000 frames, 4096 metrics, 0.1x-16x speed |
+| Assistant statements | 64 statements, 2048 characters each |
 
 ## Deliberate simplifications
 

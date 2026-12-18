@@ -1,9 +1,9 @@
 [package]
 name = "hardwarescope"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Native hardware monitoring, diagnostics and benchmarking for Linux"
+description = "Native hardware monitoring, diagnostics, benchmarking and incident investigation for Linux"
 readme = "README.md"
 repository = "https://github.com/Alexandru2984/trying_SubQ-Savant-1.4-"
 keywords = ["hardware", "monitoring", "linux", "sensors", "gpui"]

@@ -352,11 +352,13 @@ pub enum SyntheticScenario {
     SensorDisappearance,
     SamplingInterruption,
     CounterReset,
+    Hotplug,
+    ClockDiscontinuity,
     MultipleIncidents,
 }
 
 impl SyntheticScenario {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::NormalIdle,
         Self::ShortCpuSpike,
         Self::SustainedCpuOverload,
@@ -367,6 +369,8 @@ impl SyntheticScenario {
         Self::SensorDisappearance,
         Self::SamplingInterruption,
         Self::CounterReset,
+        Self::Hotplug,
+        Self::ClockDiscontinuity,
         Self::MultipleIncidents,
     ];
 
@@ -382,6 +386,8 @@ impl SyntheticScenario {
             Self::SensorDisappearance => "sensor_disappearance",
             Self::SamplingInterruption => "sampling_interruption",
             Self::CounterReset => "counter_reset",
+            Self::Hotplug => "hotplug",
+            Self::ClockDiscontinuity => "clock_discontinuity",
             Self::MultipleIncidents => "multiple_incidents",
         }
     }
@@ -389,7 +395,11 @@ impl SyntheticScenario {
     /// Metrics that a correct detector should flag for this scenario.
     pub fn expected_anomalies(self) -> &'static [&'static str] {
         match self {
-            Self::NormalIdle | Self::ShortCpuSpike | Self::SensorDisappearance => &[],
+            Self::NormalIdle
+            | Self::ShortCpuSpike
+            | Self::SensorDisappearance
+            | Self::Hotplug
+            | Self::ClockDiscontinuity => &[],
             Self::SustainedCpuOverload => &["cpu.usage.total"],
             Self::ThermalSaturation => &["cpu.temperature", "cpu.usage.total"],
             Self::MemoryPressure => &["memory.pressure"],
@@ -459,6 +469,27 @@ impl SyntheticScenario {
                     10.0 + (index - 60) as f64
                 })
             })],
+            Self::Hotplug => vec![
+                series("cpu.temperature", "°C", 120, |index| {
+                    if (40..55).contains(&index) {
+                        None
+                    } else {
+                        Some(50.0)
+                    }
+                }),
+                series("pci.device.present", "count", 120, |index| {
+                    if index >= 40 { Some(1.0) } else { None }
+                }),
+            ],
+            Self::ClockDiscontinuity => {
+                let mut value = series("cpu.usage.total", "%", 60, |_| Some(20.0));
+                for (index, point) in value.points.iter_mut().enumerate() {
+                    if index >= 30 {
+                        point.at_ms = (index - 30) as u64 * 1_000;
+                    }
+                }
+                vec![value]
+            }
             Self::MultipleIncidents => vec![
                 series("cpu.usage.total", "%", 120, |index| {
                     Some(if index >= 50 { 95.0 } else { 10.0 })
@@ -655,6 +686,13 @@ mod tests {
             assert!(validation.passed(), "{scenario:?} failed: {validation:?}");
             assert!(scenario.replay().source().is_synthetic());
         }
+    }
+
+    #[test]
+    fn clock_discontinuities_are_counted_not_hidden() {
+        let replay = SyntheticScenario::ClockDiscontinuity.replay();
+        assert!(replay.clock_discontinuities() > 0);
+        assert!(replay.rerun_anomalies(&HashMap::new()).anomalies.is_empty());
     }
 
     #[test]

@@ -76,6 +76,44 @@ impl Language {
     }
 }
 
+/// User-facing anomaly sensitivity. It scales statistical thresholds only; it
+/// never changes a hardware limit or a collector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnomalySensitivity {
+    Conservative,
+    #[default]
+    Balanced,
+    Sensitive,
+}
+
+impl AnomalySensitivity {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Conservative => Self::Balanced,
+            Self::Balanced => Self::Sensitive,
+            Self::Sensitive => Self::Conservative,
+        }
+    }
+
+    /// Multiplier applied to z-score thresholds. Lower means more sensitive.
+    pub fn threshold_scale(self) -> f64 {
+        match self {
+            Self::Conservative => 1.5,
+            Self::Balanced => 1.0,
+            Self::Sensitive => 0.7,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Conservative => "settings.anomaly.conservative",
+            Self::Balanced => "settings.anomaly.balanced",
+            Self::Sensitive => "settings.anomaly.sensitive",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TemperatureUnit {
@@ -383,6 +421,7 @@ pub struct Settings {
     pub process_interval_ticks: u32,
     pub gpu_interval_ticks: u32,
     pub gpu_policy: GpuPollingPolicy,
+    pub anomaly_sensitivity: AnomalySensitivity,
     /// Remembered overview GPU (PCI-based stable id).
     pub selected_gpu_id: Option<String>,
     pub temperature_unit: TemperatureUnit,
@@ -437,6 +476,7 @@ impl Default for Settings {
             process_interval_ticks: 2,
             gpu_interval_ticks: 2,
             gpu_policy: GpuPollingPolicy::Conservative,
+            anomaly_sensitivity: AnomalySensitivity::Balanced,
             selected_gpu_id: None,
             temperature_unit: TemperatureUnit::Celsius,
             data_unit: DataUnit::Binary,

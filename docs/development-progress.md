@@ -3,52 +3,48 @@
 ## Milestone
 
 - Target: HardwareScope **0.7.0** — offline hardware incident investigation platform.
-- Baseline: verified 0.6.0 at commit `30bc07c`.
-- Current tree: uncommitted 0.7.0 foundation on `main`.
-- Last known good commit: `30bc07c`.
+- Baseline: verified 0.6.0 at `30bc07c`.
+- Last committed 0.7.0 foundation: `da0c6b5`.
+- Current tree: release-preparation changes on `main` (uncommitted at checkpoint time).
 
-## Completed in this working tree
+## Current status
 
-- `src/anomaly.rs`: bounded rolling anomaly engine with mean/variance/std-dev,
-  EMA, median, MAD, robust z-score, percentile baselines, abrupt-change and
-  trend detection, hysteresis, minimum duration, cooldown, recovery, explicit
-  missing/invalid/stale/counter-reset handling, metric profiles, bounded
-  per-metric `AnomalyMonitor`, and deterministic event identifiers.
-- `src/baseline.rs`: operating-context classification (power source, workload,
-  thermal state, startup/resume) and deterministic context keys.
-- `src/incident.rs`: unified event model, evidence classes, provenance,
-  deduplication/merging, incident grouping, filtering, bounded store, and
-  conversions from anomalies, diagnostics, correlations and alerts.
-- `src/storage.rs`: additive schema v6 for incidents, incident events,
-  diagnoses and multi-resolution metric aggregates; bounded incident/timeline
-  queries; aggregate rebuild/query APIs; integrity check.
-- `src/evidence.rs`: versioned, bounded, SHA-256-checked JSON/Zstandard evidence
-  bundles with privacy redaction and untrusted-import validation.
-- `src/replay.rs`: deterministic replay, seeking, speed, pause/resume, incident
-  navigation, anomaly re-run, detection-configuration comparison, and eleven
-  labelled synthetic regression scenarios.
-- `src/investigation.rs`: bounded lagged historical correlation and
-  evidence-linked diagnosis generation without numeric confidence claims.
-- `src/assistant.rs`: deterministic evidence-grounded assistant plus structured
-  draft validation. No local language-model runtime is bundled.
-- GUI: new `Investigation` workspace with incident list, evidence timeline,
-  diagnoses, acknowledge/resolve, replay controls, bundle export and import.
-- CLI: `replay` (synthetic scenarios, optional detector comparison, JSON) and
-  `evidence` (validate/summarize a bundle, JSON).
-- The anomaly monitor is fed from live flattened metrics in `HardwareScopeApp::ingest`.
+The 0.7.0 implementation is complete for the locally testable scope:
 
-## Active development task
+- robust, bounded anomaly detection and metric profiles;
+- operating-context baselines with sensitivity selection and manual reset;
+- unified incident/evidence timeline with persistence and filters;
+- historical lagged correlation and evidence-linked diagnoses;
+- SQLite schema v6 with multi-resolution aggregates and a background rebuild workflow;
+- interactive Investigation workspace with charts, timeline, diagnoses, replay,
+  grounded assistant, acknowledge/resolve, and evidence bundle export/import;
+- portable, validated evidence bundles with text/JSON/CSV/HTML rendering;
+- deterministic replay with 13 labelled scenarios and detector comparison;
+- deterministic local assistant plus structured draft validation;
+- CLI `replay` and `evidence`;
+- version, lockfile, README, CHANGELOG, architecture, storage, anomaly, incident,
+  evidence, replay, local-AI, privacy and performance documentation updated.
 
-Wire the remaining investigation workflows into practical use:
+## Verified results
 
-1. Rebuild/use multi-resolution aggregates from the History workspace.
-2. Add replay auto-advance to the UI ticker and richer before/during/after charts.
-3. Add exported bundles to Reports and persisted investigation settings.
-4. Add more deterministic fixtures (hotplug, clock discontinuity, multiple
-   simultaneous incidents, false-positive avoidance) and correlation tests.
-5. Update version to 0.7.0, README, CHANGELOG, architecture/storage/anomaly/
-   investigation/evidence/replay/local-AI documentation.
-6. Run packaging verification and prepare the final release artifact.
+```text
+cargo test --locked
+  library:     423 passed, 0 failed
+  binary:       78 passed, 0 failed
+  integration:   5 passed, 0 failed
+  total:       506 passed, 0 failed
+
+cargo clippy --locked --all-targets -- -D warnings   passed
+cargo doc (RUSTDOCFLAGS=-D warnings)                 passed
+cargo build --release --locked                      passed
+cargo package --allow-dirty --locked                 packaged and verified
+```
+
+- Isolated 180 s GPUI soak: 1.75 % computed CPU average, 202.7 MiB maximum RSS,
+  zero swap, clean exit. See `docs/performance-0.7.0.md`.
+- Release archive:
+  `/tmp/opencode/hardwarescope-0.7.0-linux-x86_64.tar.gz`
+  SHA-256 `ca0913ec33d61251d7a52f3d0c32a48771f7556e07a1bd2bd9000467eefbabef`.
 
 ## Key files
 
@@ -57,46 +53,37 @@ Wire the remaining investigation workflows into practical use:
 - `src/storage.rs`, `src/app.rs`, `src/ui/pages/investigation.rs`, `src/cli.rs`
 - `src/lib.rs`, `src/ui_state.rs`, `src/ui/assets.rs`, `src/ui/pages.rs`
 - `locales/en.json`, `locales/ro.json`
+- `docs/` (0.7.0 methodology and release documentation)
 
 ## Architectural decisions
 
-- Additive SQLite migration only; existing 0.6.0 recordings and snapshots remain intact.
-- Incident payloads are normalized into incident/event/diagnosis tables with indexed time/component/category/severity queries.
-- Evidence bundles are single-file Zstandard-compressed JSON; integrity is SHA-256 over canonical payload JSON, not a signature.
-- Anomaly baselines are keyed by operating context and bounded by a least-recently-seen detector cap.
-- Robust statistics are preferred; zero variance/MAD produce explicit limitations rather than division by zero.
-- No ML dependency and no language-model runtime; deterministic workflows remain complete without either.
-- Synthetic and replayed data are labelled and never presented as physical measurements.
+- Additive SQLite v6 migration; existing recordings/snapshots are not rewritten.
+- Incidents are normalized into indexed tables; bounded JSON carries evidence.
+- Evidence bundles are single-document Zstandard-compressed JSON with a
+  SHA-256 payload check (integrity, not authenticity).
+- Detector baselines are keyed by operating context and capped.
+- Robust statistics are preferred; zero variance/MAD produce explicit limits.
+- No ML or language-model runtime is bundled; deterministic workflows remain whole.
+- Synthetic/replayed data is always labelled.
 
-## Outstanding issues
+## Remaining limitations
 
-- Version is still `0.6.0`.
-- Historical aggregates are implemented in storage but not yet exposed in the History UI/recording lifecycle.
-- Replay UI is manual-step only; no automatic ticker-driven playback yet.
-- Evidence import/export is available from Investigation, but not yet integrated into Reports or configurable privacy settings.
-- Optional local AI: no model runtime is available; only the deterministic grounded assistant and draft validator are implemented.
-- Physical-hardware validation of the new investigation features has not been performed in this session.
-- Documentation and release metadata for 0.7.0 are not finished.
+- No bundled local language model; the assistant is deterministic.
+- Correlations are not causal and have no calibrated confidence.
+- Aggregate rebuilds are explicit, not continuous.
+- No evidence-bundle signature.
+- Chart cursors are shared within a chart, not synchronized across separate charts.
+- Screen-reader output, real IME engine behavior and the `MinimizeToTray` window
+  call remain platform blockers.
+- No Windows/macOS/FreeBSD collectors.
+- No 0.7.0 remote CI run was executed in this session; local equivalents passed.
+- Physical-hardware verification of the new investigation workflows was limited
+  to the isolated GPUI soak; synthetic and unit tests cover the analysis paths.
 
-## Verified commands
+## Next concrete steps for a fresh session
 
-```text
-cargo test --locked
-  library: 420 passed, 0 failed
-  binary:   78 passed, 0 failed
-  integration: 2 passed, 0 failed
-
-cargo clippy --locked --all-targets -- -D warnings
-  passed
-
-cargo run --locked --quiet -- replay --scenario sustained_cpu_overload --compare
-  produced one synthetic anomaly and a bounded detector comparison
-```
-
-## Acceptance criteria still open
-
-- Practical end-to-end historical aggregate workflow.
-- Fully interactive replay with synchronized charts and before/during/after views.
-- Reports integration and configurable bundle privacy.
-- Complete 0.7.0 documentation, localization, version bump, packaging and release verification.
-- Final regression, performance and hardware-availability report.
+1. Run `git status` and preserve any uncommitted release changes.
+2. Re-run the verification commands in `docs/milestone-checklist.md`.
+3. If continuing beyond 0.7.0, synchronize cursors across investigation charts,
+   add continuous aggregate maintenance, and add a signature/attestation design
+   for evidence bundles before claiming them.
