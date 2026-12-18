@@ -402,7 +402,7 @@ pub fn inspect(
     components.push(memory_health(snapshot));
     components.extend(storage_health(snapshot, smart));
     components.extend(battery_health(snapshot));
-    components.push(network_health(snapshot));
+    components.push(network_health(inventory, snapshot));
     components.push(sensor_health(snapshot));
     components.extend(collector_health(snapshot));
     let mut profile = HealthProfile::new(
@@ -1060,7 +1060,7 @@ fn battery_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
         .collect()
 }
 
-fn network_health(snapshot: &Snapshot) -> ComponentHealth {
+fn network_health(inventory: &Inventory, snapshot: &Snapshot) -> ComponentHealth {
     let mut component =
         ComponentHealth::new("network", ComponentKind::Network, "Network interfaces");
     let errors: u64 = snapshot
@@ -1073,10 +1073,39 @@ fn network_health(snapshot: &Snapshot) -> ComponentHealth {
                 + interface.tx_dropped.unwrap_or(0)
         })
         .sum();
-    if snapshot.networks.is_empty() {
+    let up = inventory
+        .network
+        .iter()
+        .filter(|interface| interface.operational_state.as_deref() == Some("up"))
+        .count();
+    let down = inventory
+        .network
+        .iter()
+        .filter(|interface| interface.operational_state.as_deref() == Some("down"))
+        .count();
+    let virtual_count = inventory
+        .network
+        .iter()
+        .filter(|interface| interface.virtual_interface)
+        .count();
+    if snapshot.networks.is_empty() && inventory.network.is_empty() {
         component.add_missing("Network interface inventory");
         return component.with_state(HealthState::Unsupported);
     }
+    component.add_evidence(
+        HealthEvidence::new(
+            EvidenceNature::HardwareReported,
+            "network.interface.inventory",
+            format!(
+                "{} interfaces: {up} up, {down} down, {} virtual",
+                inventory.network.len(),
+                virtual_count
+            ),
+            "/sys/class/net",
+            Availability::Available,
+        )
+        .with_value(Some(inventory.network.len() as f64), Some("count")),
+    );
     component.add_evidence(
         HealthEvidence::new(
             EvidenceNature::Measured,
@@ -1087,11 +1116,14 @@ fn network_health(snapshot: &Snapshot) -> ComponentHealth {
         )
         .with_value(Some(errors as f64), Some("count")),
     );
-    component.with_state(if errors > 0 {
+    let state = if errors > 0 || down > 0 {
         HealthState::Attention
+    } else if up == 0 && !inventory.network.is_empty() {
+        HealthState::Unknown
     } else {
         HealthState::Healthy
-    })
+    };
+    component.with_state(state)
 }
 
 fn sensor_health(snapshot: &Snapshot) -> ComponentHealth {
@@ -1504,6 +1536,30 @@ mod tests {
         assert_eq!(
             profile.component("network").unwrap().state,
             HealthState::Attention
+        );
+    }
+
+    #[test]
+    fn network_link_down_is_attention_with_interface_evidence() {
+        let inventory = Inventory {
+            network: vec![crate::model::snapshot::NetInfo {
+                name: "eth0".to_string(),
+                kind: "ethernet".to_string(),
+                virtual_interface: false,
+                operational_state: Some("down".to_string()),
+                speed_mbps: Some(1000),
+                mtu: Some(1500),
+            }],
+            ..Inventory::default()
+        };
+        let profile = inspect(&inventory, &Snapshot::default(), &HashMap::new(), None);
+        let network = profile.component("network").unwrap();
+        assert_eq!(network.state, HealthState::Attention);
+        assert!(
+            network
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "network.interface.inventory")
         );
     }
 

@@ -897,10 +897,28 @@ impl HardwareScopeApp {
             }
             match refreshed {
                 Some(inventory) => {
+                    let network_changes = hardwarescope::network_state::diff_network_interfaces(
+                        &self.inventory.network,
+                        &inventory.network,
+                    );
                     self.inventory = inventory;
                     self.topology = hardwarescope::topology::build(&self.inventory, &self.snapshot);
                     self.topology_at_ms = self.snapshot.sampled_at_ms;
                     self.status_message = self.tr("system.inventory_refreshed").to_string();
+                    for change in network_changes {
+                        let at_ms = unix_millis();
+                        self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                            at_ms,
+                            kind: hardwarescope::analytics::EventKind::Network,
+                            text: change.summary(),
+                            metric: Some(format!(
+                                "network.{}.{}",
+                                change.interface,
+                                change.kind.slug()
+                            )),
+                        });
+                        self.ingest_incident_event(change.to_incident_event(at_ms));
+                    }
                 }
                 None => {
                     self.status_message = "Inventory refresh worker exited unexpectedly".to_string()

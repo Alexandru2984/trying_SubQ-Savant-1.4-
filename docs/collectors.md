@@ -137,6 +137,11 @@ Throughput is derived from byte/packet counter deltas. Aggregates include only p
 non-loopback interfaces, so bridged, container and VPN traffic is not double counted. Counter
 resets and zero intervals yield unavailable rates.
 
+On inventory refresh, operational state, negotiated speed and MTU are compared with the
+previous inventory. Appearance, disappearance, link-state, speed and MTU changes become
+deterministic incident events with kernel-reported provenance. Interface names are bounded;
+no addresses, packet contents or external scans are involved.
+
 | Metric ID | Kind | Unit |
 | --- | --- | --- |
 | `network.NAME.rx` | derived rate | B/s |

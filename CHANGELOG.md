@@ -29,6 +29,9 @@ database uses an independent schema version.
 - GPU encoder/decoder engine utilization from NVML where reported, with
   explicit unsupported/not-sampled states for DRM/hwmon adapters and missing
   engines. Integrated into GPU metrics, health evidence and topology capability.
+- Deterministic network-interface state-change events (appearance,
+  disappearance, link state, negotiated speed and MTU) from inventory refreshes,
+  integrated into the incident timeline and hardware health evidence.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

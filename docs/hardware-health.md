@@ -44,7 +44,9 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
 - **Storage:** SMART/NVMe health, critical warning, media errors, sector
   indicators, spare, endurance, temperature, power-on hours and live latency.
 - **Battery:** estimated full/design capacity, cycles and power.
-- **Network:** error/drop counters.
+- **Network:** interface up/down inventory, virtual-interface count,
+  error/drop counters. Link-down or errors raise attention; all-unknown link
+  states stay unknown. State changes also enter the incident timeline.
 - **Sensors:** available, permission-restricted and total readings.
 - **Collectors:** isolated collector errors.
 

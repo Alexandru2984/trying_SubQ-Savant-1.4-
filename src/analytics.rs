@@ -96,6 +96,7 @@ pub enum EventKind {
     Recording,
     Correlation,
     Anomaly,
+    Network,
 }
 
 impl EventKind {
@@ -107,6 +108,7 @@ impl EventKind {
             Self::Recording => "recording",
             Self::Correlation => "correlation",
             Self::Anomaly => "anomaly",
+            Self::Network => "network",
         }
     }
 }
