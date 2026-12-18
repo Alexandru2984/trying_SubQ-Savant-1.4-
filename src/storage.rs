@@ -15,6 +15,8 @@ use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::benchmark::BenchmarkTelemetryLink;
+use crate::health::HealthProfile;
 use crate::incident::{
     Diagnosis, EventCategory, Incident, IncidentEvent, IncidentSeverity, Provenance,
     ResolutionStatus, TimelineFilter,
@@ -24,7 +26,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Resolution maintained continuously by database triggers while recording.
 /// Exact p95 is available after an explicit rebuild because a percentile cannot
@@ -87,6 +89,10 @@ pub enum StorageError {
     InvalidIncident(String),
     #[error("database integrity check failed: {0}")]
     CorruptDatabase(String),
+    #[error("invalid health profile: {0}")]
+    InvalidHealth(String),
+    #[error("invalid percentile fraction {0}")]
+    InvalidFraction(f64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +223,18 @@ pub struct IncidentRow {
     pub summary: String,
     pub components: Vec<String>,
     pub event_count: u64,
+}
+
+/// Metadata for a persisted health profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedHealthProfile {
+    pub id: i64,
+    pub external_id: String,
+    pub created_at_ms: u64,
+    pub session_id: Option<i64>,
+    pub app_version: String,
+    pub overall_state: crate::health::HealthState,
+    pub component_count: u32,
 }
 
 /// A persisted timeline event plus its incident identifier.
@@ -645,6 +663,39 @@ impl Storage {
             ))?;
             transaction.commit()?;
         }
+        if version < 8 {
+            // Longitudinal hardware health profiles. Payloads are validated
+            // before insertion and again on load.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS health_profiles (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     external_id TEXT NOT NULL UNIQUE,
+                     created_at_ms INTEGER NOT NULL,
+                     session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+                     app_version TEXT NOT NULL,
+                     overall_state TEXT NOT NULL,
+                     component_count INTEGER NOT NULL,
+                     payload_json TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS health_profiles_created
+                     ON health_profiles (created_at_ms DESC, id DESC);
+                 CREATE INDEX IF NOT EXISTS health_profiles_session
+                     ON health_profiles (session_id, created_at_ms DESC);
+                 CREATE TABLE IF NOT EXISTS benchmark_telemetry (
+                     benchmark_result_id INTEGER PRIMARY KEY
+                         REFERENCES benchmark_results(id) ON DELETE CASCADE,
+                     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     start_ms INTEGER NOT NULL,
+                     end_ms INTEGER NOT NULL,
+                     warmup_end_ms INTEGER
+                 );
+                 CREATE INDEX IF NOT EXISTS benchmark_telemetry_session
+                     ON benchmark_telemetry (session_id, start_ms, end_ms);
+                 PRAGMA user_version = 8;",
+            )?;
+            transaction.commit()?;
+        }
         Ok(())
     }
 
@@ -972,6 +1023,71 @@ impl Storage {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Link a persisted benchmark result to its recorded telemetry window.
+    pub fn save_benchmark_telemetry(
+        &self,
+        benchmark_result_id: i64,
+        link: &BenchmarkTelemetryLink,
+    ) -> Result<(), StorageError> {
+        if link.start_ms > link.end_ms {
+            return Err(StorageError::InvalidRange {
+                start: link.start_ms,
+                end: link.end_ms,
+            });
+        }
+        self.connection.execute(
+            "INSERT INTO benchmark_telemetry (
+                 benchmark_result_id, session_id, start_ms, end_ms, warmup_end_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(benchmark_result_id) DO UPDATE SET
+                 session_id = excluded.session_id,
+                 start_ms = excluded.start_ms,
+                 end_ms = excluded.end_ms,
+                 warmup_end_ms = excluded.warmup_end_ms",
+            params![
+                benchmark_result_id,
+                link.session_id,
+                to_sql_timestamp(link.start_ms)?,
+                to_sql_timestamp(link.end_ms)?,
+                link.warmup_end_ms.map(to_sql_timestamp).transpose()?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn benchmark_telemetry(
+        &self,
+        benchmark_result_id: i64,
+    ) -> Result<Option<BenchmarkTelemetryLink>, StorageError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT session_id, start_ms, end_ms, warmup_end_ms
+                 FROM benchmark_telemetry WHERE benchmark_result_id = ?1",
+                [benchmark_result_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(
+            |(session_id, start_ms, end_ms, warmup_end_ms)| -> Result<_, StorageError> {
+                Ok(BenchmarkTelemetryLink {
+                    session_id,
+                    start_ms: from_sql_timestamp(start_ms)?,
+                    end_ms: from_sql_timestamp(end_ms)?,
+                    warmup_end_ms: from_sql_optional_timestamp(warmup_end_ms)?,
+                })
+            },
+        )
+        .transpose()
     }
 
     /// Metrics present in a session with their sample counts.
@@ -1825,6 +1941,104 @@ impl Storage {
         Ok(timeline)
     }
 
+    /// Persist a validated health profile and return its numeric id.
+    pub fn save_health_profile(&self, profile: &HealthProfile) -> Result<i64, StorageError> {
+        profile.validate().map_err(StorageError::InvalidHealth)?;
+        let payload = profile
+            .to_json()
+            .map_err(|error| StorageError::InvalidHealth(error.to_string()))?;
+        if payload.len() > crate::health::MAX_HEALTH_PROFILE_BYTES {
+            return Err(StorageError::InvalidHealth(
+                "profile exceeds the payload limit".to_string(),
+            ));
+        }
+        self.connection.execute(
+            "INSERT INTO health_profiles (
+                 external_id, created_at_ms, session_id, app_version, overall_state,
+                 component_count, payload_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(external_id) DO UPDATE SET
+                 created_at_ms = excluded.created_at_ms,
+                 session_id = excluded.session_id,
+                 app_version = excluded.app_version,
+                 overall_state = excluded.overall_state,
+                 component_count = excluded.component_count,
+                 payload_json = excluded.payload_json",
+            params![
+                profile.id,
+                to_sql_timestamp(profile.created_at_ms)?,
+                profile.session_id,
+                profile.app_version,
+                profile.overall_state().as_str(),
+                profile.components.len() as i64,
+                payload
+            ],
+        )?;
+        Ok(self.connection.query_row(
+            "SELECT id FROM health_profiles WHERE external_id = ?1",
+            [&profile.id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Bounded health-profile metadata list, newest first.
+    pub fn health_profiles(&self, limit: u32) -> Result<Vec<SavedHealthProfile>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, external_id, created_at_ms, session_id, app_version,
+                    overall_state, component_count
+             FROM health_profiles ORDER BY created_at_ms DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([i64::from(limit.clamp(1, 100))], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        })?;
+        let mut profiles = Vec::new();
+        for row in rows {
+            let (
+                id,
+                external_id,
+                created_at_ms,
+                session_id,
+                app_version,
+                overall_state,
+                component_count,
+            ) = row?;
+            profiles.push(SavedHealthProfile {
+                id,
+                external_id,
+                created_at_ms: from_sql_timestamp(created_at_ms)?,
+                session_id,
+                app_version,
+                overall_state: crate::health::HealthState::from_storage_str(&overall_state),
+                component_count: component_count.max(0) as u32,
+            });
+        }
+        Ok(profiles)
+    }
+
+    /// Load and revalidate one health profile; corrupt payloads are errors.
+    pub fn load_health_profile(&self, id: i64) -> Result<HealthProfile, StorageError> {
+        let payload: String = self.connection.query_row(
+            "SELECT payload_json FROM health_profiles WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        HealthProfile::from_json(&payload).map_err(StorageError::InvalidHealth)
+    }
+
+    pub fn delete_health_profile(&mut self, id: i64) -> Result<usize, StorageError> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM health_profiles WHERE id = ?1", [id])?)
+    }
+
     /// Rebuild one resolution's aggregates for a recording. Raw samples are
     /// never changed, and an existing aggregate set is replaced only for the
     /// requested resolution inside one transaction.
@@ -1947,6 +2161,45 @@ impl Storage {
             },
         )?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Exact nearest-rank percentile for one aggregate bucket, computed from
+    /// retained raw samples. This is separate from the bounded p95 stored by a
+    /// rebuild and from the continuously maintained min/max/mean.
+    pub fn bucket_percentile(
+        &self,
+        session_id: i64,
+        metric_id: &str,
+        bucket_start_ms: u64,
+        resolution_ms: u32,
+        fraction: f64,
+    ) -> Result<Option<f64>, StorageError> {
+        if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
+            return Err(StorageError::InvalidFraction(fraction));
+        }
+        let resolution = i64::from(resolution_ms.clamp(1_000, 3_600_000));
+        let start = to_sql_timestamp(bucket_start_ms)?;
+        let end = start.saturating_add(resolution.saturating_sub(1));
+        let count: i64 = self.connection.query_row(
+            "SELECT COUNT(value) FROM samples
+             WHERE session_id = ?1 AND metric_id = ?2
+               AND timestamp_ms BETWEEN ?3 AND ?4 AND value IS NOT NULL",
+            params![session_id, metric_id, start, end],
+            |row| row.get(0),
+        )?;
+        if count <= 0 {
+            return Ok(None);
+        }
+        let rank = ((count as f64 * fraction).ceil() as i64).clamp(1, count);
+        let offset = rank - 1;
+        Ok(Some(self.connection.query_row(
+            "SELECT value FROM samples
+             WHERE session_id = ?1 AND metric_id = ?2
+               AND timestamp_ms BETWEEN ?3 AND ?4 AND value IS NOT NULL
+             ORDER BY value LIMIT 1 OFFSET ?5",
+            params![session_id, metric_id, start, end, offset],
+            |row| row.get(0),
+        )?))
     }
 
     /// Resolutions that currently have aggregates for a recording.
@@ -2543,6 +2796,20 @@ mod tests {
             .query_aggregates(id, "m", CONTINUOUS_AGGREGATE_RESOLUTION_MS, 0, 59_999, 10)
             .unwrap();
         assert_eq!(rebuilt[0].p95, Some(5.0));
+        assert_eq!(
+            storage.bucket_percentile(id, "m", 0, 60_000, 0.95).unwrap(),
+            Some(5.0)
+        );
+        assert!(
+            storage
+                .bucket_percentile(id, "m", 180_000, 60_000, 0.95)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            storage.bucket_percentile(id, "m", 0, 60_000, 1.5),
+            Err(StorageError::InvalidFraction(_))
+        ));
 
         storage
             .finish_session(id, SessionStatus::Completed, 120_000)
@@ -3403,6 +3670,33 @@ mod tests {
     }
 
     #[test]
+    fn benchmark_telemetry_link_round_trips() {
+        let mut storage = Storage::in_memory().unwrap();
+        let session = storage.start_session("bench", 1_000, 1_000).unwrap();
+        let benchmark = storage
+            .save_benchmark(1_500, "cpu_integer", "{}", "{}")
+            .unwrap();
+        let link = BenchmarkTelemetryLink {
+            session_id: session,
+            start_ms: 1_000,
+            end_ms: 2_000,
+            warmup_end_ms: Some(1_200),
+        };
+        storage.save_benchmark_telemetry(benchmark, &link).unwrap();
+        assert_eq!(storage.benchmark_telemetry(benchmark).unwrap(), Some(link));
+        let invalid = BenchmarkTelemetryLink {
+            session_id: session,
+            start_ms: 2_000,
+            end_ms: 1_000,
+            warmup_end_ms: None,
+        };
+        assert!(matches!(
+            storage.save_benchmark_telemetry(benchmark, &invalid),
+            Err(StorageError::InvalidRange { .. })
+        ));
+    }
+
+    #[test]
     fn recording_writer_batches_and_finishes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rec.sqlite3");
@@ -3500,6 +3794,32 @@ mod tests {
             .unwrap()
             .expect("incident");
         assert_eq!(loaded.status, ResolutionStatus::Resolved);
+    }
+
+    #[test]
+    fn health_profiles_persist_validate_and_delete() {
+        let mut storage = Storage::in_memory().unwrap();
+        let profile = HealthProfile::new(
+            1_000,
+            None,
+            "0.8.0",
+            vec![
+                crate::health::ComponentHealth::new(
+                    "cpu",
+                    crate::health::ComponentKind::Cpu,
+                    "CPU",
+                )
+                .with_state(crate::health::HealthState::Attention),
+            ],
+        );
+        let id = storage.save_health_profile(&profile).unwrap();
+        let list = storage.health_profiles(10).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].external_id, profile.id);
+        assert_eq!(list[0].overall_state, crate::health::HealthState::Attention);
+        assert_eq!(storage.load_health_profile(id).unwrap(), profile);
+        assert_eq!(storage.delete_health_profile(id).unwrap(), 1);
+        assert!(storage.health_profiles(10).unwrap().is_empty());
     }
 
     #[test]

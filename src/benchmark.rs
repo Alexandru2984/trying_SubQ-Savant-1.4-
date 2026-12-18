@@ -197,6 +197,36 @@ impl Default for BenchmarkConfig {
     }
 }
 
+/// Environment captured when a benchmark begins. All fields are optional
+/// because a platform may not expose them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BenchmarkEnvironment {
+    pub kernel: Option<String>,
+    pub os_name: Option<String>,
+    pub os_version: Option<String>,
+    pub cpu_governor: Option<String>,
+    pub frequency_driver: Option<String>,
+    pub logical_processors: u32,
+    pub total_memory_bytes: u64,
+    pub power_source: Option<String>,
+    pub ac_online: Option<bool>,
+    pub battery_percent: Option<f64>,
+    pub load_average_one: Option<f64>,
+    pub max_cpu_temperature_c: Option<f64>,
+    pub max_gpu_temperature_c: Option<f64>,
+    pub gpu_adapter: Option<String>,
+    pub gpu_driver: Option<String>,
+}
+
+/// Structured link between a benchmark run and a recorded telemetry window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkTelemetryLink {
+    pub session_id: i64,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub warmup_end_ms: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchmarkResult {
     pub workload: Workload,
@@ -257,10 +287,19 @@ pub struct BenchmarkResult {
     pub notes: Vec<String>,
     pub cpu_model: Option<String>,
     pub app_version: String,
+    /// Full run boundaries, including warm-up and all repetitions.
+    #[serde(default)]
+    pub run_started_at_ms: u64,
+    #[serde(default)]
+    pub run_ended_at_ms: u64,
+    #[serde(default)]
+    pub environment: BenchmarkEnvironment,
+    #[serde(default)]
+    pub telemetry: Option<BenchmarkTelemetryLink>,
 }
 
 impl BenchmarkResult {
-    fn empty(workload: Workload, threads: usize) -> Self {
+    pub(crate) fn empty(workload: Workload, threads: usize) -> Self {
         Self {
             workload,
             started_at_ms: unix_millis(),
@@ -295,6 +334,10 @@ impl BenchmarkResult {
             notes: Vec::new(),
             cpu_model: cpu_model(),
             app_version: crate::VERSION.to_string(),
+            run_started_at_ms: 0,
+            run_ended_at_ms: 0,
+            environment: BenchmarkEnvironment::default(),
+            telemetry: None,
         }
     }
 }
@@ -344,6 +387,7 @@ pub fn run_benchmark(
     progress: Arc<AtomicU8>,
 ) -> BenchmarkResult {
     let config = bounded_config(config, limits);
+    let run_started_at_ms = unix_millis();
     let repeats = config.repeats.clamp(1, 5) as usize;
     let mut samples: Vec<f64> = Vec::new();
     let mut last: Option<BenchmarkResult> = None;
@@ -393,6 +437,8 @@ pub fn run_benchmark(
         ));
     }
     result.cancelled = cancel.load(Ordering::Relaxed);
+    result.run_started_at_ms = run_started_at_ms;
+    result.run_ended_at_ms = unix_millis();
     set_progress(&progress, 100);
     result
 }

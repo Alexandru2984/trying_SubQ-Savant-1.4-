@@ -7,10 +7,12 @@ change system configuration.
 ## Format
 
 - Identifier: `hardwarescope.evidence-bundle`
-- Version: `1`
+- Version: `2` (version 1 remains importable)
 - Container: JSON compressed with Zstandard (`.hseb`); plain JSON is accepted
   for inspection.
-- Integrity: SHA-256 over canonical payload JSON, stored in the manifest.
+- Integrity: SHA-256 over canonical payload JSON plus domain-separated SHA-256
+  digests for every payload section, a manifest digest and an explicit
+  canonicalization identifier.
 - Manifest: format/version, creation time, application and schema versions,
   time range, section counts, payload byte length, payload digest and privacy
   summary.
@@ -18,8 +20,18 @@ change system configuration.
   timeline events, incidents, anomalies, correlations, diagnoses, collector
   capabilities, limitations and provenance.
 
-The digest detects accidental corruption or payload tampering. It is **not** a
-signature and does not prove which machine produced the bundle.
+The digests detect accidental corruption or payload tampering, including a
+modified, missing or unexpected section. Version 2 hashes each section with a
+domain separator, section name, byte length and the canonical JSON bytes. The
+manifest digest covers the manifest fields except itself.
+
+This is **not** a signature and does not prove which machine produced the
+bundle. An attacker able to rewrite the payload and recompute every digest could
+produce a self-consistent bundle. Authentication requires an owner-approved key
+and signature scheme.
+
+Version 1 bundles are accepted with their original whole-payload digest check.
+New bundles are written as version 2.
 
 ## Bounds
 

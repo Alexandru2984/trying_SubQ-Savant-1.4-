@@ -1,0 +1,56 @@
+# Hardware health profiles
+
+`src/health.rs` produces explainable, point-in-time health profiles from
+existing read-only telemetry. It has no composite score and does not predict
+component failure.
+
+## States
+
+`Healthy` < `Unsupported` < `Unknown` < `Attention` < `Degraded` < `Critical`
+
+The overall state is the maximum component state. `Attention` means evidence
+warrants inspection, not that a component is failing. `Critical` is reserved for
+hard device-reported indicators such as a failed SMART health assessment or a
+non-zero NVMe critical warning.
+
+## Evidence and provenance
+
+Each `HealthEvidence` records:
+
+- measured, derived, estimated or hardware-reported nature;
+- metric identifier, value and unit;
+- bounded explanatory text;
+- source interface;
+- availability.
+
+Missing measurements and limitations are stored separately. A permission-
+restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
+`Unknown`, not a fresh measurement.
+
+## Components
+
+- **CPU:** maximum hwmon temperature, throttle counter delta, utilization,
+  missing power domains.
+- **GPU:** per-adapter temperature, hotspot, utilization and power; stale
+  telemetry stays unknown.
+- **Memory:** `MemAvailable`, PSI pressure, swap activity and missing ECC data.
+- **Storage:** SMART/NVMe health, critical warning, media errors, sector
+  indicators, spare, endurance, temperature, power-on hours and live latency.
+- **Battery:** estimated full/design capacity, cycles and power.
+- **Network:** error/drop counters.
+- **Sensors:** available, permission-restricted and total readings.
+- **Collectors:** isolated collector errors.
+
+## Persistence and comparison
+
+Profiles are saved in SQLite schema v8 (`health_profiles`) with bounded JSON
+payloads, a session link (`ON DELETE SET NULL`) and indexed creation time.
+Payloads are validated before insert and again on load. `compare_profiles`
+reports component-level new/removed/improved/worsened/unchanged states without
+claiming that a driver or sensor rename means the physical hardware changed.
+
+## Workspace
+
+The Topology page shows the latest profile, evidence counts, missing data and
+per-component states. “Refresh health” inspects the current snapshot, persists
+the profile when storage is owned, and updates the display.

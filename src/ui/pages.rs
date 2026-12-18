@@ -36,6 +36,7 @@ mod memory_storage_sensors;
 mod monitoring;
 mod processes;
 mod storage_system;
+mod topology;
 
 impl HardwareScopeApp {
     pub(crate) fn render_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -45,6 +46,7 @@ impl HardwareScopeApp {
             Page::Graphics => self.page_graphics(theme).into_any_element(),
             Page::Memory => self.page_memory(theme).into_any_element(),
             Page::Motherboard => self.page_motherboard(theme, cx).into_any_element(),
+            Page::Topology => self.page_topology(theme, cx).into_any_element(),
             Page::Storage => self.page_storage(theme, cx).into_any_element(),
             Page::Sensors => self.page_sensors(theme, cx).into_any_element(),
             Page::Power => self.page_power(theme, cx).into_any_element(),

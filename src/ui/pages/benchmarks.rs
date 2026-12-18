@@ -214,7 +214,7 @@ impl HardwareScopeApp {
             results = results.child(empty_state(theme, self.tr("benchmarks.no_results")));
         }
         for (index, result) in self.benchmark.results.iter().take(8).enumerate() {
-            let rows = vec![
+            let mut rows = vec![
                 (
                     "benchmarks.throughput",
                     result
@@ -269,6 +269,16 @@ impl HardwareScopeApp {
                 ),
                 ("benchmarks.app_version", result.app_version.clone(), true),
             ];
+            if let Some(link) = &result.telemetry {
+                rows.push((
+                    "benchmarks.telemetry",
+                    format!(
+                        "#{} · {} .. {}",
+                        link.session_id, link.start_ms, link.end_ms
+                    ),
+                    true,
+                ));
+            }
             results = results.child(
                 panel(theme)
                     .p_3()
@@ -311,6 +321,16 @@ impl HardwareScopeApp {
                                 self.view.benchmark_compare.contains(&index),
                                 cx.listener(move |app, _, _, cx| {
                                     app.toggle_benchmark_compare(index);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(tagged_chip(
+                                theme,
+                                "INVESTIGATE",
+                                format!("investigate-{index}"),
+                                false,
+                                cx.listener(move |app, _, _, cx| {
+                                    app.open_benchmark_investigation(index);
                                     cx.notify();
                                 }),
                             )),
@@ -826,6 +846,26 @@ impl HardwareScopeApp {
                     false,
                     cx.listener(|app, _, _, cx| {
                         app.export_benchmark_comparison(ReportFormat::Json);
+                        cx.notify();
+                    }),
+                ))
+                .child(tagged_chip(
+                    theme,
+                    "HTML",
+                    "cmp-export-html",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.export_benchmark_comparison(ReportFormat::Html);
+                        cx.notify();
+                    }),
+                ))
+                .child(tagged_chip(
+                    theme,
+                    "TEXT",
+                    "cmp-export-text",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.export_benchmark_comparison(ReportFormat::Text);
                         cx.notify();
                     }),
                 )),

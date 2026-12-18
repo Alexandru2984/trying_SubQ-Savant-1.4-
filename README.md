@@ -18,7 +18,7 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.7.0
+## Implemented in 0.8.0
 
 | Area | What is implemented |
 | --- | --- |
@@ -45,16 +45,21 @@ and privacy-conscious diagnostic reports.
 | Incident investigation | Unified evidence-bearing timeline, conservative event merging, incident grouping, severity/status filters, historical correlations, evidence-linked diagnoses, synchronized multi-metric chart cursors, replay controls and a deterministic local assistant |
 | Evidence bundles | Versioned, bounded, SHA-256-checked JSON/Zstandard bundles with privacy redaction, strict import validation, text/JSON/CSV/HTML rendering and offline inspection |
 | Replay | Deterministic synthetic/recorded telemetry replay with seeking, speed, pause/resume, incident navigation, anomaly re-run, detector-configuration comparison and regression scenarios |
+| Hardware topology | Unified CPU package/core/thread, NUMA, cache, memory-module, PCI/PCIe, USB, GPU, storage, network, battery and sensor graph with parent relationships only where the kernel reports them; capability matrix and bounded JSON export |
+| Hardware health | Evidence-based CPU, GPU, memory, storage, battery, network, sensor and collector profiles with explicit measured/derived/estimated/hardware-reported provenance, missing measurements and limits; persisted longitudinal profiles and conservative comparison |
+| Performance reports | Benchmark environment capture, structured telemetry-window links, compatible-run comparison, environment-difference reporting, exact telemetry window statistics and text/CSV/HTML/JSON exports |
+| Percentile semantics | Exact nearest-rank bucket percentiles from retained raw samples, bounded rebuild p95, and explicitly unavailable continuous p95 |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 508 automated tests (425 library + 78 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism and investigation workflows |
+| Tests | 539 automated tests (455 library + 79 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling and investigation workflows |
 
-> **0.7.0 status:** this is an investigation-focused milestone on Linux. The completion matrix in
-> [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with its evidence.
-> Statistical anomalies are relative to configured baselines, not hardware safety limits;
-> correlations are temporal, not causal. No language-model runtime is bundled: the local
-> assistant is deterministic and evidence-grounded. Screen-reader output, real
-> input-method-engine behavior and the `MinimizeToTray` window call remain documented platform
-> blockers, not claimed as completed verification.
+> **0.8.0 status:** this is a diagnostics-and-benchmarking milestone on Linux. The completion
+> matrix in [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with
+> its evidence. Statistical anomalies are relative to configured baselines, not hardware safety
+> limits; correlations are temporal, not causal; health states are evidence summaries, not
+> failure predictions. No language-model runtime is bundled: the local assistant is
+> deterministic and evidence-grounded. Screen-reader output, real input-method-engine behavior
+> and the `MinimizeToTray` window call remain documented platform blockers, not claimed as
+> completed verification.
 
 ## Not implemented / explicitly deferred
 

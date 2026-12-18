@@ -25,6 +25,7 @@ const ICON_FILES: &[&str] = &[
     "settings.svg",
     "storage.svg",
     "system.svg",
+    "topology.svg",
 ];
 
 impl AssetSource for Assets {
@@ -49,6 +50,7 @@ impl AssetSource for Assets {
             "icons/settings.svg" => Some(include_bytes!("../../assets/icons/settings.svg")),
             "icons/storage.svg" => Some(include_bytes!("../../assets/icons/storage.svg")),
             "icons/system.svg" => Some(include_bytes!("../../assets/icons/system.svg")),
+            "icons/topology.svg" => Some(include_bytes!("../../assets/icons/topology.svg")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))

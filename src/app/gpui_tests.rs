@@ -53,6 +53,7 @@ fn test_app_with_inventory(
     let mut theme = Theme::resolved(settings.theme.resolve(true));
     theme.ui_font = ui_font.clone();
     theme.mono_font = mono_font.clone();
+    let topology = hardwarescope::topology::build(&inventory, &snapshot);
     HardwareScopeApp {
         view: ViewState::from_settings(&settings),
         settings,
@@ -67,6 +68,9 @@ fn test_app_with_inventory(
         context_tracker: hardwarescope::baseline::ContextTracker::new(),
         incident_store: hardwarescope::incident::IncidentStore::new(8),
         investigation: InvestigationUi::new(),
+        topology,
+        topology_at_ms: 0,
+        health_profile: None,
         timeline: hardwarescope::analytics::Timeline::new(10),
         active_correlations: std::collections::HashSet::new(),
         process_history: Default::default(),
@@ -2324,6 +2328,24 @@ async fn correlations_enter_the_timeline_once_while_active(cx: &mut TestAppConte
     });
     let events = app.read_with(cx, |app, _| app.timeline.search("correlation").len());
     assert_eq!(events, 1, "the active correlation is not duplicated");
+}
+
+#[gpui::test]
+async fn topology_workspace_filters_and_refreshes_health(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-TOP");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Topology);
+    click(cx, "topology-filter-cpu");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.topology_filter),
+        Some(hardwarescope::topology::TopologyKind::Cpu)
+    );
+    click(cx, "topology-health-refresh");
+    assert!(app.read_with(cx, |app, _| app.health_profile.is_some()));
 }
 
 #[gpui::test]

@@ -21,7 +21,8 @@ use hardwarescope::assistant::{
     AssistantContext, AssistantQuestion, GroundedAnswer, answer as assistant_answer,
 };
 use hardwarescope::benchmark::{
-    BenchmarkConfig, BenchmarkLimits, BenchmarkResult, Workload, run_benchmark,
+    BenchmarkConfig, BenchmarkEnvironment, BenchmarkLimits, BenchmarkResult,
+    BenchmarkTelemetryLink, Workload, run_benchmark,
 };
 use hardwarescope::config::{
     Language, Settings, ThemePreference, database_path, profile_lock_path, settings_path,
@@ -262,6 +263,7 @@ pub(crate) struct BenchmarkUi {
     pub results: Vec<BenchmarkResult>,
     pub handle: Option<JoinHandle<()>>,
     pub error: Option<String>,
+    pub environment: BenchmarkEnvironment,
 }
 
 impl BenchmarkUi {
@@ -286,6 +288,7 @@ impl BenchmarkUi {
             results: Vec::new(),
             handle: None,
             error: None,
+            environment: BenchmarkEnvironment::default(),
         }
     }
 }
@@ -366,6 +369,9 @@ pub struct HardwareScopeApp {
     pub(crate) context_tracker: hardwarescope::baseline::ContextTracker,
     pub(crate) incident_store: hardwarescope::incident::IncidentStore,
     pub(crate) investigation: InvestigationUi,
+    pub(crate) topology: hardwarescope::topology::HardwareTopology,
+    topology_at_ms: u64,
+    pub(crate) health_profile: Option<hardwarescope::health::HealthProfile>,
     pub(crate) timeline: hardwarescope::analytics::Timeline,
     active_correlations: std::collections::HashSet<&'static str>,
     pub(crate) process_history: hardwarescope::process_history::ProcessHistoryStore,
@@ -520,6 +526,7 @@ impl HardwareScopeApp {
         } else {
             t(settings.language, "history.profile_busy").to_string()
         };
+        let topology = hardwarescope::topology::build(&inventory, &Snapshot::default());
         let mut app = Self {
             view: ViewState::from_settings(&settings),
             settings,
@@ -534,6 +541,9 @@ impl HardwareScopeApp {
             context_tracker: hardwarescope::baseline::ContextTracker::new(),
             incident_store: hardwarescope::incident::IncidentStore::new(200),
             investigation: InvestigationUi::new(),
+            topology,
+            topology_at_ms: 0,
+            health_profile: None,
             timeline: hardwarescope::analytics::Timeline::new(500),
             active_correlations: std::collections::HashSet::new(),
             process_history: Default::default(),
@@ -694,6 +704,8 @@ impl HardwareScopeApp {
             }
         }
         if let Some(mut result) = received {
+            result.environment = self.benchmark.environment.clone();
+            let telemetry_end_ms = unix_millis();
             if self.benchmark.telemetry_session.is_some() {
                 let marker = if result.cancelled {
                     "cancelled"
@@ -703,10 +715,16 @@ impl HardwareScopeApp {
                     "completed"
                 };
                 if let Some(session) = &self.recording {
-                    session.feed().submit_marker(marker, unix_millis());
+                    session.feed().submit_marker(marker, telemetry_end_ms);
                 }
             }
             if let Some(id) = self.benchmark.telemetry_session.take() {
+                result.telemetry = Some(BenchmarkTelemetryLink {
+                    session_id: id,
+                    start_ms: result.run_started_at_ms.max(result.started_at_ms),
+                    end_ms: telemetry_end_ms,
+                    warmup_end_ms: None,
+                });
                 result
                     .notes
                     .push(format!("correlated telemetry recording #{id}"));
@@ -736,13 +754,16 @@ impl HardwareScopeApp {
                     "threads": result.threads,
                 })
                 .to_string();
-                if let Ok(result_json) = serde_json::to_string(&result) {
-                    let _ = storage.save_benchmark(
+                if let Ok(result_json) = serde_json::to_string(&result)
+                    && let Ok(benchmark_id) = storage.save_benchmark(
                         result.started_at_ms,
                         result.workload.as_str(),
                         &parameters,
                         &result_json,
-                    );
+                    )
+                    && let Some(link) = &result.telemetry
+                {
+                    let _ = storage.save_benchmark_telemetry(benchmark_id, link);
                 }
             }
             self.timeline.push(hardwarescope::analytics::TimelineEvent {
@@ -761,6 +782,51 @@ impl HardwareScopeApp {
                 ),
                 metric: result.adapter.clone(),
             });
+            let mut benchmark_event = hardwarescope::incident::IncidentEvent::new(
+                result.started_at_ms,
+                hardwarescope::incident::EventCategory::Benchmark,
+                hardwarescope::incident::IncidentSeverity::Info,
+                "investigation.event.benchmark",
+                hardwarescope::incident::Provenance::live("benchmark"),
+            )
+            .with_component("benchmark")
+            .with_summary(format!(
+                "{} · {} threads · {} ms",
+                result.workload.as_str(),
+                result.threads,
+                result.duration_ms
+            ))
+            .with_evidence(
+                hardwarescope::incident::Evidence::new(
+                    hardwarescope::incident::EvidenceClass::MeasuredObservation,
+                    result.started_at_ms,
+                    "benchmark",
+                    format!(
+                        "throughput {:?} {}",
+                        result
+                            .throughput_ops_per_sec
+                            .or(result.throughput_bytes_per_sec),
+                        result.operation_unit
+                    ),
+                )
+                .with_metric(result.workload.as_str()),
+            );
+            if let Some(link) = &result.telemetry {
+                benchmark_event = benchmark_event.with_evidence(
+                    hardwarescope::incident::Evidence::new(
+                        hardwarescope::incident::EvidenceClass::MeasuredObservation,
+                        link.start_ms,
+                        "benchmark",
+                        format!(
+                            "telemetry recording #{} from {} to {}",
+                            link.session_id, link.start_ms, link.end_ms
+                        ),
+                    )
+                    .with_metric("benchmark.telemetry.session")
+                    .with_value(Some(link.session_id as f64), None),
+                );
+            }
+            self.ingest_incident_event(benchmark_event);
             self.benchmark.results.insert(0, result);
             if self.suite_running {
                 self.start_next_suite_step();
@@ -798,6 +864,8 @@ impl HardwareScopeApp {
             match refreshed {
                 Some(inventory) => {
                     self.inventory = inventory;
+                    self.topology = hardwarescope::topology::build(&self.inventory, &self.snapshot);
+                    self.topology_at_ms = self.snapshot.sampled_at_ms;
                     self.status_message = self.tr("system.inventory_refreshed").to_string();
                 }
                 None => {
@@ -1190,6 +1258,46 @@ impl HardwareScopeApp {
         }
     }
 
+    /// Inspect all supported health sources and persist the resulting profile.
+    pub(crate) fn refresh_health_profile(&mut self) {
+        let session_id = self
+            .recording
+            .as_ref()
+            .map(|recording| recording.status().session_id);
+        let profile = hardwarescope::health::inspect(
+            &self.inventory,
+            &self.snapshot,
+            &self.smart,
+            session_id,
+        );
+        let state = profile.overall_state();
+        if let Some(storage) = &self.storage {
+            let _ = storage.save_health_profile(&profile);
+        }
+        self.health_profile = Some(profile);
+        self.status_message = format!("Hardware health: {state:?}");
+    }
+
+    /// Export the current topology document to the configured export folder.
+    pub(crate) fn export_topology_json(&mut self) {
+        let Some(directory) = self.settings.export_directory.clone() else {
+            self.status_message = self.tr("destination.required").to_string();
+            return;
+        };
+        match self.topology.to_json() {
+            Ok(json) => match export::publish_bytes(
+                &directory,
+                "hardware-topology",
+                "json",
+                json.as_bytes(),
+            ) {
+                Ok(path) => self.status_message = format!("Exported {}", path.display()),
+                Err(error) => self.status_message = format!("Export failed: {error}"),
+            },
+            Err(error) => self.status_message = format!("Export failed: {error}"),
+        }
+    }
+
     pub(crate) fn reset_anomaly_baselines(&mut self) {
         self.anomaly_monitor.reset_all(unix_millis());
         self.status_message = self.tr("investigation.baselines_reset").to_string();
@@ -1413,6 +1521,11 @@ impl HardwareScopeApp {
             if let Ok(Some(incident)) = storage.load_incident(&row.external_id) {
                 self.incident_store.restore(incident);
             }
+        }
+        if let Ok(profiles) = storage.health_profiles(1)
+            && let Some(profile) = profiles.first()
+        {
+            self.health_profile = storage.load_health_profile(profile.id).ok();
         }
         if self.investigation.selected_incident.is_none() {
             self.investigation.selected_incident = self
@@ -1665,6 +1778,10 @@ impl HardwareScopeApp {
 
         if snapshot.process_fresh {
             self.process_history.observe(&snapshot.processes, timestamp);
+        }
+        if self.topology_at_ms == 0 || timestamp.saturating_sub(self.topology_at_ms) >= 30_000 {
+            self.topology = hardwarescope::topology::build(&self.inventory, &snapshot);
+            self.topology_at_ms = timestamp;
         }
         self.snapshot = snapshot;
         events
@@ -3028,11 +3145,54 @@ impl HardwareScopeApp {
         self.status_message = self.tr("history.exporting").to_string();
     }
 
+    fn current_benchmark_environment(&self) -> BenchmarkEnvironment {
+        let max_cpu_temperature = self
+            .snapshot
+            .sensors
+            .iter()
+            .filter(|sensor| {
+                sensor.category == hardwarescope::model::snapshot::SensorCategory::Temperature
+            })
+            .filter_map(|sensor| sensor.value)
+            .reduce(f64::max);
+        let max_gpu_temperature = self
+            .snapshot
+            .gpus
+            .iter()
+            .filter_map(|gpu| gpu.temperature_c)
+            .reduce(f64::max);
+        let battery = self.snapshot.batteries.first();
+        BenchmarkEnvironment {
+            kernel: self.inventory.os.kernel.clone(),
+            os_name: self.inventory.os.name.clone(),
+            os_version: self.inventory.os.version.clone(),
+            cpu_governor: self.inventory.cpu.governor.clone(),
+            frequency_driver: self.inventory.cpu.frequency_driver.clone(),
+            logical_processors: self.inventory.cpu.logical_processors,
+            total_memory_bytes: self.inventory.total_memory_bytes,
+            power_source: battery
+                .and_then(|battery| battery.ac_online)
+                .map(|online| if online { "ac" } else { "battery" }.to_string()),
+            ac_online: battery.and_then(|battery| battery.ac_online),
+            battery_percent: battery.and_then(|battery| battery.capacity_percent),
+            load_average_one: Some(self.snapshot.cpu.load_average.one),
+            max_cpu_temperature_c: max_cpu_temperature,
+            max_gpu_temperature_c: max_gpu_temperature,
+            gpu_adapter: self.inventory.gpus.first().map(|gpu| gpu.name.clone()),
+            gpu_driver: self
+                .inventory
+                .gpus
+                .first()
+                .and_then(|gpu| gpu.driver_version.clone().or_else(|| gpu.driver.clone())),
+        }
+    }
+
     pub(crate) fn start_benchmark(&mut self) {
         if self.benchmark.running {
             return;
         }
         let workload = self.benchmark.workload;
+        self.benchmark.environment = self.current_benchmark_environment();
         let storage_dir = if workload.is_storage() {
             let Some(directory) = self.settings.benchmark_directory.clone() else {
                 self.status_message = self.tr("destination.required").to_string();
@@ -3239,6 +3399,34 @@ impl HardwareScopeApp {
                 selected.remove(0);
             }
         }
+    }
+
+    /// Open a benchmark result's linked telemetry and incident in the
+    /// investigation workspace.
+    pub(crate) fn open_benchmark_investigation(&mut self, index: usize) {
+        let Some(result) = self.benchmark.results.get(index).cloned() else {
+            return;
+        };
+        if let Some(link) = &result.telemetry {
+            self.analysis.session_id = Some(link.session_id);
+            self.open_recording(link.session_id);
+        }
+        let incident_id = self
+            .incident_store
+            .incidents()
+            .iter()
+            .rev()
+            .find(|incident| {
+                incident.events.iter().any(|event| {
+                    event.category == hardwarescope::incident::EventCategory::Benchmark
+                        && event.at_ms == result.started_at_ms
+                })
+            })
+            .map(|incident| incident.id.clone());
+        if let Some(id) = incident_id {
+            self.select_incident(&id);
+        }
+        self.navigate(Page::Investigation);
     }
 
     pub(crate) fn select_suite(&mut self, index: usize) {
@@ -3680,7 +3868,19 @@ impl HardwareScopeApp {
                 .unwrap_or_default(),
                 "json",
             ),
-            _ => {
+            ReportFormat::Html => (
+                hardwarescope::perf::compare_benchmarks(a, b)
+                    .render_html()
+                    .into_bytes(),
+                "html",
+            ),
+            ReportFormat::Text => (
+                hardwarescope::perf::compare_benchmarks(a, b)
+                    .render_text()
+                    .into_bytes(),
+                "txt",
+            ),
+            ReportFormat::Csv => {
                 let mut writer = csv::Writer::from_writer(Vec::new());
                 let _ = writer.write_record([
                     "workload",

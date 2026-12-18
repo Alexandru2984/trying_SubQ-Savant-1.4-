@@ -1,8 +1,8 @@
 # Historical storage and aggregation
 
 HardwareScope keeps opt-in recordings in a local SQLite database. Version 0.7.0
-raises the schema from v5 to v7 with additive migrations; no 0.6.0 table or row
-is rewritten or removed.
+raises the schema from v5 to v8 with additive migrations; no existing table or
+row is rewritten or removed.
 
 ## Raw samples
 
@@ -57,6 +57,15 @@ maintained exactly from min/max/mean alone. Rebuilds are explicit and run on a
 named background worker from the History workspace. Raw samples are untouched
 and rebuilding is idempotent.
 
+## Health and benchmark links (v8)
+
+- `health_profiles` stores validated longitudinal health-profile JSON with an
+  external id, creation time, optional session link (`ON DELETE SET NULL`),
+  application version, overall state and component count.
+- `benchmark_telemetry` links a persisted benchmark result to a recorded
+  telemetry window (`session_id`, start, end, optional warm-up boundary). It
+  cascades when either the benchmark or recording is deleted.
+
 ## Querying
 
 `Storage::query_aggregates` reads buckets overlapping an inclusive time range
@@ -66,11 +75,11 @@ Exact statistics over raw samples remain available through the existing
 
 ## Migration and recovery
 
-The v6 and v7 migrations use `CREATE TABLE/INDEX/TRIGGER IF NOT EXISTS` inside
-transactions and set `PRAGMA user_version` last. A v1 database migrates through
-2..7 in order. Read-only opens do not migrate and reject a newer schema.
+The v6, v7 and v8 migrations use `CREATE TABLE/INDEX/TRIGGER IF NOT EXISTS`
+inside transactions and set `PRAGMA user_version` last. A v1 database migrates
+through 2..8 in order. Read-only opens do not migrate and reject a newer schema.
 Interrupted recording recovery and profile ownership are unchanged.
 `Storage::integrity_check` runs SQLite's bounded `quick_check`.
 
 The existing backup validator accepts schemas up to the compiled schema version;
-an older HardwareScope binary will reject a v7 database rather than misread it.
+an older HardwareScope binary will reject a v8 database rather than misread it.

@@ -304,6 +304,7 @@ pub enum Page {
     Graphics,
     Memory,
     Motherboard,
+    Topology,
     Storage,
     Sensors,
     Power,
@@ -319,12 +320,13 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 17] = [
+    pub const ALL: [Page; 18] = [
         Page::Overview,
         Page::Processor,
         Page::Graphics,
         Page::Memory,
         Page::Motherboard,
+        Page::Topology,
         Page::Storage,
         Page::Sensors,
         Page::Power,
@@ -346,6 +348,7 @@ impl Page {
             Self::Graphics => "nav.graphics",
             Self::Memory => "nav.memory",
             Self::Motherboard => "nav.motherboard",
+            Self::Topology => "nav.topology",
             Self::Storage => "nav.storage",
             Self::Sensors => "nav.sensors",
             Self::Power => "nav.power",
@@ -370,6 +373,7 @@ impl Page {
             Self::Graphics => "icons/graphics.svg",
             Self::Memory => "icons/memory.svg",
             Self::Motherboard => "icons/motherboard.svg",
+            Self::Topology => "icons/topology.svg",
             Self::Storage => "icons/storage.svg",
             Self::Sensors => "icons/sensors.svg",
             Self::Power => "icons/power.svg",
@@ -392,6 +396,7 @@ impl Page {
             Self::Graphics => "GPU",
             Self::Memory => "RAM",
             Self::Motherboard => "MB",
+            Self::Topology => "TOP",
             Self::Storage => "SSD",
             Self::Sensors => "SNS",
             Self::Power => "PWR",
@@ -673,6 +678,10 @@ pub struct ViewState {
     pub selected_sensor: Option<String>,
     /// Interactive chart state keyed by a stable chart identifier.
     pub charts: HashMap<String, ChartViewState>,
+    /// Collapsed nodes in the hardware topology tree.
+    pub topology_collapsed: HashSet<String>,
+    pub topology_selected: Option<String>,
+    pub topology_filter: Option<crate::topology::TopologyKind>,
 }
 
 impl Default for ViewState {
@@ -711,6 +720,9 @@ impl Default for ViewState {
             selected_process: None,
             selected_sensor: None,
             charts: HashMap::new(),
+            topology_collapsed: HashSet::new(),
+            topology_selected: None,
+            topology_filter: None,
         }
     }
 }
@@ -943,6 +955,20 @@ impl ViewState {
         self.charts.remove(id);
     }
 
+    pub fn topology_is_collapsed(&self, id: &str) -> bool {
+        self.topology_collapsed.contains(id)
+    }
+
+    pub fn toggle_topology_node(&mut self, id: &str) {
+        if !self.topology_collapsed.remove(id) {
+            self.topology_collapsed.insert(id.to_string());
+        }
+    }
+
+    pub fn select_topology_node(&mut self, id: &str) {
+        self.topology_selected = Some(id.to_string());
+    }
+
     /// Cycle the process sort when the same column is activated again.
     pub fn activate_process_sort(&mut self, sort: ProcessSort) {
         self.process_sort = sort;
@@ -988,7 +1014,7 @@ mod tests {
     fn navigation_wraps_both_ways() {
         assert_eq!(Page::Settings.next(), Page::Overview);
         assert_eq!(Page::Overview.previous(), Page::Settings);
-        assert_eq!(Page::ALL.len(), 17);
+        assert_eq!(Page::ALL.len(), 18);
     }
 
     #[test]
@@ -1367,6 +1393,18 @@ mod tests {
         input.insert("X");
         assert_eq!(input.text, "aX");
         assert_eq!(input.selection(), None);
+    }
+
+    #[test]
+    fn topology_tree_state_toggles_and_selects() {
+        let mut state = ViewState::default();
+        assert!(!state.topology_is_collapsed("cpu"));
+        state.toggle_topology_node("cpu");
+        assert!(state.topology_is_collapsed("cpu"));
+        state.toggle_topology_node("cpu");
+        assert!(!state.topology_is_collapsed("cpu"));
+        state.select_topology_node("cpu-core-0-0");
+        assert_eq!(state.topology_selected.as_deref(), Some("cpu-core-0-0"));
     }
 
     #[test]

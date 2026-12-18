@@ -17,6 +17,7 @@ pub mod evidence;
 pub mod export;
 #[cfg(feature = "gpu-compute")]
 pub mod gpu_compute;
+pub mod health;
 pub mod history;
 pub mod i18n;
 pub mod incident;
@@ -24,6 +25,7 @@ pub mod inventory;
 pub mod investigation;
 pub mod metrics;
 pub mod model;
+pub mod perf;
 pub mod platform;
 pub mod process_history;
 pub mod profile_lock;
@@ -33,6 +35,7 @@ pub mod sampling;
 pub mod snapshot;
 pub mod storage;
 pub mod text;
+pub mod topology;
 pub mod tray;
 pub mod ui_state;
 

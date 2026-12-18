@@ -4,6 +4,63 @@ All notable changes to HardwareScope are documented here. The project follows
 semantic versioning for its own application releases while the persisted
 database uses an independent schema version.
 
+## 0.8.0
+
+### Added
+
+- Unified hardware topology graph for CPU packages, cores, logical processors,
+  NUMA nodes, caches, memory modules, PCI/PCIe devices, USB topology, GPUs,
+  storage controllers/devices, network adapters, batteries, power supplies and
+  sensor chips. Relationships are included only when the operating system
+  reports them.
+- Explicit hardware capability matrix with supported, unavailable, unsupported,
+  permission-restricted, stale and not-detected states.
+- Topology workspace with search, kind filters, expandable tree, component
+  details, related sensors and bounded JSON export.
+- Evidence-based hardware health profiles for CPU, GPU, memory, storage,
+  battery, network, sensors and collectors. Each item records measured,
+  derived, estimated or hardware-reported provenance, missing measurements and
+  limitations; no composite score or failure prediction is produced.
+- Longitudinal health profile persistence (SQLite schema v8) and conservative
+  before/after comparison.
+- Benchmark environment capture and structured telemetry-window links.
+- Comparative performance reports with compatibility checks, environment
+  differences, exact telemetry window statistics and text/CSV/HTML/JSON output.
+- Benchmark results can be opened directly in the Investigation workspace when
+  linked telemetry exists.
+- Exact nearest-rank percentile queries from retained raw samples for one
+  aggregate bucket, alongside bounded rebuild p95 and continuously maintained
+  min/max/mean.
+- Evidence bundle format version 2: domain-separated per-section SHA-256 hashes,
+  manifest hash and canonicalization identifier. Version 1 bundles remain
+  importable.
+
+### Changed
+
+- SQLite schema is version 8. The 60 s aggregate resolution remains continuous;
+  health profiles and benchmark telemetry links are persisted additively.
+- Navigation now includes a Topology workspace.
+- Benchmark results carry full-run boundaries, environment metadata and an
+  optional telemetry link while remaining backward-compatible with older JSON.
+
+### Security and privacy
+
+- Evidence integrity now detects modified, missing and unexpected sections as
+  well as whole-payload changes. Hashes still provide integrity, not
+  authentication or proof of origin.
+- Imported bundles remain bounded pure data and cannot execute commands.
+- Topology and health exports omit serial numbers, hostnames and credentials.
+
+### Known limitations
+
+- The 60 s aggregates maintain exact min/max/mean/counts but not p95. Exact p95
+  requires a rebuild or a per-bucket raw-sample query.
+- Section hashes are not signatures; signing needs an owner-approved key model.
+- Health profiles summarize available evidence and do not predict failure.
+- No local language-model runtime is bundled.
+- Screen-reader output, real IME behavior and the `MinimizeToTray` window call
+  remain GPUI/platform blockers.
+
 ## 0.7.0
 
 ### Added

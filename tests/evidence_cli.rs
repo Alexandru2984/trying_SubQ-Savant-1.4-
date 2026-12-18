@@ -41,7 +41,7 @@ fn evidence_command_validates_a_real_bundle() {
     let value: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("valid evidence JSON");
     assert_eq!(value["format"], "hardwarescope.evidence-bundle");
-    assert_eq!(value["version"], 1);
+    assert_eq!(value["version"], hardwarescope::evidence::EVIDENCE_VERSION);
     assert_eq!(value["incidents"], 0);
 }
 

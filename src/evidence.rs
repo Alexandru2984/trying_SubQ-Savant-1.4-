@@ -6,7 +6,7 @@
 //! accidental corruption and tampering with the payload, but is not a
 //! cryptographic signature or proof of origin.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,10 @@ use crate::incident::{Diagnosis, Incident, IncidentEvent, IncidentSeverity};
 use crate::model::snapshot::{Inventory, Snapshot};
 
 pub const EVIDENCE_FORMAT: &str = "hardwarescope.evidence-bundle";
-pub const EVIDENCE_VERSION: u32 = 1;
+pub const EVIDENCE_VERSION: u32 = 2;
+pub const LEGACY_EVIDENCE_VERSION: u32 = 1;
+pub const CANONICALIZATION: &str = "serde-json-struct-order-v1";
+const SECTION_DOMAIN: &[u8] = b"hardwarescope.evidence.section.v2\0";
 pub const MAX_COMPRESSED_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_DECOMPRESSED_BUNDLE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_SERIES: usize = 4096;
@@ -98,6 +101,13 @@ pub struct BundleManifest {
     pub payload_bytes: u64,
     pub payload_sha256: String,
     pub privacy: PrivacySummary,
+    /// Canonicalization and per-section hashes were added in bundle version 2.
+    #[serde(default)]
+    pub canonicalization: String,
+    #[serde(default)]
+    pub section_hashes: BTreeMap<String, String>,
+    #[serde(default)]
+    pub manifest_sha256: String,
 }
 
 /// One timestamped value. `None` is an explicit gap, never zero.
@@ -618,7 +628,7 @@ impl EvidenceBundle {
         }
         let time_range = payload.time_range();
         let app_version = crate::incident::bounded_text(app_version.into());
-        let manifest = BundleManifest {
+        let mut manifest = BundleManifest {
             format: EVIDENCE_FORMAT.to_string(),
             version: EVIDENCE_VERSION,
             created_at_ms,
@@ -645,7 +655,11 @@ impl EvidenceBundle {
                     vec!["inventory".to_string()]
                 },
             },
+            canonicalization: CANONICALIZATION.to_string(),
+            section_hashes: section_hashes(&payload)?,
+            manifest_sha256: String::new(),
         };
+        manifest.manifest_sha256 = manifest_hash(&manifest)?;
         let bundle = Self { manifest, payload };
         bundle.validate()?;
         Ok(bundle)
@@ -656,7 +670,7 @@ impl EvidenceBundle {
         if self.manifest.format != EVIDENCE_FORMAT {
             return Err(EvidenceError::Format(self.manifest.format.clone()));
         }
-        if self.manifest.version != EVIDENCE_VERSION {
+        if !(LEGACY_EVIDENCE_VERSION..=EVIDENCE_VERSION).contains(&self.manifest.version) {
             return Err(EvidenceError::Version(self.manifest.version));
         }
         if self.manifest.app_version.chars().count() > 128 {
@@ -695,6 +709,26 @@ impl EvidenceBundle {
         let actual_range = self.payload.time_range();
         if actual_range != self.manifest.time_range {
             return Err(EvidenceError::Integrity);
+        }
+        if self.manifest.version >= 2 {
+            if self.manifest.canonicalization != CANONICALIZATION {
+                return Err(EvidenceError::Invalid(
+                    "unknown evidence canonicalization".to_string(),
+                ));
+            }
+            if self.manifest.section_hashes != section_hashes(&self.payload)? {
+                return Err(EvidenceError::Integrity);
+            }
+            if self.manifest.manifest_sha256.len() != 64
+                || !self
+                    .manifest
+                    .manifest_sha256
+                    .chars()
+                    .all(|character| character.is_ascii_hexdigit())
+                || manifest_hash(&self.manifest)? != self.manifest.manifest_sha256
+            {
+                return Err(EvidenceError::Integrity);
+            }
         }
         Ok(())
     }
@@ -994,6 +1028,43 @@ fn csv_cell(text: &str) -> String {
     }
 }
 
+fn section_hashes(payload: &EvidencePayload) -> Result<BTreeMap<String, String>, EvidenceError> {
+    let sections = [
+        ("inventory", serde_json::to_vec(&payload.inventory)?),
+        ("sensors", serde_json::to_vec(&payload.sensors)?),
+        ("series", serde_json::to_vec(&payload.series)?),
+        ("timeline", serde_json::to_vec(&payload.timeline)?),
+        ("incidents", serde_json::to_vec(&payload.incidents)?),
+        ("anomalies", serde_json::to_vec(&payload.anomalies)?),
+        ("correlations", serde_json::to_vec(&payload.correlations)?),
+        ("diagnoses", serde_json::to_vec(&payload.diagnoses)?),
+        ("capabilities", serde_json::to_vec(&payload.capabilities)?),
+        ("limitations", serde_json::to_vec(&payload.limitations)?),
+        ("provenance", serde_json::to_vec(&payload.provenance)?),
+    ];
+    let mut hashes = BTreeMap::new();
+    for (name, bytes) in sections {
+        let mut hasher = Sha256::new();
+        hasher.update(SECTION_DOMAIN);
+        hasher.update(name.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(&bytes);
+        let digest = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        hashes.insert(name.to_string(), digest);
+    }
+    Ok(hashes)
+}
+
+fn manifest_hash(manifest: &BundleManifest) -> Result<String, EvidenceError> {
+    let mut canonical = manifest.clone();
+    canonical.manifest_sha256.clear();
+    Ok(sha256_hex(&serde_json::to_vec(&canonical)?))
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -1071,6 +1142,56 @@ mod tests {
         let mut bundle = bundle();
         bundle.payload.series[0].points[0].value = Some(999.0);
         assert!(matches!(bundle.validate(), Err(EvidenceError::Integrity)));
+    }
+
+    #[test]
+    fn manifest_and_section_tampering_are_detected() {
+        let mut manifest_tamper = bundle();
+        manifest_tamper.manifest.app_version = "tampered".to_string();
+        assert!(matches!(
+            manifest_tamper.validate(),
+            Err(EvidenceError::Integrity)
+        ));
+
+        let mut section_tamper = bundle();
+        section_tamper.payload.series[0].points[0].value = Some(999.0);
+        // Recompute the whole-payload digest, but leave the section digest stale.
+        let payload_json = serde_json::to_vec(&section_tamper.payload).unwrap();
+        section_tamper.manifest.payload_bytes = payload_json.len() as u64;
+        section_tamper.manifest.payload_sha256 = sha256_hex(&payload_json);
+        assert!(matches!(
+            section_tamper.validate(),
+            Err(EvidenceError::Integrity)
+        ));
+
+        let mut missing = bundle();
+        missing.manifest.section_hashes.remove("series");
+        assert!(matches!(missing.validate(), Err(EvidenceError::Integrity)));
+
+        let mut unexpected = bundle();
+        unexpected
+            .manifest
+            .section_hashes
+            .insert("extra".to_string(), "0".repeat(64));
+        assert!(matches!(
+            unexpected.validate(),
+            Err(EvidenceError::Integrity)
+        ));
+    }
+
+    #[test]
+    fn legacy_version_one_bundle_is_still_accepted() {
+        let mut bundle = bundle();
+        bundle.manifest.version = LEGACY_EVIDENCE_VERSION;
+        bundle.manifest.canonicalization.clear();
+        bundle.manifest.section_hashes.clear();
+        bundle.manifest.manifest_sha256.clear();
+        let payload_json = serde_json::to_vec(&bundle.payload).unwrap();
+        bundle.manifest.payload_bytes = payload_json.len() as u64;
+        bundle.manifest.payload_sha256 = sha256_hex(&payload_json);
+        let json = serde_json::to_vec(&bundle).unwrap();
+        let imported = EvidenceBundle::from_json(&json).unwrap();
+        assert_eq!(imported.manifest.version, LEGACY_EVIDENCE_VERSION);
     }
 
     #[test]

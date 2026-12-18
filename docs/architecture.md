@@ -14,7 +14,8 @@ binary contains the GPUI workspace and the CLI dispatch.
 | Concurrency | `sampling.rs` | One worker thread, commands, bounded snapshot queue |
 | Retention & analysis | `history.rs`, `metrics.rs`, `analytics.rs`, `alerts.rs` | Ring buffers, statistics, downsampling, flattening, thresholds |
 | Investigation | `anomaly.rs`, `baseline.rs`, `incident.rs`, `investigation.rs`, `evidence.rs`, `replay.rs`, `assistant.rs` | Robust anomaly detection, operating contexts, unified evidence timeline, correlation/diagnosis, portable bundles, deterministic replay and grounded-assistant validation |
-| Persistence | `storage.rs` | Versioned SQLite schema (v7), batched recordings, incidents/evidence and continuously maintained plus explicitly rebuilt multi-resolution aggregates |
+| Hardware analysis | `topology.rs`, `health.rs`, `perf.rs` | Unified topology/capability graph, evidence-based longitudinal health profiles and comparative benchmark/telemetry reports |
+| Persistence | `storage.rs` | Versioned SQLite schema (v8), batched recordings, incidents/evidence, health profiles, benchmark telemetry links and continuously maintained plus explicitly rebuilt multi-resolution aggregates |
 | Output | `report.rs`, `benchmark.rs`, `cli.rs` | Sanitized reports, bounded workloads, headless commands including replay/evidence inspection |
 | Presentation | `app.rs`, `ui/*`, `ui_state.rs` | GPUI state and rendering; `ui/cpu_views.rs` and `ui/device_tree.rs` keep independent views out of the main page module; pure interface state |
 
@@ -35,11 +36,16 @@ or `/sys` directly.
 5. The GPUI ticker (foreground, 400 ms) drains the channel, keeps the latest snapshot, updates
    bounded histories, sensor statistics, alert evaluation, anomaly baselines and the incident
    store, and advances any active replay, then requests a redraw.
-6. Anomalies, diagnostics, correlations and alerts become evidence-bearing incident events;
-   repeated conditions merge instead of flooding the timeline.
-7. Investigation queries historical series from SQLite read-only, runs bounded correlation and
+6. Anomalies, diagnostics, correlations, alerts, power/thermal context changes, hotplug and
+   collector failures become evidence-bearing incident events; repeated conditions merge
+   instead of flooding the timeline.
+7. Inventory and snapshot data feed a bounded topology/capability graph and evidence-based
+   health profiles. Health profiles are persisted with explicit provenance and limitations.
+8. Investigation queries historical series from SQLite read-only, runs bounded correlation and
    diagnosis, and can export/import a portable evidence bundle or replay a labelled series.
-8. Rendering reads only in-memory state.
+9. Benchmark completion captures environment metadata, links to its recorded telemetry window,
+   persists the result and exposes a compatible-run comparative report.
+10. Rendering reads only in-memory state.
 
 ## Concurrency and lifecycle
 
@@ -88,6 +94,10 @@ or `/sys` directly.
 | Evidence bundles | 32 MiB compressed, 128 MiB decompressed, per-section caps |
 | Replay | 100,000 frames, 4096 metrics, 0.1x-16x speed |
 | Assistant statements | 64 statements, 2048 characters each |
+| Topology | 4096 nodes, 256-character detail fields |
+| Health profile | 256 components, 32 evidence entries each, 4 MiB JSON |
+| Historical correlation | 12 series, 2000 points each, 128 results |
+| Benchmark telemetry link | One window per persisted result; bounded report output |
 
 ## Deliberate simplifications
 

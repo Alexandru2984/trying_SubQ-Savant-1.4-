@@ -2,87 +2,109 @@
 
 ## Milestone
 
-- Target: HardwareScope **0.7.0** — offline hardware incident investigation platform.
-- Baseline: verified 0.6.0 at `30bc07c`.
-- Last committed 0.7.0 foundation: `da0c6b5`.
-- Current tree: release-preparation changes on `main` (uncommitted at checkpoint time).
+- Target: **HardwareScope 0.8.0** — native hardware diagnostics and benchmarking suite.
+- Baseline: verified 0.7.0 at `16b9671`.
+- Current tree: uncommitted 0.8.0 implementation on `main`.
+- Last known good commit: `16b9671` (0.7.0, remote CI passed).
 
-## Current status
+## Implemented in this working tree
 
-The 0.7.0 implementation is complete for the locally testable scope:
+- Unified topology graph and capability matrix (`src/topology.rs`) from kernel-reported
+  CPU/NUMA/cache/PCI/USB/GPU/storage/network/battery/sensor relationships.
+- Dedicated GPUI Topology workspace with search, filters, expandable tree,
+  details, capability matrix, JSON export and health panel.
+- Evidence-based health profiles (`src/health.rs`) with explicit provenance,
+  missing measurements, limitations and no composite score or failure prediction.
+- SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
+  recordings, incidents and aggregates remain compatible.
+- Benchmark environment capture, full-run boundaries and structured telemetry links.
+- Comparative performance reports (`src/perf.rs`) with compatibility checks,
+  environment differences, exact telemetry-window statistics and text/CSV/HTML/JSON.
+- Benchmark results link into the Investigation workspace when telemetry exists.
+- Evidence bundle v2 with domain-separated section hashes, manifest digest,
+  canonicalization id and legacy v1 import.
+- Exact per-bucket nearest-rank percentile queries from retained raw samples.
+- Anomaly events, diagnostics, correlations, power/thermal context changes,
+  collector failures and hotplug now feed the incident timeline.
 
-- robust, bounded anomaly detection and metric profiles;
-- operating-context baselines with sensitivity selection and manual reset;
-- unified incident/evidence timeline with persistence and filters;
-- historical lagged correlation and evidence-linked diagnoses;
-- SQLite schema v7 with continuously maintained 60 s aggregates, explicit background rebuilds for other resolutions, and a History workspace build action;
-- interactive Investigation workspace with synchronized multi-metric chart cursors, timeline, diagnoses, replay,
-  grounded assistant, acknowledge/resolve, and evidence bundle export/import;
-- portable, validated evidence bundles with text/JSON/CSV/HTML rendering;
-- deterministic replay with 13 labelled scenarios and detector comparison;
-- deterministic local assistant plus structured draft validation;
-- CLI `replay` and `evidence`;
-- version, lockfile, README, CHANGELOG, architecture, storage, anomaly, incident,
-  evidence, replay, local-AI, privacy and performance documentation updated.
+## Active development task
+
+Final 0.8.0 verification and release preparation:
+
+1. Run full formatting, check, Clippy, tests, GPU-feature check, docs, release build
+   and package verification.
+2. Commit and push, then verify the GitHub Actions result.
+3. Record final test counts, CI run and package hash in the checkpoint/milestone.
+4. Generate the local release archive; do not publish it.
+
+## Key files
+
+- `src/topology.rs`, `src/health.rs`, `src/perf.rs`
+- `src/anomaly.rs`, `src/baseline.rs`, `src/incident.rs`, `src/investigation.rs`
+- `src/evidence.rs`, `src/replay.rs`, `src/assistant.rs`, `src/storage.rs`
+- `src/app.rs`, `src/app/gpui_tests.rs`, `src/cli.rs`
+- `src/ui/pages/topology.rs`, `src/ui/pages/investigation.rs`,
+  `src/ui/pages/benchmarks.rs`, `src/ui/pages/analysis.rs`
+- `src/ui_state.rs`, `src/ui/assets.rs`, `src/ui/pages.rs`
+- `locales/en.json`, `locales/ro.json`
+- `docs/topology.md`, `docs/hardware-health.md`, `docs/performance-reports.md`
+
+## Architectural decisions
+
+- Topology is a bounded graph of existing inventory/snapshot data; the UI never reads sysfs.
+- Missing parent or channel relationships are omitted, never inferred from counts.
+- Health states are ordered evidence summaries, not a score. Overall state is the maximum
+  component state; `Attention` is not a failure claim.
+- SMART-derived fields stay hardware-reported; battery health stays estimated.
+- Health payloads are validated before persistence and on load.
+- Benchmark comparisons reuse `bench_suite::compare_runs`; environment differences are
+  reported separately and never silently normalized.
+- Telemetry links are structured rows, not free-text notes.
+- Evidence v2 uses established SHA-256 with domain separation and explicit section names;
+  this is integrity, not authentication.
+- Continuous aggregates maintain 60 s min/max/mean/counts; exact p95 remains a rebuild or
+  raw-sample query.
+- No ML or language-model runtime was added.
 
 ## Verified results
 
 ```text
 cargo test --locked
-  library:     425 passed, 0 failed
-  binary:       78 passed, 0 failed
+  library:     455 passed, 0 failed
+  binary:       79 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       508 passed, 0 failed
+  total:       539 passed, 0 failed
 
-cargo clippy --locked --all-targets -- -D warnings   passed
-cargo doc (RUSTDOCFLAGS=-D warnings)                 passed
-cargo build --release --locked                      passed
-cargo package --allow-dirty --locked                 packaged and verified
-GitHub Actions CI                                  passed on 98c30e0 (run 50376501472)
+cargo clippy --locked --all-targets -- -D warnings   passed before the final docs/version edits
 ```
 
-- Isolated 180 s GPUI soak: 1.75 % computed CPU average, 202.7 MiB maximum RSS,
-  zero swap, clean exit. See `docs/performance-0.7.0.md`.
-- Release archive is generated outside the repository from the final commit;
-  its SHA-256 is reported in the release report rather than embedded here
-  (embedding it would make the archive self-referential).
+The 0.7.0 baseline had 508 tests. This tree adds 31 tests.
 
-## Key files
+## Outstanding issues
 
-- `src/anomaly.rs`, `src/baseline.rs`, `src/incident.rs`
-- `src/investigation.rs`, `src/evidence.rs`, `src/replay.rs`, `src/assistant.rs`
-- `src/storage.rs`, `src/app.rs`, `src/ui/pages/investigation.rs`, `src/cli.rs`
-- `src/lib.rs`, `src/ui_state.rs`, `src/ui/assets.rs`, `src/ui/pages.rs`
-- `locales/en.json`, `locales/ro.json`
-- `docs/` (0.7.0 methodology and release documentation)
+- Final 0.8.0 Clippy/doc/release/package run and remote CI are pending.
+- Continuous p95 is unavailable; exact p95 is per-bucket or rebuild-based.
+- ECC counters, GPU engine-specific utilization, memory channel mapping and some vendor
+  telemetry remain unavailable because the kernel does not expose them through current
+  collectors.
+- Evidence hashes are not signatures.
+- No local language-model runtime is bundled.
+- Screen-reader output, real IME behavior and `MinimizeToTray` remain platform blockers.
+- Licensing remains an owner decision; no public release is authorized.
 
-## Architectural decisions
+## Next concrete steps
 
-- Additive SQLite v6/v7 migrations; existing recordings/snapshots are not rewritten.
-- Incidents are normalized into indexed tables; bounded JSON carries evidence.
-- Evidence bundles are single-document Zstandard-compressed JSON with a
-  SHA-256 payload check (integrity, not authenticity).
-- Detector baselines are keyed by operating context and capped.
-- Robust statistics are preferred; zero variance/MAD produce explicit limits.
-- No ML or language-model runtime is bundled; deterministic workflows remain whole.
-- Synthetic/replayed data is always labelled.
+1. `cargo fmt --all -- --check`
+2. `cargo clippy --locked --all-targets -- -D warnings`
+3. `cargo test --locked`
+4. `cargo check --locked --features gpu-compute --all-targets`
+5. `cargo test --locked --features gpu-compute --lib gpu_compute`
+6. `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps`
+7. `cargo build --release --locked && cargo package --locked`
+8. Commit, push, verify CI, package the local archive.
 
-## Remaining limitations
+## Acceptance criteria still open
 
-- No bundled local language model; the assistant is deterministic.
-- Correlations are not causal and have no calibrated confidence.
-- The 60 s resolution is continuous; exact p95 and other resolutions require an explicit rebuild.
-- No evidence-bundle signature.
-- Screen-reader output, real IME engine behavior and the `MinimizeToTray` window
-  call remain platform blockers.
-- No Windows/macOS/FreeBSD collectors.
-- Physical-hardware verification of the new investigation workflows was limited
-  to the isolated GPUI soak; synthetic and unit tests cover the analysis paths.
-
-## Next concrete steps for a fresh session
-
-1. Run `git status` and preserve any uncommitted release changes.
-2. Re-run the verification commands in `docs/milestone-checklist.md`.
-3. If continuing beyond 0.7.0, synchronize cursors across investigation charts,
-   add continuous aggregate maintenance, and add a signature/attestation design
-   for evidence bundles before claiming them.
+- Remote CI for the 0.8.0 commit.
+- Final package/archive verification and recorded hashes.
+- Final documentation consistency pass after CI.
