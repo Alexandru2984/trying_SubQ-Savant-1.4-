@@ -901,6 +901,10 @@ impl HardwareScopeApp {
                         &self.inventory.network,
                         &inventory.network,
                     );
+                    let usb_changes = hardwarescope::usb_state::diff_usb_devices(
+                        &self.inventory.usb_devices,
+                        &inventory.usb_devices,
+                    );
                     self.inventory = inventory;
                     self.topology = hardwarescope::topology::build(&self.inventory, &self.snapshot);
                     self.topology_at_ms = self.snapshot.sampled_at_ms;
@@ -916,6 +920,16 @@ impl HardwareScopeApp {
                                 change.interface,
                                 change.kind.slug()
                             )),
+                        });
+                        self.ingest_incident_event(change.to_incident_event(at_ms));
+                    }
+                    for change in usb_changes {
+                        let at_ms = unix_millis();
+                        self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                            at_ms,
+                            kind: hardwarescope::analytics::EventKind::Usb,
+                            text: change.summary(),
+                            metric: Some(format!("usb.{}.{}", change.topology, change.kind.slug())),
                         });
                         self.ingest_incident_event(change.to_incident_event(at_ms));
                     }

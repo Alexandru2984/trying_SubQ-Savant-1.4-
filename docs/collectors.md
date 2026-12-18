@@ -247,7 +247,9 @@ Targeted `/sys/bus/usb/devices/*` reads for devices and hubs (interfaces are ski
 manufacturer, product, vendor/product IDs, base class, USB version, negotiated speed,
 topology name, parent, driver and declared maximum power. Serial numbers are never read,
 endpoints are not accessed and no USB traffic is captured. Hotplug is reflected by an explicit
-inventory refresh.
+inventory refresh. Successive inventories are compared deterministically by topology name:
+appearance, disappearance, negotiated-speed change and driver change become evidence-bearing
+incident events with kernel-reported provenance. No event claims a cause.
 
 ## Power and battery
 

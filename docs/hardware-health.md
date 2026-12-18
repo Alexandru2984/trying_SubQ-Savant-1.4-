@@ -48,6 +48,9 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
 - **Network:** interface up/down inventory, virtual-interface count,
   error/drop counters. Link-down or errors raise attention; all-unknown link
   states stay unknown. State changes also enter the incident timeline.
+- **USB:** device/hub inventory, negotiated speed and driver availability.
+  Missing speed or driver is listed explicitly; connection and property changes
+  also enter the incident timeline.
 - **Sensors:** available, permission-restricted and total readings.
 - **Collectors:** isolated collector errors.
 

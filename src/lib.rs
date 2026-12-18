@@ -39,6 +39,7 @@ pub mod text;
 pub mod topology;
 pub mod tray;
 pub mod ui_state;
+pub mod usb_state;
 
 /// Application version as declared in `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

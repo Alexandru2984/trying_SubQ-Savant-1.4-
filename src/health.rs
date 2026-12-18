@@ -75,6 +75,7 @@ pub enum ComponentKind {
     Storage,
     Battery,
     Network,
+    Usb,
     Sensors,
     Power,
     Collector,
@@ -89,6 +90,7 @@ impl ComponentKind {
             Self::Storage => "health.component.storage",
             Self::Battery => "health.component.battery",
             Self::Network => "health.component.network",
+            Self::Usb => "health.component.usb",
             Self::Sensors => "health.component.sensors",
             Self::Power => "health.component.power",
             Self::Collector => "health.component.collector",
@@ -403,6 +405,7 @@ pub fn inspect(
     components.extend(storage_health(snapshot, smart));
     components.extend(battery_health(snapshot));
     components.push(network_health(inventory, snapshot));
+    components.push(usb_health(inventory));
     components.push(sensor_health(snapshot));
     components.extend(collector_health(snapshot));
     let mut profile = HealthProfile::new(
@@ -1165,6 +1168,50 @@ fn network_health(inventory: &Inventory, snapshot: &Snapshot) -> ComponentHealth
     component.with_state(state)
 }
 
+fn usb_health(inventory: &Inventory) -> ComponentHealth {
+    let mut component = ComponentHealth::new("usb", ComponentKind::Usb, "USB devices");
+    if inventory.usb_devices.is_empty() {
+        component.add_missing("USB device inventory");
+        return component.with_state(HealthState::Unsupported);
+    }
+    let hubs = inventory
+        .usb_devices
+        .iter()
+        .filter(|device| device.is_hub)
+        .count();
+    let with_speed = inventory
+        .usb_devices
+        .iter()
+        .filter(|device| device.speed_mbps.is_some())
+        .count();
+    let with_driver = inventory
+        .usb_devices
+        .iter()
+        .filter(|device| device.driver.is_some())
+        .count();
+    component.add_evidence(HealthEvidence::new(
+        EvidenceNature::HardwareReported,
+        "usb.device.inventory",
+        format!(
+            "{} USB device(s), {hubs} hub(s), {with_speed} with negotiated speed, {with_driver} with a driver",
+            inventory.usb_devices.len()
+        ),
+        "/sys/bus/usb/devices",
+        Availability::Available,
+    ));
+    if with_speed < inventory.usb_devices.len() {
+        component.add_missing("Negotiated USB speed for some devices");
+    }
+    if with_driver < inventory.usb_devices.len() {
+        component.add_missing("Kernel driver for some USB devices");
+    }
+    component.with_state(if with_speed == 0 {
+        HealthState::Unknown
+    } else {
+        HealthState::Healthy
+    })
+}
+
 fn sensor_health(snapshot: &Snapshot) -> ComponentHealth {
     let mut component =
         ComponentHealth::new("sensors", ComponentKind::Sensors, "Sensor availability");
@@ -1613,6 +1660,43 @@ mod tests {
                 .evidence
                 .iter()
                 .any(|evidence| evidence.metric == "network.interface.inventory")
+        );
+    }
+
+    #[test]
+    fn usb_health_is_explicit_about_inventory_and_missing_speed() {
+        let inventory = Inventory {
+            usb_devices: vec![crate::model::devices::UsbDevice {
+                topology: "1-1".to_string(),
+                speed_mbps: Some(480.0),
+                driver: Some("usbhid".to_string()),
+                ..crate::model::devices::UsbDevice::default()
+            }],
+            ..Inventory::default()
+        };
+        let profile = inspect(&inventory, &Snapshot::default(), &HashMap::new(), None);
+        assert_eq!(
+            profile.component("usb").unwrap().state,
+            HealthState::Healthy
+        );
+        assert!(
+            profile
+                .component("usb")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "usb.device.inventory")
+        );
+
+        let empty = inspect(
+            &Inventory::default(),
+            &Snapshot::default(),
+            &HashMap::new(),
+            None,
+        );
+        assert_eq!(
+            empty.component("usb").unwrap().state,
+            HealthState::Unsupported
         );
     }
 

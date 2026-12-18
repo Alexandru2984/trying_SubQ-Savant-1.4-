@@ -97,6 +97,7 @@ pub enum EventKind {
     Correlation,
     Anomaly,
     Network,
+    Usb,
 }
 
 impl EventKind {
@@ -109,6 +110,7 @@ impl EventKind {
             Self::Correlation => "correlation",
             Self::Anomaly => "anomaly",
             Self::Network => "network",
+            Self::Usb => "usb",
         }
     }
 }

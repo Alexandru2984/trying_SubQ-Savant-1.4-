@@ -35,6 +35,10 @@ database uses an independent schema version.
 - Hardware-reported NVML GPU throttle reasons with unknown-bit preservation,
   explicit unsupported states for DRM/hwmon adapters, and Topology/Health/Metrics
   integration. Throttle reasons are evidence, not automatic causal diagnosis.
+- Deterministic USB appearance, disappearance, negotiated-speed and driver-change
+  events from inventory refreshes, integrated into the incident timeline; a USB
+  health component reports inventory, hubs, missing speeds/drivers and explicit
+  unsupported state.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,
