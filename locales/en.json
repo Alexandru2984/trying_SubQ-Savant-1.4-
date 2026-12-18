@@ -674,5 +674,8 @@
   "processes.select_details": "Select a process with DETAILS",
   "cpu.frequency_residency": "Frequency residency",
   "cpu.frequency_note": "Derived from cpufreq time_in_state deltas; average across processors with valid counters. Not an effective-clock measurement.",
-  "storage.controllers": "Storage controllers"
+  "storage.controllers": "Storage controllers",
+  "timeline.title": "Local timeline",
+  "timeline.hint": "The global search field filters this timeline on this page. Events are bounded and local only.",
+  "timeline.empty": "No timeline events yet"
 }

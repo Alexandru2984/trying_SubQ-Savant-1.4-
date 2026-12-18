@@ -98,6 +98,8 @@ pub(crate) struct RecordingAnalysis {
     pub compare_summary: Option<hardwarescope::storage::MetricSummary>,
     /// The compared recording has no data for the selected metric.
     pub compare_incompatible: bool,
+    /// Visible chart interval (zoom/pan), used for exact range statistics.
+    pub visible_range: Option<(u64, u64)>,
     pub loading: bool,
     pub error: Option<String>,
     generation: u64,
@@ -278,6 +280,7 @@ pub struct HardwareScopeApp {
     pub(crate) sensor_stats: HashMap<String, Stats>,
     pub(crate) alert_engine: AlertEngine,
     pub(crate) diagnostics: DiagnosticEngine,
+    pub(crate) timeline: hardwarescope::analytics::Timeline,
     pub(crate) process_history: hardwarescope::process_history::ProcessHistoryStore,
     pub(crate) selected_process: Option<hardwarescope::model::snapshot::ProcessSample>,
     pub(crate) cgroup_info: Option<hardwarescope::platform::linux::cgroup::CgroupInfo>,
@@ -440,6 +443,7 @@ impl HardwareScopeApp {
             sensor_stats: HashMap::new(),
             alert_engine: AlertEngine::new(),
             diagnostics: DiagnosticEngine::new(),
+            timeline: hardwarescope::analytics::Timeline::new(500),
             process_history: Default::default(),
             selected_process: None,
             cgroup_info: None,
@@ -636,6 +640,22 @@ impl HardwareScopeApp {
                     );
                 }
             }
+            self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                at_ms: hardwarescope::model::unix_millis(),
+                kind: hardwarescope::analytics::EventKind::Benchmark,
+                text: format!(
+                    "Benchmark {} {}",
+                    result.workload.as_str(),
+                    if result.cancelled {
+                        "cancelled"
+                    } else if result.error.is_some() {
+                        "failed"
+                    } else {
+                        "completed"
+                    }
+                ),
+                metric: result.adapter.clone(),
+            });
             self.benchmark.results.insert(0, result);
             if self.suite_running {
                 self.start_next_suite_step();
@@ -873,12 +893,20 @@ impl HardwareScopeApp {
             std::time::Instant::now(),
             timestamp,
         );
+        for event in &events {
+            self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                at_ms: timestamp,
+                kind: hardwarescope::analytics::EventKind::Alert,
+                text: format!("{} {:.1}", event.metric.label_key(), event.value),
+                metric: Some(event.rule_id.clone()),
+            });
+        }
         self.alert_events.extend(events.iter().cloned());
 
         // Evidence-based diagnostics over the same coherent snapshot.
         let smart_values: Vec<SmartData> = self.smart.values().cloned().collect();
         let stale = unix_millis().saturating_sub(timestamp) > 3000;
-        let _ = self.diagnostics.evaluate(
+        let diagnostic_updates = self.diagnostics.evaluate(
             &DiagnosticInput {
                 snapshot: &snapshot,
                 smart: &smart_values,
@@ -887,6 +915,14 @@ impl HardwareScopeApp {
             },
             std::time::Instant::now(),
         );
+        for update in diagnostic_updates {
+            self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                at_ms: timestamp,
+                kind: hardwarescope::analytics::EventKind::Diagnostic,
+                text: format!("{} ({})", update.rule_id, update.availability.label_key()),
+                metric: Some(update.title_key.to_string()),
+            });
+        }
 
         if snapshot.process_fresh {
             self.process_history.observe(&snapshot.processes, timestamp);
@@ -1285,6 +1321,26 @@ impl HardwareScopeApp {
         }
     }
 
+    /// Exact statistics for the currently visible historical range.
+    pub(crate) fn selected_range_statistics(
+        &self,
+    ) -> Option<hardwarescope::analytics::RangeStatistics> {
+        let series = &self.analysis.series;
+        if series.is_empty() {
+            return None;
+        }
+        let selection = match self.analysis.visible_range {
+            Some((start, end)) => hardwarescope::analytics::TimeSelection::new(start, end),
+            None => hardwarescope::analytics::TimeSelection::new(
+                series.first()?.at_ms,
+                series.last()?.at_ms,
+            ),
+        };
+        Some(hardwarescope::analytics::range_statistics(
+            series, selection,
+        ))
+    }
+
     pub(crate) fn open_recording(&mut self, session_id: i64) {
         let generation = self.analysis.generation + 1;
         self.analysis = RecordingAnalysis {
@@ -1438,6 +1494,9 @@ impl HardwareScopeApp {
             ChartEvent::PanRight { full } => self.view.pan_chart(id, full.as_tuple(), 1),
             ChartEvent::ToggleFreeze { full } => self.view.toggle_chart_freeze(id, full.as_tuple()),
             ChartEvent::Reset => self.view.reset_chart(id),
+        }
+        if id.starts_with("history-analysis") {
+            self.analysis.visible_range = self.view.chart_state(id).zoom;
         }
     }
 
@@ -1781,6 +1840,12 @@ impl HardwareScopeApp {
                         engine.start_recording(session.feed());
                     }
                     self.recording = Some(session);
+                    self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                        at_ms: hardwarescope::model::unix_millis(),
+                        kind: hardwarescope::analytics::EventKind::Recording,
+                        text: format!("Recording started: {name}"),
+                        metric: None,
+                    });
                     self.status_message = self.tr("history.recording_started").to_string();
                 }
                 Err(error) => {

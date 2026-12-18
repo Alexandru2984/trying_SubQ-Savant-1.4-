@@ -63,6 +63,7 @@ fn test_app_with_inventory(
         sensor_stats: HashMap::new(),
         alert_engine: AlertEngine::new(),
         diagnostics: DiagnosticEngine::new(),
+        timeline: hardwarescope::analytics::Timeline::new(10),
         process_history: Default::default(),
         alert_events: Vec::new(),
         storage: None,
@@ -2119,5 +2120,64 @@ async fn alert_binding_can_be_cycled_from_the_interface(cx: &mut TestAppContext)
     assert_eq!(
         app.read_with(cx, |app, _| app.settings.alerts[0].sensor_id.clone()),
         None
+    );
+}
+
+#[gpui::test]
+async fn range_statistics_follow_chart_zoom(cx: &mut TestAppContext) {
+    use hardwarescope::history::SeriesPoint;
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        app.analysis.series = vec![
+            SeriesPoint {
+                at_ms: 0,
+                value: Some(1.0),
+            },
+            SeriesPoint {
+                at_ms: 100_000,
+                value: Some(5.0),
+            },
+            SeriesPoint {
+                at_ms: 200_000,
+                value: None,
+            },
+            SeriesPoint {
+                at_ms: 300_000,
+                value: Some(9.0),
+            },
+        ];
+    });
+    let full = app
+        .read_with(cx, |app, _| app.selected_range_statistics())
+        .expect("full range statistics");
+    assert_eq!(full.samples, 4);
+    assert_eq!(full.valid, 3);
+    assert_eq!(full.missing, 1);
+    assert_eq!(full.min, Some(1.0));
+    assert_eq!(full.max, Some(9.0));
+
+    app.update(cx, |app, _| {
+        app.handle_chart_event(
+            "history-analysis:test",
+            crate::ui::charts::ChartEvent::ZoomIn {
+                full: crate::ui::charts::TimeRange::new(0, 300_000),
+            },
+        );
+    });
+    let zoomed = app
+        .read_with(cx, |app, _| app.selected_range_statistics())
+        .expect("zoomed statistics");
+    assert!(
+        zoomed.samples < full.samples,
+        "zoom narrows the exact range"
+    );
+    assert!(
+        zoomed.max.unwrap_or(0.0) < full.max.unwrap()
+            || zoomed.min.unwrap_or(0.0) > full.min.unwrap(),
+        "the selection is a strict subset"
     );
 }

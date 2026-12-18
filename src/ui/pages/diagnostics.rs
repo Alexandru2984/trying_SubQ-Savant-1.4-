@@ -260,6 +260,69 @@ impl HardwareScopeApp {
             .child(changes)
     }
 
+    pub(crate) fn timeline_panel(&self, theme: &Theme) -> impl IntoElement {
+        let query = self.view.search.text.clone();
+        let events = self.timeline.search(&query);
+        let mut rows = div().flex().flex_col();
+        if events.is_empty() {
+            rows = rows.child(empty_state(theme, self.tr("timeline.empty")));
+        }
+        for event in events.into_iter().take(40) {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_size(px(9.5))
+                    .child(
+                        div()
+                            .w(px(80.0))
+                            .text_color(theme.accent)
+                            .child(event.kind.label().to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(hardwarescope::model::format_unix_ms_utc(event.at_ms)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme.text_muted)
+                            .text_ellipsis()
+                            .child(event.text.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .text_ellipsis()
+                            .child(event.metric.clone().unwrap_or_default()),
+                    ),
+            );
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("timeline.title")))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("timeline.hint")),
+            )
+            .child(rows)
+    }
+
     pub(crate) fn page_diagnostics(
         &self,
         theme: &Theme,
@@ -442,6 +505,7 @@ impl HardwareScopeApp {
                     ),
             )
             .child(list)
+            .child(self.timeline_panel(theme))
     }
 
     // --------------------------------------------------------------- Benchmarks

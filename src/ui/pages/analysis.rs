@@ -173,6 +173,43 @@ impl HardwareScopeApp {
                     cx,
                 ))
             })
+            .when_some(self.selected_range_statistics(), |this, stats| {
+                let value = |v: Option<f64>| {
+                    v.map(|v| format!("{v:.4}"))
+                        .unwrap_or_else(|| "unavailable".into())
+                };
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(section_title(theme, "Selected range (exact)"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_3()
+                                .text_size(px(9.5))
+                                .font_family(theme.mono_font.clone())
+                                .text_color(theme.text_muted)
+                                .child(format!("samples {}", stats.samples))
+                                .child(format!("valid {}", stats.valid))
+                                .child(format!("missing {}", stats.missing))
+                                .child(format!("min {}", value(stats.min)))
+                                .child(format!("max {}", value(stats.max)))
+                                .child(format!("mean {}", value(stats.mean)))
+                                .child(format!("median {}", value(stats.median)))
+                                .child(format!("p95 {}", value(stats.p95)))
+                                .child(format!("p99 {}", value(stats.p99))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(theme.text_faint)
+                                .child("Zoom or pan the chart to change the selection."),
+                        ),
+                )
+            })
             .when_some(analysis.summary.clone(), |this, summary| {
                 this.child(
                     div()
