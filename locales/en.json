@@ -682,5 +682,13 @@
   "timeline.empty": "No timeline events yet",
   "memory.devices": "Memory devices",
   "sensors.discovery": "Sensor sources and freshness",
-  "history.multi_comparison": "Multi-recording comparison"
+  "history.multi_comparison": "Multi-recording comparison",
+  "compact.title": "Compact window metrics",
+  "compact.cpu": "CPU",
+  "compact.gpu": "GPU",
+  "compact.memory": "RAM",
+  "compact.network": "Network",
+  "compact.storage": "Storage",
+  "compact.battery": "Battery",
+  "compact.none": "No metrics selected for the compact window"
 }

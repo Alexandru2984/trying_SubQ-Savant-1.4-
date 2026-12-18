@@ -3250,6 +3250,17 @@ impl HardwareScopeApp {
         self.persist();
     }
 
+    pub(crate) fn toggle_compact_metric(&mut self, metric: hardwarescope::config::CompactMetric) {
+        let metrics = &mut self.settings.compact_metrics;
+        if let Some(index) = metrics.iter().position(|value| *value == metric) {
+            metrics.remove(index);
+        } else {
+            metrics.push(metric);
+        }
+        self.settings.validate();
+        self.persist();
+    }
+
     pub(crate) fn toggle_alert(&mut self, index: usize) {
         if let Some(rule) = self.settings.alerts.get_mut(index) {
             rule.enabled = !rule.enabled;

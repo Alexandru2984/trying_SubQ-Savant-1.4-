@@ -682,5 +682,13 @@
   "timeline.empty": "Încă nu există evenimente",
   "memory.devices": "Module de memorie",
   "sensors.discovery": "Surse și prospețime senzori",
-  "history.multi_comparison": "Comparație între mai multe înregistrări"
+  "history.multi_comparison": "Comparație între mai multe înregistrări",
+  "compact.title": "Metricile ferestrei compacte",
+  "compact.cpu": "CPU",
+  "compact.gpu": "GPU",
+  "compact.memory": "RAM",
+  "compact.network": "Rețea",
+  "compact.storage": "Stocare",
+  "compact.battery": "Baterie",
+  "compact.none": "Nicio metrică selectată pentru fereastra compactă"
 }

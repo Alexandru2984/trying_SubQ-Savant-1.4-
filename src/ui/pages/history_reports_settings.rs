@@ -848,6 +848,23 @@ impl HardwareScopeApp {
                 self.tr("settings.threshold_note"),
             ))
             .child(self.panel_with(theme, "common.settings", None, rows))
+            .child(self.panel_with(theme, "compact.title", None, {
+                let mut chips = div().flex().flex_wrap().gap_2();
+                for metric in hardwarescope::config::CompactMetric::ALL {
+                    let active = self.settings.compact_metrics.contains(&metric);
+                    chips = chips.child(tagged_chip(
+                        theme,
+                        self.tr(metric.label_key()),
+                        format!("compact-metric-{}", metric.slug()),
+                        active,
+                        cx.listener(move |app, _, _, cx| {
+                            app.toggle_compact_metric(metric);
+                            cx.notify();
+                        }),
+                    ));
+                }
+                chips
+            }))
             .child(
                 self.panel_with(
                     theme,

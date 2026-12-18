@@ -324,6 +324,55 @@ impl DataUnit {
     }
 }
 
+/// Metrics selectable for the compact monitoring window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactMetric {
+    Cpu,
+    Gpu,
+    Memory,
+    Network,
+    Storage,
+    Battery,
+}
+
+impl CompactMetric {
+    pub const ALL: [Self; 6] = [
+        Self::Cpu,
+        Self::Gpu,
+        Self::Memory,
+        Self::Network,
+        Self::Storage,
+        Self::Battery,
+    ];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+            Self::Memory => "memory",
+            Self::Network => "network",
+            Self::Storage => "storage",
+            Self::Battery => "battery",
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Cpu => "compact.cpu",
+            Self::Gpu => "compact.gpu",
+            Self::Memory => "compact.memory",
+            Self::Network => "compact.network",
+            Self::Storage => "compact.storage",
+            Self::Battery => "compact.battery",
+        }
+    }
+}
+
+fn default_compact_metrics() -> Vec<CompactMetric> {
+    CompactMetric::ALL.to_vec()
+}
+
 /// All persisted preferences with safe defaults.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -344,6 +393,9 @@ pub struct Settings {
     pub dashboard_pinned: Vec<DashboardCard>,
     pub dashboard_density: DashboardDensity,
     pub chart_window: ChartWindow,
+    /// Metrics shown in the compact window (empty hides all).
+    #[serde(default = "default_compact_metrics")]
+    pub compact_metrics: Vec<CompactMetric>,
     /// Named dashboard workspaces; at least one always exists.
     /// Field-level default (not the container default) so an older profile
     /// without this key migrates from its live dashboard configuration.
@@ -393,6 +445,7 @@ impl Default for Settings {
             dashboard_pinned: Vec::new(),
             dashboard_density: DashboardDensity::Comfortable,
             chart_window: ChartWindow::S60,
+            compact_metrics: default_compact_metrics(),
             workspaces: Vec::new(),
             active_workspace: 0,
             recording_enabled: false,
@@ -484,6 +537,10 @@ impl Settings {
             workspace.name = name;
         }
         self.active_workspace = self.active_workspace.min(self.workspaces.len() - 1);
+        let mut seen_metrics = std::collections::HashSet::new();
+        self.compact_metrics
+            .retain(|metric| seen_metrics.insert(*metric));
+        self.compact_metrics.truncate(CompactMetric::ALL.len());
         self.benchmark_suites
             .retain(|suite| suite.validate().is_ok());
         self.benchmark_suites

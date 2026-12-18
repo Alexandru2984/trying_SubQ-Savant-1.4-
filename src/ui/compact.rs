@@ -80,6 +80,48 @@ impl Render for CompactWindow {
             .first()
             .and_then(|battery| battery.capacity_percent);
 
+        let mut rows = div().flex().flex_col().gap_1();
+        if app.settings.compact_metrics.is_empty() {
+            rows = rows.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(app.tr("compact.none")),
+            );
+        }
+        for metric in app.settings.compact_metrics.iter().copied() {
+            use hardwarescope::config::CompactMetric;
+            let (value, color) = match metric {
+                CompactMetric::Cpu => (
+                    format!(
+                        "{} · {}",
+                        percent(app.snapshot.cpu.total_usage_percent),
+                        app.temperature_text(cpu_temperature)
+                    ),
+                    theme.chart_cpu,
+                ),
+                CompactMetric::Gpu => (
+                    format!(
+                        "{} · {}",
+                        percent(gpu.and_then(|sample| sample.utilization_percent)),
+                        app.temperature_text(gpu.and_then(|sample| sample.temperature_c))
+                    ),
+                    theme.chart_gpu,
+                ),
+                CompactMetric::Memory => (percent(memory), theme.chart_memory),
+                CompactMetric::Network => {
+                    (format!("↓ {} ↑ {}", rate(rx), rate(tx)), theme.chart_rx)
+                }
+                CompactMetric::Storage => (percent(app.storage_utilization()), theme.chart_disk),
+                CompactMetric::Battery => (percent(battery), theme.warning),
+            };
+            rows = rows.child(compact_row(
+                &theme,
+                app.tr(metric.label_key()),
+                value,
+                color,
+            ));
+        }
         div()
             .size_full()
             .flex()
@@ -112,49 +154,6 @@ impl Render for CompactWindow {
                         }),
                     )),
             )
-            .child(compact_row(
-                &theme,
-                "CPU",
-                format!(
-                    "{} · {}",
-                    percent(app.snapshot.cpu.total_usage_percent),
-                    app.temperature_text(cpu_temperature)
-                ),
-                theme.chart_cpu,
-            ))
-            .child(compact_row(
-                &theme,
-                "GPU",
-                format!(
-                    "{} · {}",
-                    percent(gpu.and_then(|sample| sample.utilization_percent)),
-                    app.temperature_text(gpu.and_then(|sample| sample.temperature_c))
-                ),
-                theme.chart_gpu,
-            ))
-            .child(compact_row(
-                &theme,
-                "RAM",
-                percent(memory),
-                theme.chart_memory,
-            ))
-            .child(compact_row(
-                &theme,
-                "NET",
-                format!("↓ {} ↑ {}", rate(rx), rate(tx)),
-                theme.chart_rx,
-            ))
-            .child(compact_row(
-                &theme,
-                "STORAGE",
-                percent(app.storage_utilization()),
-                theme.chart_disk,
-            ))
-            .child(compact_row(
-                &theme,
-                "BATTERY",
-                percent(battery),
-                theme.warning,
-            ))
+            .child(rows)
     }
 }

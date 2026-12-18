@@ -2237,3 +2237,31 @@ async fn sensor_chip_filter_narrows_the_table_from_the_ui(cx: &mut TestAppContex
         2
     );
 }
+
+#[gpui::test]
+async fn compact_metrics_can_be_selected_in_settings(cx: &mut TestAppContext) {
+    use hardwarescope::config::CompactMetric;
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-SET");
+    assert!(app.read_with(cx, |app, _| {
+        app.settings
+            .compact_metrics
+            .contains(&CompactMetric::Network)
+    }));
+    click(cx, "compact-metric-network");
+    assert!(!app.read_with(cx, |app, _| {
+        app.settings
+            .compact_metrics
+            .contains(&CompactMetric::Network)
+    }));
+    click(cx, "compact-metric-network");
+    assert!(app.read_with(cx, |app, _| {
+        app.settings
+            .compact_metrics
+            .contains(&CompactMetric::Network)
+    }));
+}
