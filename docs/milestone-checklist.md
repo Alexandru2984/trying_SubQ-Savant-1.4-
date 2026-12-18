@@ -1,7 +1,7 @@
 # Milestone checklist
 
-HardwareScope **0.5.0** on `main`. This is the single completion matrix: every gate is
-marked with its actual status and the evidence that supports it. Version remains 0.5.0.
+HardwareScope **0.6.0** on `main`. This is the single completion matrix: every gate is
+marked with its actual status and the evidence that supports it. Version remains 0.6.0.
 
 ## Project state
 
@@ -116,3 +116,27 @@ implementation work recorded in this matrix.
   `app/gpui_tests.rs`.
 - No testable implementation gap is recorded as open. The remaining items are the platform
   blockers below.
+
+## 0.6.0 verification
+
+- Version: `0.6.0` (`Cargo.toml`).
+- Local suite: 410 tests (334 library + 74 binary + 2 integration), zero failures.
+- `cargo fmt --check`, Clippy (default and `gpu-compute`), `cargo doc` with `-D warnings`,
+  Release build and native startup (430 ms to first telemetry) passed on the 0.6.0 tree.
+- GPU tests: 6 passed, 2 intentionally ignored (physical adapter required).
+- Bounded three-minute ordinary-monitoring soak on an isolated profile:
+
+| Measurement | 0.5 baseline | 0.6.0 |
+| --- | --- | --- |
+| CPU average / peak | 0.91 % / 3 % | 1.07 % / 3 % |
+| RSS first / steady | ~198 MiB | 197.8 / 198.7 MiB |
+| Threads | 53 | 54 |
+| Descriptors | 78 | 79 |
+| Disk writes / database growth | 0 B | 0 B |
+
+The extra thread and descriptor are consistent with the inotify hotplug monitor. A single
+bounded run supports neither an optimization nor a regression claim.
+- 0.6.0 additions: cgroup v2 metrics, process tree and I/O rates, event-driven discovery,
+  storage-controller and SMBIOS memory-device inventory, frequency residency, power/thermal
+  history, analytics range statistics and timeline, sensor source inspector, benchmark
+  variability, alert sensor bindings.

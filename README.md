@@ -18,7 +18,7 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.5.0
+## Implemented in 0.6.0
 
 | Area | What is implemented |
 | --- | --- |
@@ -41,9 +41,9 @@ and privacy-conscious diagnostic reports.
 | Benchmarks | CPU integer/float/FNV-1a/SHA-256, memory copy/latency, sequential and random 4 KiB storage with latency percentiles (p50/p95/p99), Zstandard compression/decompression with round-trip verification; explicit start, progress, cancellation, aggregate memory limits, persisted results reloaded after restart, CSV/JSON export |
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 367 automated tests (297 library + 68 binary + 2 integration), including 51 entity-level tests in the official GPUI TestAppContext harness (interaction and state assertions), covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state and localization |
+| Tests | 410 automated tests (334 library + 74 binary + 2 integration), including 57 entity-level tests in the official GPUI TestAppContext harness (interaction and state assertions), covering parsers, calculations, CPU/memory diagnostics, storage lifecycle, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state and localization |
 
-> **0.5.0 status:** this is a stabilized milestone on Linux. The completion matrix in
+> **0.6.0 status:** this is a stabilized milestone on Linux. The completion matrix in
 > [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with its evidence.
 > Screen-reader output, real input-method-engine behavior and the `MinimizeToTray` window call
 > cannot be verified in this environment (no GPUI test API, no IME engine, no

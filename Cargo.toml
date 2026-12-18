@@ -1,6 +1,6 @@
 [package]
 name = "hardwarescope"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Native hardware monitoring, diagnostics and benchmarking for Linux"

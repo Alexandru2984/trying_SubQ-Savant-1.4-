@@ -31,6 +31,16 @@ availability reporting. The following items are deliberately deferred.
 - Source split of CPU views and device-tree helpers.
 - Expanded real GPUI interaction tests.
 
+## Completed in 0.6.0
+
+- Process tree with parent IDs and per-process I/O rates; cgroup v2 memory, throttling, I/O and pressure.
+- Event-driven device discovery through a bounded inotify monitor with debounce and a periodic fallback.
+- Storage-controller and SMBIOS memory-device inventory, with explicit permission/unsupported states.
+- Frequency residency, power-domain and battery history, and throttle evidence correlated with temperature and power.
+- Analytics range statistics, a bounded searchable timeline, and sensor source/freshness inspection with chip filtering.
+- Benchmark variability statistics, repeated suites and alert bindings to concrete sensors.
+- Further module splits and a 30-minute ordinary-monitoring soak with a stable resource profile.
+
 ## Near term
 
 

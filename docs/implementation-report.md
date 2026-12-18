@@ -195,3 +195,25 @@ manifests are treated as untrusted and bounded.
   woken for development verification.
 - Real SMART values require root; only the permission-restricted path is verified.
 - Project licensing is undecided; no license has been selected and no installer is published.
+
+## 0.6.0
+
+Version 0.6.0 keeps the architecture and user data of 0.5.0 and adds advanced Linux
+observability: cgroup v2 per process, process tree and I/O rates, event-driven device discovery,
+storage-controller and SMBIOS memory-device inventory, frequency residency, power/thermal
+history, analytics range statistics with a bounded searchable timeline, sensor source/freshness
+inspection, benchmark variability and alert bindings to concrete sensors.
+
+Verification on the 0.6.0 tree: 410 tests (334 library + 74 binary + 2 integration), Clippy clean
+with and without `gpu-compute`, documentation clean under `-D warnings`, Release build, and
+native startup with first telemetry at 430 ms.
+
+Three-minute isolated-profile soak versus the 0.5 baseline: CPU 1.07 % average (baseline
+0.91 %) with the same 3 % peak, RSS 197.8 → 198.7 MiB, threads 53 → 54, descriptors 78 → 79,
+zero disk writes and zero database growth in both. The small thread/descriptor increase is
+consistent with the inotify monitor; no optimization or regression is claimed from one run.
+
+Remaining partial workstreams and accepted blockers: deeper multiple-recording timeline
+analysis, full benchmark warm-up methodology, further native UX polish, and the documented
+platform limits for screen-reader output, real input-method engines and the `MinimizeToTray`
+window call in `TestPlatform`.
