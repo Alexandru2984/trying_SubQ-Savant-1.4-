@@ -625,6 +625,95 @@ impl HardwareScopeApp {
                 }
                 rows
             })
+            .child(
+                div()
+                    .mt_2()
+                    .child(section_title(theme, self.tr("memory.devices"))),
+            )
+            .child({
+                let mut rows = div().flex().flex_col();
+                if self.inventory.memory_devices.devices.is_empty() {
+                    rows = rows.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(format!(
+                                "{} ({})",
+                                self.tr("common.unavailable"),
+                                self.inventory.memory_devices.availability
+                            )),
+                    );
+                }
+                for device in self.inventory.memory_devices.devices.iter().take(16) {
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .w(px(110.0))
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(10.0))
+                                    .text_color(theme.accent)
+                                    .child(device.slot.clone().unwrap_or_else(|| "slot?".into())),
+                            )
+                            .child(
+                                div()
+                                    .w(px(90.0))
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text)
+                                    .child(
+                                        device
+                                            .size_bytes
+                                            .map(|v| Unit::Bytes.format(v as f64))
+                                            .unwrap_or_else(|| "unavailable".into()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(80.0))
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_muted)
+                                    .child(device.memory_type.clone().unwrap_or_default()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(70.0))
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_faint)
+                                    .child(device.form_factor.clone().unwrap_or_default()),
+                            )
+                            .child(
+                                div()
+                                    .w(px(90.0))
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_faint)
+                                    .child(
+                                        device
+                                            .speed_mt_s
+                                            .map(|v| format!("{v} MT/s"))
+                                            .unwrap_or_default(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_muted)
+                                    .text_ellipsis()
+                                    .child(device.manufacturer.clone().unwrap_or_default()),
+                            )
+                            .child(availability_badge(theme, device.availability)),
+                    );
+                }
+                rows
+            })
     }
 
     // ----------------------------------------------------------------- Storage

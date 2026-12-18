@@ -105,6 +105,8 @@ fn sanitized_inventory(inventory: &Inventory) -> serde_json::Value {
         "pci_devices": inventory.pci_devices.len(),
         "usb_devices": inventory.usb_devices.len(),
         "storage_controllers": inventory.storage_controllers.len(),
+        "memory_devices": inventory.memory_devices.devices.len(),
+        "memory_devices_availability": inventory.memory_devices.availability.as_str(),
         "uptime_s": inventory.uptime_s,
     })
 }
@@ -213,6 +215,11 @@ fn print_inventory(json: bool) {
     println!(
         "Storage controllers: {}",
         inventory.storage_controllers.len()
+    );
+    println!(
+        "Memory devices: {} ({})",
+        inventory.memory_devices.devices.len(),
+        inventory.memory_devices.availability
     );
     println!(
         "Uptime: {}",

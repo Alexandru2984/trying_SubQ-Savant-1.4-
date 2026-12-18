@@ -57,6 +57,7 @@ pub fn collect_inventory() -> Inventory {
             usb_devices: crate::platform::linux::usb::collect_usb_devices(),
             storage_controllers:
                 crate::platform::linux::storage_controllers::collect_storage_controllers(),
+            memory_devices: crate::platform::linux::dmi_memory::collect_memory_devices(),
             thermal_limits: crate::platform::linux::sensors::collect_thermal_limits_from(
                 std::path::Path::new("/sys/class/thermal"),
             ),

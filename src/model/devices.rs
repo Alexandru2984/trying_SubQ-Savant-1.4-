@@ -146,3 +146,23 @@ pub struct StorageController {
     pub speed: Option<String>,
     pub availability: Availability,
 }
+
+/// One SMBIOS memory module. Unique identifiers are intentionally absent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryDevice {
+    pub slot: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub form_factor: Option<String>,
+    pub memory_type: Option<String>,
+    pub speed_mt_s: Option<u32>,
+    pub configured_speed_mt_s: Option<u32>,
+    pub manufacturer: Option<String>,
+    pub availability: Availability,
+}
+
+/// Memory-device inventory plus the overall access state.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DmiMemoryInventory {
+    pub devices: Vec<MemoryDevice>,
+    pub availability: Availability,
+}

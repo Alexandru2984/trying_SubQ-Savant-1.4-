@@ -4,7 +4,7 @@
 //! Optional numeric fields mean "unavailable", never zero. Static strings are
 //! `Option<String>` because a property may simply not exist on a device.
 
-use super::devices::{PciDevice, StorageController, UsbDevice};
+use super::devices::{DmiMemoryInventory, PciDevice, StorageController, UsbDevice};
 use super::{Availability, Unit};
 use serde::{Deserialize, Serialize};
 
@@ -600,6 +600,7 @@ pub struct Inventory {
     pub pci_devices: Vec<PciDevice>,
     pub usb_devices: Vec<UsbDevice>,
     pub storage_controllers: Vec<StorageController>,
+    pub memory_devices: DmiMemoryInventory,
     pub thermal_limits: Vec<ThermalLimit>,
     pub errors: Vec<CollectorError>,
 }
