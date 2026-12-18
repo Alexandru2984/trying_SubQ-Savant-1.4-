@@ -681,5 +681,6 @@
   "timeline.hint": "The global search field filters this timeline on this page. Events are bounded and local only.",
   "timeline.empty": "No timeline events yet",
   "memory.devices": "Memory devices",
-  "sensors.discovery": "Sensor sources and freshness"
+  "sensors.discovery": "Sensor sources and freshness",
+  "history.multi_comparison": "Multi-recording comparison"
 }

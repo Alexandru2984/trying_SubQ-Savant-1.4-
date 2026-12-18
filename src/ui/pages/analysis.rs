@@ -249,6 +249,63 @@ impl HardwareScopeApp {
                         )),
                 )
             })
+            .when(analysis.compare_session_id.is_some(), |this| {
+                let recordings = vec![
+                    (session, analysis.series.clone()),
+                    (
+                        analysis.compare_session_id.unwrap_or(0),
+                        analysis.compare_series.clone(),
+                    ),
+                ];
+                let stats = hardwarescope::analytics::compare_recordings(&recordings, None);
+                let differences = hardwarescope::analytics::differences_from_baseline(&stats);
+                let mut rows = div().flex().flex_col().gap_1();
+                for (entry, difference) in stats.iter().zip(differences.iter()) {
+                    let value =
+                        |v: Option<f64>| v.map(|v| format!("{v:.3}")).unwrap_or_else(|| "-".into());
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .text_size(px(9.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(
+                                div()
+                                    .w(px(60.0))
+                                    .text_color(theme.accent)
+                                    .child(format!("#{}", entry.recording_id)),
+                            )
+                            .child(format!("min {}", value(entry.stats.min)))
+                            .child(format!("max {}", value(entry.stats.max)))
+                            .child(format!("mean {}", value(entry.stats.mean)))
+                            .child(format!("p95 {}", value(entry.stats.p95)))
+                            .child(format!(
+                                "Δmean {}",
+                                difference
+                                    .mean_percent
+                                    .map(|v| format!("{v:+.1} %"))
+                                    .unwrap_or_else(|| "-".into())
+                            ))
+                            .child(format!(
+                                "Δmax {}",
+                                difference
+                                    .max_absolute
+                                    .map(|v| format!("{v:+.3}"))
+                                    .unwrap_or_else(|| "-".into())
+                            )),
+                    );
+                }
+                this.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(section_title(theme, self.tr("history.multi_comparison")))
+                        .child(rows),
+                )
+            })
             .child(
                 div()
                     .flex()

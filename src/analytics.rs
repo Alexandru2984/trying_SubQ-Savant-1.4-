@@ -177,6 +177,85 @@ impl Timeline {
     }
 }
 
+/// Maximum recordings compared at once.
+pub const MAX_COMPARED_RECORDINGS: usize = 4;
+
+/// Exact statistics for one recording.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordingStatistics {
+    pub recording_id: i64,
+    pub stats: RangeStatistics,
+}
+
+/// Per-recording statistics over a synchronized selection (or each
+/// recording's own full range when no selection is given). Bounded to
+/// [`MAX_COMPARED_RECORDINGS`].
+pub fn compare_recordings(
+    recordings: &[(i64, Vec<SeriesPoint>)],
+    selection: Option<TimeSelection>,
+) -> Vec<RecordingStatistics> {
+    recordings
+        .iter()
+        .take(MAX_COMPARED_RECORDINGS)
+        .map(|(recording_id, points)| {
+            let range = selection.unwrap_or_else(|| match (points.first(), points.last()) {
+                (Some(first), Some(last)) => TimeSelection::new(first.at_ms, last.at_ms),
+                _ => TimeSelection::new(0, 0),
+            });
+            RecordingStatistics {
+                recording_id: *recording_id,
+                stats: range_statistics(points, range),
+            }
+        })
+        .collect()
+}
+
+/// Difference of one recording against the first (baseline).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordingDifference {
+    pub recording_id: i64,
+    /// Set only for recordings other than the baseline.
+    pub baseline_id: Option<i64>,
+    pub mean_absolute: Option<f64>,
+    pub mean_percent: Option<f64>,
+    pub max_absolute: Option<f64>,
+}
+
+/// Compare every recording with the first one. Missing values stay `None`.
+pub fn differences_from_baseline(stats: &[RecordingStatistics]) -> Vec<RecordingDifference> {
+    let Some(baseline) = stats.first() else {
+        return Vec::new();
+    };
+    stats
+        .iter()
+        .map(|entry| {
+            let mean_absolute = entry
+                .stats
+                .mean
+                .zip(baseline.stats.mean)
+                .map(|(value, base)| value - base);
+            let mean_percent = entry
+                .stats
+                .mean
+                .zip(baseline.stats.mean)
+                .and_then(|(value, base)| (base != 0.0).then_some((value - base) / base * 100.0));
+            let max_absolute = entry
+                .stats
+                .max
+                .zip(baseline.stats.max)
+                .map(|(value, base)| value - base);
+            RecordingDifference {
+                recording_id: entry.recording_id,
+                baseline_id: (entry.recording_id != baseline.recording_id)
+                    .then_some(baseline.recording_id),
+                mean_absolute,
+                mean_percent,
+                max_absolute,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +320,49 @@ mod tests {
         assert_eq!(stats.p95, Some(95.0));
         assert_eq!(stats.p99, Some(99.0));
         assert_eq!(stats.median, Some(50.0));
+    }
+
+    #[test]
+    fn multi_recording_statistics_are_bounded_and_exact() {
+        let recordings = vec![
+            (1, vec![point(0, Some(1.0)), point(100, Some(3.0))]),
+            (2, vec![point(0, Some(2.0)), point(100, None)]),
+            (3, vec![point(0, Some(4.0)), point(100, Some(6.0))]),
+            (4, vec![point(0, Some(8.0))]),
+            (5, vec![point(0, Some(100.0))]),
+        ];
+        let stats = compare_recordings(&recordings, Some(TimeSelection::new(0, 100)));
+        assert_eq!(stats.len(), MAX_COMPARED_RECORDINGS, "bounded");
+        assert_eq!(stats[0].recording_id, 1);
+        assert_eq!(stats[0].stats.mean, Some(2.0));
+        assert_eq!(stats[1].stats.valid, 1);
+        assert_eq!(stats[1].stats.missing, 1);
+        assert_eq!(stats[2].stats.mean, Some(5.0));
+
+        // Without an explicit selection each recording uses its own range.
+        let own = compare_recordings(&recordings[..2], None);
+        assert_eq!(own[0].stats.samples, 2);
+
+        let differences = differences_from_baseline(&stats);
+        assert_eq!(differences[0].baseline_id, None);
+        assert_eq!(differences[1].baseline_id, Some(1));
+        assert_eq!(differences[1].mean_absolute, Some(0.0));
+        assert_eq!(differences[2].mean_absolute, Some(3.0));
+        assert_eq!(differences[2].mean_percent, Some(150.0));
+        assert_eq!(differences[2].max_absolute, Some(3.0));
+
+        // Zero baseline -> no percentage, absolute difference remains.
+        let zero = compare_recordings(
+            &[
+                (10, vec![point(0, Some(0.0))]),
+                (11, vec![point(0, Some(5.0))]),
+            ],
+            None,
+        );
+        let differences = differences_from_baseline(&zero);
+        assert_eq!(differences[1].mean_percent, None);
+        assert_eq!(differences[1].mean_absolute, Some(5.0));
+        assert!(differences_from_baseline(&[]).is_empty());
     }
 
     #[test]
