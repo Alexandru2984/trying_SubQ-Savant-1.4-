@@ -171,6 +171,9 @@ pub(crate) enum PaletteAction {
     ToggleLanguage,
     GenerateReport,
     SelectWorkspace(usize),
+    OpenRecordingConfiguration,
+    OpenBenchmarkConfiguration,
+    ResetSensorStatistics,
 }
 
 #[derive(Debug, Clone)]
@@ -1173,6 +1176,18 @@ impl HardwareScopeApp {
                 action: PaletteAction::SelectWorkspace(index),
             });
         }
+        commands.push(PaletteCommand {
+            label: self.tr("palette.open_recording").to_string(),
+            action: PaletteAction::OpenRecordingConfiguration,
+        });
+        commands.push(PaletteCommand {
+            label: self.tr("palette.open_benchmarks").to_string(),
+            action: PaletteAction::OpenBenchmarkConfiguration,
+        });
+        commands.push(PaletteCommand {
+            label: self.tr("palette.reset_sensors").to_string(),
+            action: PaletteAction::ResetSensorStatistics,
+        });
         commands
     }
 
@@ -1193,6 +1208,9 @@ impl HardwareScopeApp {
             PaletteAction::ToggleLanguage => self.cycle_language(),
             PaletteAction::GenerateReport => self.generate_report(),
             PaletteAction::SelectWorkspace(index) => self.select_workspace(index),
+            PaletteAction::OpenRecordingConfiguration => self.navigate(Page::History),
+            PaletteAction::OpenBenchmarkConfiguration => self.navigate(Page::Benchmarks),
+            PaletteAction::ResetSensorStatistics => self.reset_sensor_stats(),
         }
         self.close_command_palette();
     }

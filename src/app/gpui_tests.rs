@@ -635,6 +635,12 @@ async fn command_palette_executes_real_actions(cx: &mut TestAppContext) {
     assert!(app.read_with(cx, |app, _| app.view.command_palette_open));
     cx.simulate_keystrokes("escape");
     assert!(!app.read_with(cx, |app, _| app.view.command_palette_open));
+
+    // A configuration command navigates to the real workspace.
+    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_input("benchmark configuration");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Benchmarks);
 }
 
 #[gpui::test]

@@ -702,5 +702,8 @@
   "recommendation.battery": "This is an estimate of capacity loss; consider vendor diagnostics. No charging behavior is changed.",
   "recommendation.stale": "The underlying data is stale; treat this observation as uncertain and refresh before acting.",
   "recommendation.unavailable": "The underlying data is unavailable; no action is recommended from this observation.",
-  "history.storage_unavailable": "Local storage is unavailable; recordings cannot be listed."
+  "history.storage_unavailable": "Local storage is unavailable; recordings cannot be listed.",
+  "palette.open_recording": "Open recording configuration",
+  "palette.open_benchmarks": "Open benchmark configuration",
+  "palette.reset_sensors": "Reset sensor statistics"
 }

@@ -702,5 +702,8 @@
   "recommendation.battery": "Este o estimare a pierderii de capacitate; luați în considerare diagnosticarea de la producător. Comportamentul de încărcare nu este modificat.",
   "recommendation.stale": "Datele de bază sunt învechite; tratați observația ca incertă și reîmprospătați înainte de a acționa.",
   "recommendation.unavailable": "Datele de bază sunt indisponibile; nu se recomandă nicio acțiune din această observație.",
-  "history.storage_unavailable": "Stocarea locală este indisponibilă; înregistrările nu pot fi listate."
+  "history.storage_unavailable": "Stocarea locală este indisponibilă; înregistrările nu pot fi listate.",
+  "palette.open_recording": "Deschide configurarea înregistrării",
+  "palette.open_benchmarks": "Deschide configurarea benchmark-urilor",
+  "palette.reset_sensors": "Resetează statisticile senzorilor"
 }
