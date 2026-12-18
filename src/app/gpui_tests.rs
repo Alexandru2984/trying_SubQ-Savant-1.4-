@@ -63,6 +63,10 @@ fn test_app_with_inventory(
         sensor_stats: HashMap::new(),
         alert_engine: AlertEngine::new(),
         diagnostics: DiagnosticEngine::new(),
+        anomaly_monitor: hardwarescope::anomaly::AnomalyMonitor::new(8),
+        context_tracker: hardwarescope::baseline::ContextTracker::new(),
+        incident_store: hardwarescope::incident::IncidentStore::new(8),
+        investigation: InvestigationUi::new(),
         timeline: hardwarescope::analytics::Timeline::new(10),
         active_correlations: std::collections::HashSet::new(),
         process_history: Default::default(),
@@ -2320,6 +2324,46 @@ async fn correlations_enter_the_timeline_once_while_active(cx: &mut TestAppConte
     });
     let events = app.read_with(cx, |app, _| app.timeline.search("correlation").len());
     assert_eq!(events, 1, "the active correlation is not duplicated");
+}
+
+#[gpui::test]
+async fn investigation_workspace_opens_and_acknowledges(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-INV");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.page),
+        Page::Investigation
+    );
+
+    let incident_id = app.update(cx, |app, cx| {
+        let change = app.incident_store.ingest(
+            hardwarescope::incident::IncidentEvent::new(
+                1_000,
+                hardwarescope::incident::EventCategory::Thermal,
+                hardwarescope::incident::IncidentSeverity::Warning,
+                "investigation.event.thermal",
+                hardwarescope::incident::Provenance::live("test"),
+            )
+            .with_component("cpu0"),
+        );
+        app.select_incident(&change.incident_id);
+        cx.notify();
+        change.incident_id
+    });
+    cx.run_until_parked();
+    click(cx, "inv-ack");
+    assert_eq!(
+        app.read_with(cx, |app, _| {
+            app.incident_store
+                .get(&incident_id)
+                .map(|incident| incident.status)
+        }),
+        Some(hardwarescope::incident::ResolutionStatus::Acknowledged)
+    );
 }
 
 #[gpui::test]

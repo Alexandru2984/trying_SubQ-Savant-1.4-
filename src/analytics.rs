@@ -95,6 +95,7 @@ pub enum EventKind {
     Benchmark,
     Recording,
     Correlation,
+    Anomaly,
 }
 
 impl EventKind {
@@ -105,6 +106,7 @@ impl EventKind {
             Self::Benchmark => "benchmark",
             Self::Recording => "recording",
             Self::Correlation => "correlation",
+            Self::Anomaly => "anomaly",
         }
     }
 }

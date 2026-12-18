@@ -24,9 +24,14 @@ use hardwarescope::config::{
     Language, Settings, ThemePreference, database_path, profile_lock_path, settings_path,
 };
 use hardwarescope::diagnostics::{DiagnosticEngine, DiagnosticInput};
+use hardwarescope::evidence::{
+    BundlePrivacy, EvidenceBundle, EvidencePayload, EvidencePoint, EvidenceSeries,
+    InventoryEvidence,
+};
 use hardwarescope::export;
 use hardwarescope::history::{MetricHistory, Stats};
 use hardwarescope::i18n::t;
+use hardwarescope::incident::ResolutionStatus;
 use hardwarescope::inventory::collect_inventory;
 use hardwarescope::metrics::flatten_snapshot;
 use hardwarescope::model::devices::SmartData;
@@ -34,6 +39,7 @@ use hardwarescope::model::snapshot::{Inventory, Snapshot};
 use hardwarescope::model::unix_millis;
 use hardwarescope::platform::linux::gpu::GpuPollingPolicy;
 use hardwarescope::profile_lock::ProfileLock;
+use hardwarescope::replay::{ReplaySession, ReplaySource};
 use hardwarescope::report::{ReportData, ReportFormat, ReportOptions, ReportScope};
 use hardwarescope::sampling::SamplingEngine;
 use hardwarescope::storage::{
@@ -299,6 +305,28 @@ impl ReportUi {
     }
 }
 
+pub(crate) struct InvestigationUi {
+    pub selected_incident: Option<String>,
+    pub selected_evidence: Option<String>,
+    pub status_filter: Option<hardwarescope::incident::ResolutionStatus>,
+    pub replay: Option<hardwarescope::replay::ReplaySession>,
+    pub replay_playing: bool,
+    pub message: Option<String>,
+}
+
+impl InvestigationUi {
+    fn new() -> Self {
+        Self {
+            selected_incident: None,
+            selected_evidence: None,
+            status_filter: None,
+            replay: None,
+            replay_playing: false,
+            message: None,
+        }
+    }
+}
+
 pub struct HardwareScopeApp {
     pub(crate) view: ViewState,
     pub(crate) settings: Settings,
@@ -309,6 +337,10 @@ pub struct HardwareScopeApp {
     pub(crate) sensor_stats: HashMap<String, Stats>,
     pub(crate) alert_engine: AlertEngine,
     pub(crate) diagnostics: DiagnosticEngine,
+    pub(crate) anomaly_monitor: hardwarescope::anomaly::AnomalyMonitor,
+    pub(crate) context_tracker: hardwarescope::baseline::ContextTracker,
+    pub(crate) incident_store: hardwarescope::incident::IncidentStore,
+    pub(crate) investigation: InvestigationUi,
     pub(crate) timeline: hardwarescope::analytics::Timeline,
     active_correlations: std::collections::HashSet<&'static str>,
     pub(crate) process_history: hardwarescope::process_history::ProcessHistoryStore,
@@ -473,6 +505,10 @@ impl HardwareScopeApp {
             sensor_stats: HashMap::new(),
             alert_engine: AlertEngine::new(),
             diagnostics: DiagnosticEngine::new(),
+            anomaly_monitor: hardwarescope::anomaly::AnomalyMonitor::new(MAX_TRACKED_METRICS),
+            context_tracker: hardwarescope::baseline::ContextTracker::new(),
+            incident_store: hardwarescope::incident::IncidentStore::new(200),
+            investigation: InvestigationUi::new(),
             timeline: hardwarescope::analytics::Timeline::new(500),
             active_correlations: std::collections::HashSet::new(),
             process_history: Default::default(),
@@ -542,6 +578,7 @@ impl HardwareScopeApp {
         if std::env::var("HARDWARESCOPE_ENABLE_TRAY").as_deref() == Ok("1") {
             app.enable_tray();
         }
+        app.restore_incidents();
         app.spawn_ticker(cx);
         if let Ok(seconds) = std::env::var("HARDWARESCOPE_SOAK_SECONDS")
             .ok()
@@ -881,6 +918,412 @@ impl HardwareScopeApp {
         self.status_message = self.tr("alert.acknowledged").to_string();
     }
 
+    pub(crate) fn select_incident(&mut self, incident_id: &str) {
+        self.investigation.selected_incident = Some(incident_id.to_string());
+        self.investigation.selected_evidence = None;
+        self.investigation.replay = None;
+        self.investigation.replay_playing = false;
+    }
+
+    pub(crate) fn cycle_incident_filter(&mut self) {
+        self.investigation.status_filter = match self.investigation.status_filter {
+            None => Some(ResolutionStatus::Open),
+            Some(ResolutionStatus::Open) => Some(ResolutionStatus::Acknowledged),
+            Some(ResolutionStatus::Acknowledged) => Some(ResolutionStatus::Resolved),
+            Some(ResolutionStatus::Resolved) | Some(ResolutionStatus::Unknown) => None,
+        };
+    }
+
+    pub(crate) fn acknowledge_selected_incident(&mut self) {
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            self.status_message = self.tr("investigation.select").to_string();
+            return;
+        };
+        let at_ms = unix_millis();
+        if self.incident_store.acknowledge(&id, at_ms) {
+            if let Some(storage) = &self.storage {
+                let _ = storage.update_incident_status(&id, ResolutionStatus::Acknowledged, at_ms);
+            }
+            self.status_message = self.tr("investigation.acknowledged").to_string();
+        }
+    }
+
+    pub(crate) fn resolve_selected_incident(&mut self) {
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            self.status_message = self.tr("investigation.select").to_string();
+            return;
+        };
+        let at_ms = unix_millis();
+        if self.incident_store.resolve(&id, at_ms) {
+            if let Some(storage) = &self.storage {
+                let _ = storage.update_incident_status(&id, ResolutionStatus::Resolved, at_ms);
+            }
+            self.status_message = self.tr("investigation.resolved").to_string();
+        }
+    }
+
+    /// Recompute correlations and evidence-linked diagnoses for the selected
+    /// incident from live history. It is deterministic for a fixed history.
+    pub(crate) fn investigate_selected_incident(&mut self) {
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            self.status_message = self.tr("investigation.select").to_string();
+            return;
+        };
+        let Some(incident) = self.incident_store.get(&id).cloned() else {
+            return;
+        };
+        let mut metrics = std::collections::BTreeSet::new();
+        for event in &incident.events {
+            for evidence in &event.evidence {
+                if let Some(metric) = &evidence.metric {
+                    metrics.insert(metric.clone());
+                }
+            }
+        }
+        let series: Vec<EvidenceSeries> = metrics
+            .iter()
+            .filter_map(|metric| {
+                self.histories.get(metric).map(|history| EvidenceSeries {
+                    metric_id: metric.clone(),
+                    label: metric.clone(),
+                    unit: "value".to_string(),
+                    aggregate_resolution_ms: None,
+                    points: history
+                        .points()
+                        .map(|point| EvidencePoint {
+                            at_ms: point.at_ms,
+                            value: point.value,
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+        let anomalies: Vec<_> = self
+            .anomaly_monitor
+            .events()
+            .iter()
+            .filter(|anomaly| {
+                metrics.contains(&anomaly.metric)
+                    || anomaly.component.as_deref().is_some_and(|component| {
+                        incident.components.iter().any(|item| item == component)
+                    })
+            })
+            .cloned()
+            .collect();
+        let correlations = hardwarescope::investigation::correlate_series(
+            &series,
+            &hardwarescope::investigation::CorrelationConfig::default(),
+        );
+        let capabilities: Vec<_> = self
+            .inventory
+            .errors
+            .iter()
+            .map(|error| hardwarescope::evidence::CollectorCapability {
+                collector: error.collector.clone(),
+                state: hardwarescope::evidence::CapabilityState::TemporarilyUnavailable,
+                detail: error.message.clone(),
+            })
+            .collect();
+        let report = hardwarescope::investigation::investigate(
+            &hardwarescope::investigation::InvestigationInput {
+                incident: &incident,
+                series: &series,
+                anomalies: &anomalies,
+                correlations: &correlations,
+                capabilities: &capabilities,
+            },
+        );
+        let diagnosis_count = report.diagnoses.len();
+        if let Some(incident) = self.incident_store.get_mut(&id) {
+            for diagnosis in report.diagnoses {
+                incident.add_diagnosis(diagnosis);
+            }
+        }
+        if let Some(storage) = &self.storage
+            && let Some(incident) = self.incident_store.get(&id)
+        {
+            let _ = storage.save_incident(incident);
+        }
+        let message = format!(
+            "{}: {} · {}: {}",
+            self.tr("investigation.diagnoses"),
+            diagnosis_count,
+            self.tr("investigation.correlations"),
+            correlations.len()
+        );
+        self.investigation.message = Some(message);
+    }
+
+    /// Build a deterministic replay from the selected incident's live metric
+    /// histories. It never touches the sampler.
+    pub(crate) fn start_incident_replay(&mut self) {
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            self.status_message = self.tr("investigation.select").to_string();
+            return;
+        };
+        let Some(incident) = self.incident_store.get(&id) else {
+            return;
+        };
+        let mut metrics = std::collections::BTreeSet::new();
+        for event in &incident.events {
+            for evidence in &event.evidence {
+                if let Some(metric) = &evidence.metric {
+                    metrics.insert(metric.clone());
+                }
+            }
+        }
+        let series: Vec<EvidenceSeries> = metrics
+            .into_iter()
+            .filter_map(|metric| {
+                self.histories.get(&metric).map(|history| EvidenceSeries {
+                    metric_id: metric.clone(),
+                    label: metric.clone(),
+                    unit: "value".to_string(),
+                    aggregate_resolution_ms: None,
+                    points: history
+                        .points()
+                        .map(|point| EvidencePoint {
+                            at_ms: point.at_ms,
+                            value: point.value,
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+        if series.is_empty() {
+            self.status_message = self.tr("investigation.replay.empty").to_string();
+            return;
+        }
+        let source = ReplaySource::Recording(incident.session_id.unwrap_or(0));
+        match ReplaySession::from_series(&series, source) {
+            Ok(replay) => {
+                self.investigation.replay = Some(replay);
+                self.investigation.replay_playing = true;
+            }
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("investigation.replay"));
+            }
+        }
+    }
+
+    pub(crate) fn toggle_replay(&mut self) {
+        let Some(replay) = &mut self.investigation.replay else {
+            return;
+        };
+        if replay.paused() {
+            replay.resume();
+            self.investigation.replay_playing = true;
+        } else {
+            replay.pause();
+            self.investigation.replay_playing = false;
+        }
+    }
+
+    pub(crate) fn step_replay(&mut self) {
+        let Some(replay) = &mut self.investigation.replay else {
+            return;
+        };
+        let Some(frame) = replay.current() else {
+            return;
+        };
+        replay.seek_to(frame.at_ms.saturating_add(1));
+    }
+
+    /// Export a portable evidence bundle for the selected incident.
+    pub(crate) fn export_incident_bundle(&mut self) {
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            self.status_message = self.tr("investigation.select").to_string();
+            return;
+        };
+        let Some(incident) = self.incident_store.get(&id).cloned() else {
+            return;
+        };
+        let Some(directory) = self.settings.export_directory.clone() else {
+            self.status_message = self.tr("destination.required").to_string();
+            return;
+        };
+        let component_metrics: std::collections::HashSet<String> = incident
+            .events
+            .iter()
+            .flat_map(|event| {
+                event
+                    .evidence
+                    .iter()
+                    .filter_map(|evidence| evidence.metric.clone())
+            })
+            .collect();
+        let anomalies: Vec<_> = self
+            .anomaly_monitor
+            .events()
+            .iter()
+            .filter(|anomaly| component_metrics.contains(&anomaly.metric))
+            .cloned()
+            .collect();
+        let capabilities = self
+            .inventory
+            .errors
+            .iter()
+            .map(|error| hardwarescope::evidence::CollectorCapability {
+                collector: error.collector.clone(),
+                state: hardwarescope::evidence::CapabilityState::TemporarilyUnavailable,
+                detail: error.message.clone(),
+            })
+            .collect();
+        let provenance = incident
+            .events
+            .iter()
+            .map(|event| hardwarescope::evidence::BundleProvenance {
+                source: event.provenance.source.clone(),
+                at_ms: event.at_ms,
+                replay: event.provenance.replay,
+                synthetic: event.provenance.synthetic,
+            })
+            .collect();
+        let payload = EvidencePayload {
+            inventory: Some(InventoryEvidence::from_inventory(&self.inventory)),
+            sensors: Vec::new(),
+            series: Vec::new(),
+            timeline: incident.events.clone(),
+            incidents: vec![incident],
+            anomalies,
+            correlations: Vec::new(),
+            diagnoses: Vec::new(),
+            capabilities,
+            limitations: vec![
+                "Correlations are temporal, not causal".to_string(),
+                "Statistical anomalies are relative to configured baselines, not hardware safety limits".to_string(),
+            ],
+            provenance,
+        };
+        let bundle = match EvidenceBundle::new(
+            payload,
+            unix_millis(),
+            hardwarescope::VERSION,
+            BundlePrivacy::default(),
+        ) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                self.status_message =
+                    format!("{} {error}", self.tr("investigation.invalid_bundle"));
+                return;
+            }
+        };
+        let bytes = match bundle.to_bytes() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.status_message =
+                    format!("{} {error}", self.tr("investigation.invalid_bundle"));
+                return;
+            }
+        };
+        match export::publish_bytes(&directory, "evidence", "hseb", &bytes) {
+            Ok(path) => {
+                self.status_message =
+                    format!("{} {}", self.tr("investigation.exported"), path.display())
+            }
+            Err(error) => self.status_message = format!("Export failed: {error}"),
+        }
+    }
+
+    /// Native file chooser for an evidence bundle.
+    pub(crate) fn prompt_evidence_import(&mut self, cx: &mut Context<Self>) {
+        let prompt = SharedString::from(self.tr("investigation.import").to_string());
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |app, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            match app.import_evidence_file(&path) {
+                                Ok(()) => {
+                                    app.status_message =
+                                        app.tr("investigation.imported").to_string()
+                                }
+                                Err(error) => {
+                                    app.status_message = format!(
+                                        "{} {error}",
+                                        app.tr("investigation.invalid_bundle")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Ok(Ok(None)) => {
+                        app.status_message = app.tr("destination.cancelled").to_string()
+                    }
+                    Ok(Err(error)) => {
+                        app.status_message =
+                            format!("{} {error}", app.tr("destination.picker_failed"))
+                    }
+                    Err(error) => {
+                        app.status_message =
+                            format!("{} {error}", app.tr("destination.picker_failed"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_evidence_file(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+        if !metadata.is_file() {
+            return Err("not a regular file".to_string());
+        }
+        if metadata.len() > hardwarescope::evidence::MAX_COMPRESSED_BUNDLE_BYTES as u64 {
+            return Err("bundle is too large".to_string());
+        }
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        let bundle = EvidenceBundle::from_bytes(&bytes).map_err(|error| error.to_string())?;
+        let mut first_incident = None;
+        for incident in bundle.payload.incidents {
+            if first_incident.is_none() {
+                first_incident = Some(incident.id.clone());
+            }
+            if let Some(storage) = &self.storage {
+                let _ = storage.save_incident(&incident);
+            }
+            self.incident_store.restore(incident);
+        }
+        if self.incident_store.incidents().is_empty() {
+            for event in bundle.payload.timeline {
+                self.incident_store.ingest(event);
+            }
+        }
+        if let Some(id) = first_incident {
+            self.select_incident(&id);
+        }
+        Ok(())
+    }
+
+    fn restore_incidents(&mut self) {
+        let Some(storage) = &self.storage else {
+            return;
+        };
+        let Ok(rows) = storage.incidents_page(100, 0, None, None) else {
+            return;
+        };
+        for row in rows {
+            if let Ok(Some(incident)) = storage.load_incident(&row.external_id) {
+                self.incident_store.restore(incident);
+            }
+        }
+        if self.investigation.selected_incident.is_none() {
+            self.investigation.selected_incident = self
+                .incident_store
+                .incidents()
+                .back()
+                .map(|incident| incident.id.clone());
+        }
+    }
+
     fn ingest(&mut self, snapshot: Snapshot) -> Vec<AlertEvent> {
         if !self.reported_first_sample {
             self.reported_first_sample = true;
@@ -891,10 +1334,69 @@ impl HardwareScopeApp {
             );
         }
         let timestamp = snapshot.sampled_at_ms;
+        let now_ms = unix_millis();
         let flattened = flatten_snapshot(&snapshot, timestamp);
         for metric in &flattened {
             self.push_history(&metric.id, timestamp, metric.value);
         }
+
+        // Statistical baselines are separated by operating context. A resume or
+        // power/thermal transition invalidates baselines instead of comparing
+        // fundamentally different conditions.
+        let context = self.context_tracker.observe(&snapshot);
+        if context.suspend_resume {
+            self.anomaly_monitor.reset_all(timestamp);
+        }
+        self.anomaly_monitor.set_context(context.context.key());
+        for metric in &flattened {
+            if let Some(update) = self.anomaly_monitor.observe_metric(metric, now_ms) {
+                match update {
+                    hardwarescope::anomaly::AnomalyMonitorUpdate::Event(event) => {
+                        self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                            at_ms: event.detected_at_ms,
+                            kind: hardwarescope::analytics::EventKind::Anomaly,
+                            text: format!(
+                                "{} {} ({}x threshold)",
+                                event.metric,
+                                event.method.label(),
+                                event.score
+                            ),
+                            metric: Some(event.id.clone()),
+                        });
+                        self.ingest_incident_event(
+                            hardwarescope::incident::IncidentEvent::from_anomaly(&event),
+                        );
+                    }
+                    hardwarescope::anomaly::AnomalyMonitorUpdate::Recovered(recovery) => {
+                        self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                            at_ms: recovery.at_ms,
+                            kind: hardwarescope::analytics::EventKind::Anomaly,
+                            text: format!("{} recovered", recovery.event_id),
+                            metric: Some(recovery.event_id),
+                        });
+                    }
+                    hardwarescope::anomaly::AnomalyMonitorUpdate::BaselineReset {
+                        metric_id,
+                        reason,
+                        recovery,
+                    } => {
+                        if let Some(recovery) = recovery {
+                            self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                                at_ms: recovery.at_ms,
+                                kind: hardwarescope::analytics::EventKind::Anomaly,
+                                text: format!(
+                                    "{metric_id} baseline reset ({reason:?}) after {}",
+                                    recovery.event_id
+                                ),
+                                metric: Some(recovery.event_id),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        self.anomaly_monitor.tick(now_ms);
+
         // Derived live series for the dashboard charts.
         let memory_percent = if snapshot.memory.total_bytes > 0 {
             snapshot
@@ -932,6 +1434,7 @@ impl HardwareScopeApp {
                 text: format!("{} {:.1}", event.metric.label_key(), event.value),
                 metric: Some(event.rule_id.clone()),
             });
+            self.ingest_incident_event(hardwarescope::incident::IncidentEvent::from_alert(event));
         }
         self.alert_events.extend(events.iter().cloned());
 
@@ -954,6 +1457,9 @@ impl HardwareScopeApp {
                 text: format!("{} ({})", update.rule_id, update.availability.label_key()),
                 metric: Some(update.title_key.to_string()),
             });
+            self.ingest_incident_event(hardwarescope::incident::IncidentEvent::from_diagnostic(
+                &update,
+            ));
         }
 
         // Cross-domain correlations are logged once while they remain active.
@@ -986,6 +1492,12 @@ impl HardwareScopeApp {
                             .join(" "),
                     ),
                 });
+                self.ingest_incident_event(
+                    hardwarescope::incident::IncidentEvent::from_correlation(
+                        observation,
+                        timestamp,
+                    ),
+                );
             }
         }
         self.active_correlations = active;
@@ -995,6 +1507,15 @@ impl HardwareScopeApp {
         }
         self.snapshot = snapshot;
         events
+    }
+
+    fn ingest_incident_event(&mut self, event: hardwarescope::incident::IncidentEvent) {
+        let change = self.incident_store.ingest(event);
+        if let Some(incident) = self.incident_store.get(&change.incident_id)
+            && let Some(storage) = &self.storage
+        {
+            let _ = storage.save_incident(incident);
+        }
     }
 
     fn push_history(&mut self, id: &str, at_ms: u64, value: Option<f64>) {
@@ -1014,6 +1535,13 @@ impl HardwareScopeApp {
 
     pub(crate) fn tr(&self, key: &'static str) -> &'static str {
         t(self.settings.language, key)
+    }
+
+    /// Translate a persisted/imported runtime key, falling back to the key.
+    pub(crate) fn tr_dynamic(&self, key: &str) -> String {
+        hardwarescope::i18n::t_dynamic(self.settings.language, key)
+            .map(str::to_string)
+            .unwrap_or_else(|| key.to_string())
     }
 
     fn refresh_theme(&mut self) {

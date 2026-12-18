@@ -31,6 +31,12 @@ pub fn t(language: Language, key: &'static str) -> &'static str {
     table(language).get(key).map(String::as_str).unwrap_or(key)
 }
 
+/// Look up a runtime key (for imported or persisted labels). Returns `None`
+/// when the key is unknown so the caller can decide on a safe fallback.
+pub fn t_dynamic(language: Language, key: &str) -> Option<&'static str> {
+    table(language).get(key).map(String::as_str)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

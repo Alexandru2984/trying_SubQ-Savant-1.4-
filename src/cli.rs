@@ -5,9 +5,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use hardwarescope::anomaly::AnomalyConfig;
+use hardwarescope::evidence::EvidenceBundle;
 use hardwarescope::inventory::{Sampler, SamplingConfig, collect_inventory};
 use hardwarescope::metrics::flatten_snapshot;
 use hardwarescope::model::snapshot::Inventory;
+use hardwarescope::replay::{SyntheticScenario, compare_detection};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -48,6 +51,26 @@ pub enum Command {
     Smart {
         /// Device name or absolute /dev path.
         device: String,
+    },
+    /// Replay a deterministic synthetic telemetry scenario.
+    Replay {
+        /// Scenario name (see --help for the accepted values).
+        #[arg(long, default_value = "sustained_cpu_overload", value_parser = parse_scenario)]
+        scenario: SyntheticScenario,
+        /// Compare the default detector with a stricter configuration.
+        #[arg(long)]
+        compare: bool,
+        /// Emit JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate and summarize a portable evidence bundle.
+    Evidence {
+        /// Bundle file (.hseb or plain JSON).
+        file: std::path::PathBuf,
+        /// Emit JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Narrow, marked acceptance mode used by the restart integration test.
     /// It performs fixed persistence operations only and requires
@@ -357,6 +380,158 @@ fn print_smart(device: &str) -> i32 {
     }
 }
 
+fn parse_scenario(value: &str) -> Result<SyntheticScenario, String> {
+    SyntheticScenario::ALL
+        .into_iter()
+        .find(|scenario| scenario.name() == value)
+        .ok_or_else(|| {
+            format!(
+                "unknown scenario {value}; expected one of: {}",
+                SyntheticScenario::ALL
+                    .iter()
+                    .map(|scenario| scenario.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })
+}
+
+fn run_replay(scenario: SyntheticScenario, compare: bool, json: bool) -> i32 {
+    let session = scenario.replay();
+    let analysis = session.rerun_anomalies(&std::collections::HashMap::new());
+    let comparison = if compare {
+        let mut candidate = std::collections::HashMap::new();
+        for series in scenario.series() {
+            let config = AnomalyConfig {
+                min_duration_ms: 10_000,
+                ..AnomalyConfig::default()
+            };
+            candidate.insert(series.metric_id, config);
+        }
+        Some(compare_detection(
+            &session,
+            &std::collections::HashMap::new(),
+            &candidate,
+        ))
+    } else {
+        None
+    };
+    if json {
+        let value = serde_json::json!({
+            "scenario": scenario.name(),
+            "synthetic": true,
+            "source": session.source().label(),
+            "frames": session.frames().len(),
+            "clock_discontinuities": session.clock_discontinuities(),
+            "anomalies": analysis.anomalies.iter().map(|event| serde_json::json!({
+                "id": event.id,
+                "metric": event.metric,
+                "at_ms": event.detected_at_ms,
+                "method": event.method.label(),
+                "score": event.score,
+            })).collect::<Vec<_>>(),
+            "recoveries": analysis.recoveries.len(),
+            "comparison": comparison.as_ref().map(|result| serde_json::json!({
+                "common": result.common.len(),
+                "only_baseline": result.only_baseline.len(),
+                "only_candidate": result.only_candidate.len(),
+            })),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
+    } else {
+        println!("scenario: {} (synthetic)", scenario.name());
+        println!("frames: {}", session.frames().len());
+        println!("anomalies: {}", analysis.anomalies.len());
+        for event in &analysis.anomalies {
+            println!(
+                "  {} {} score {:.2} at {}",
+                event.metric,
+                event.method.label(),
+                event.score,
+                event.detected_at_ms
+            );
+        }
+        if let Some(result) = comparison {
+            println!(
+                "comparison: common {} · only baseline {} · only candidate {}",
+                result.common.len(),
+                result.only_baseline.len(),
+                result.only_candidate.len()
+            );
+        }
+    }
+    0
+}
+
+fn run_evidence(file: &Path, json: bool) -> i32 {
+    let metadata = match std::fs::metadata(file) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            eprintln!("cannot read {}: {error}", file.display());
+            return 1;
+        }
+    };
+    if !metadata.is_file()
+        || metadata.len() > hardwarescope::evidence::MAX_COMPRESSED_BUNDLE_BYTES as u64
+    {
+        eprintln!("not a bounded regular evidence bundle: {}", file.display());
+        return 1;
+    }
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("cannot read {}: {error}", file.display());
+            return 1;
+        }
+    };
+    let bundle = match EvidenceBundle::from_bytes(&bytes) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            eprintln!("invalid evidence bundle: {error}");
+            return 1;
+        }
+    };
+    if json {
+        let value = serde_json::json!({
+            "format": bundle.manifest.format,
+            "version": bundle.manifest.version,
+            "created_at_ms": bundle.manifest.created_at_ms,
+            "app_version": bundle.manifest.app_version,
+            "schema_version": bundle.manifest.schema_version,
+            "time_range": bundle.manifest.time_range,
+            "series": bundle.manifest.series_count,
+            "points": bundle.manifest.point_count,
+            "timeline_events": bundle.manifest.timeline_events,
+            "incidents": bundle.manifest.incidents,
+            "anomalies": bundle.manifest.anomalies,
+            "diagnoses": bundle.manifest.diagnoses,
+            "payload_bytes": bundle.manifest.payload_bytes,
+            "privacy": bundle.manifest.privacy,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&value).unwrap_or_default()
+        );
+    } else {
+        println!("format: {}", bundle.manifest.format);
+        println!("version: {}", bundle.manifest.version);
+        println!("created: {}", bundle.manifest.created_at_ms);
+        println!("app: {}", bundle.manifest.app_version);
+        println!("series: {}", bundle.manifest.series_count);
+        println!("points: {}", bundle.manifest.point_count);
+        println!("timeline: {}", bundle.manifest.timeline_events);
+        println!("incidents: {}", bundle.manifest.incidents);
+        println!("anomalies: {}", bundle.manifest.anomalies);
+        println!("diagnoses: {}", bundle.manifest.diagnoses);
+        println!("payload bytes: {}", bundle.manifest.payload_bytes);
+        println!("integrity: verified");
+    }
+    0
+}
+
 /// Execute a headless command; returns the process exit code.
 pub fn run(command: Command) -> i32 {
     match command {
@@ -369,6 +544,12 @@ pub fn run(command: Command) -> i32 {
         Command::Metrics => print_metrics(),
         Command::Collectors => print_collectors(),
         Command::Smart { device } => return print_smart(&device),
+        Command::Replay {
+            scenario,
+            compare,
+            json,
+        } => return run_replay(scenario, compare, json),
+        Command::Evidence { file, json } => return run_evidence(&file, json),
         Command::Acceptance { profile, step } => return run_acceptance(&profile, step),
     }
     0

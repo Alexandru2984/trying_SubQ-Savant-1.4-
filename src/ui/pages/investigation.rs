@@ -1,0 +1,529 @@
+//! Investigation workspace: incident list, evidence timeline, diagnoses and
+//! deterministic replay controls.
+
+use hardwarescope::incident::{EvidenceClass, Incident, IncidentSeverity, ResolutionStatus};
+
+use super::*;
+
+impl HardwareScopeApp {
+    fn investigation_status_text(&self, status: ResolutionStatus) -> &'static str {
+        match status {
+            ResolutionStatus::Open => self.tr("investigation.open"),
+            ResolutionStatus::Acknowledged => self.tr("investigation.acknowledged"),
+            ResolutionStatus::Resolved => self.tr("investigation.resolved"),
+            ResolutionStatus::Unknown => self.tr("common.unavailable"),
+        }
+    }
+
+    fn investigation_filter_text(&self) -> &'static str {
+        match self.investigation.status_filter {
+            None => self.tr("investigation.all"),
+            Some(ResolutionStatus::Open) => self.tr("investigation.open"),
+            Some(ResolutionStatus::Acknowledged) => self.tr("investigation.acknowledged"),
+            Some(ResolutionStatus::Resolved) => self.tr("investigation.resolved"),
+            Some(ResolutionStatus::Unknown) => self.tr("common.unavailable"),
+        }
+    }
+
+    fn incident_list(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let filter = self.investigation.status_filter;
+        let selected = self.investigation.selected_incident.clone();
+        let incidents: Vec<&Incident> = self
+            .incident_store
+            .incidents()
+            .iter()
+            .rev()
+            .filter(|incident| filter.is_none_or(|status| incident.status == status))
+            .take(50)
+            .collect();
+        let mut list = div().flex().flex_col().gap_2();
+        if incidents.is_empty() {
+            list = list.child(empty_state(theme, self.tr("investigation.empty")));
+        }
+        for incident in incidents {
+            let id = incident.id.clone();
+            let id_for_select = id.clone();
+            let element_id = format!("inv-incident-{id}");
+            let is_selected = selected.as_deref() == Some(id.as_str());
+            let color = match incident.severity {
+                IncidentSeverity::Critical => theme.danger,
+                IncidentSeverity::Warning => theme.warning,
+                IncidentSeverity::Info => theme.accent,
+            };
+            list = list.child(
+                panel(theme)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .cursor_pointer()
+                    .when(is_selected, |this| this.border_color(theme.accent))
+                    .id(SharedString::from(element_id.clone()))
+                    .debug_selector(move || element_id)
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.select_incident(&id_for_select);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(badge(theme, self.tr(incident.severity.label_key()), color))
+                            .child(badge(
+                                theme,
+                                self.investigation_status_text(incident.status),
+                                theme.text_muted,
+                            ))
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(9.0))
+                                    .text_color(theme.text_faint)
+                                    .child(format!("{} events", incident.events.len())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(self.tr_dynamic(incident.title_key.as_str())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_muted)
+                            .text_ellipsis()
+                            .child(if incident.summary.is_empty() {
+                                incident.components.join(", ")
+                            } else {
+                                incident.summary.clone()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.0))
+                            .text_color(theme.text_faint)
+                            .child(hardwarescope::model::format_unix_ms_utc(
+                                incident.started_at_ms,
+                            ))
+                            .child(incident.components.join(" · ")),
+                    ),
+            );
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w(px(360.0))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_title(theme, self.tr("investigation.timeline")))
+                    .child(tagged_chip(
+                        theme,
+                        self.investigation_filter_text(),
+                        "inv-filter",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.cycle_incident_filter();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(list)
+    }
+
+    fn incident_detail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            return panel(theme)
+                .p_4()
+                .flex_1()
+                .child(empty_state(theme, self.tr("investigation.select")))
+                .into_any_element();
+        };
+        let Some(incident) = self.incident_store.get(&id) else {
+            return panel(theme)
+                .p_4()
+                .flex_1()
+                .child(empty_state(theme, self.tr("investigation.select")))
+                .into_any_element();
+        };
+        let color = match incident.severity {
+            IncidentSeverity::Critical => theme.danger,
+            IncidentSeverity::Warning => theme.warning,
+            IncidentSeverity::Info => theme.accent,
+        };
+        let mut diagnoses = div().flex().flex_col().gap_2();
+        if incident.diagnoses.is_empty() {
+            diagnoses = diagnoses.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("investigation.no_evidence")),
+            );
+        }
+        for diagnosis in &incident.diagnoses {
+            let classification = match diagnosis.classification {
+                EvidenceClass::MeasuredObservation => self.tr("evidence.measured"),
+                EvidenceClass::HardwareReportedState => self.tr("evidence.hardware_reported"),
+                EvidenceClass::StatisticalAnomaly => self.tr("evidence.statistical"),
+                EvidenceClass::TemporalCorrelation => self.tr("evidence.temporal"),
+                EvidenceClass::PlausibleHypothesis => self.tr("evidence.hypothesis"),
+                EvidenceClass::ConfirmedCondition => self.tr("evidence.confirmed"),
+                EvidenceClass::InsufficientEvidence => self.tr("evidence.insufficient"),
+            };
+            diagnoses =
+                diagnoses.child(
+                    panel(theme)
+                        .p_3()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(badge(theme, classification, theme.accent))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child(self.tr_dynamic(diagnosis.title_key.as_str())),
+                                ),
+                        )
+                        .child(div().text_size(px(9.5)).text_color(theme.text_muted).child(
+                            format!(
+                                "{}: {}",
+                                self.tr("investigation.evidence"),
+                                diagnosis.supporting_evidence.join(", ")
+                            ),
+                        ))
+                        .when(!diagnosis.missing_measurements.is_empty(), |this| {
+                            this.child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                                format!(
+                                    "{}: {}",
+                                    self.tr("investigation.missing_measurements"),
+                                    diagnosis.missing_measurements.join("; ")
+                                ),
+                            ))
+                        })
+                        .when(!diagnosis.alternative_explanations.is_empty(), |this| {
+                            this.child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                                format!(
+                                    "{}: {}",
+                                    self.tr("investigation.alternatives"),
+                                    diagnosis.alternative_explanations.join("; ")
+                                ),
+                            ))
+                        })
+                        .when(!diagnosis.verification_steps.is_empty(), |this| {
+                            this.child(div().text_size(px(9.5)).text_color(theme.text_muted).child(
+                                format!(
+                                    "{}: {}",
+                                    self.tr("investigation.verification"),
+                                    diagnosis.verification_steps.join("; ")
+                                ),
+                            ))
+                        }),
+                );
+        }
+
+        let mut events = div().flex().flex_col();
+        for event in incident.events.iter().rev().take(80) {
+            let event_color = match event.severity {
+                IncidentSeverity::Critical => theme.danger,
+                IncidentSeverity::Warning => theme.warning,
+                IncidentSeverity::Info => theme.accent,
+            };
+            let evidence = event
+                .evidence
+                .iter()
+                .take(5)
+                .map(|evidence| evidence.text.clone())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            events = events.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(badge(
+                                theme,
+                                self.tr(event.severity.label_key()),
+                                event_color,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_muted)
+                                    .child(event.category.slug().replace('_', " ")),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(9.0))
+                                    .text_color(theme.text_faint)
+                                    .child(hardwarescope::model::format_unix_ms_utc(event.at_ms)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text)
+                            .child(self.tr_dynamic(event.title_key.as_str())),
+                    )
+                    .when(!event.summary.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(theme.text_muted)
+                                .child(event.summary.clone()),
+                        )
+                    })
+                    .when(!evidence.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_size(px(9.0))
+                                .text_color(theme.text_faint)
+                                .child(evidence),
+                        )
+                    }),
+            );
+        }
+
+        let replay = self.investigation.replay.as_ref().map(|replay| {
+            let current = replay
+                .current()
+                .map(|frame| {
+                    format!(
+                        "{} · {:.0}% · {} values",
+                        hardwarescope::model::format_unix_ms_utc(frame.at_ms),
+                        replay.progress() * 100.0,
+                        frame.values.len()
+                    )
+                })
+                .unwrap_or_default();
+            panel(theme)
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(section_title(theme, self.tr("investigation.replay")))
+                        .child(badge(
+                            theme,
+                            if replay.source().is_synthetic() {
+                                self.tr("investigation.replay.synthetic")
+                            } else {
+                                self.tr("investigation.replay.recording")
+                            },
+                            theme.text_muted,
+                        ))
+                        .child(div().flex_1())
+                        .child(tagged_chip(
+                            theme,
+                            if replay.paused() {
+                                self.tr("investigation.replay.resume")
+                            } else {
+                                self.tr("investigation.replay.pause")
+                            },
+                            "inv-replay-toggle",
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.toggle_replay();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(tagged_chip(
+                            theme,
+                            self.tr("investigation.replay.step"),
+                            "inv-replay-step",
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.step_replay();
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .font_family(theme.mono_font.clone())
+                        .text_size(px(9.5))
+                        .text_color(theme.text_muted)
+                        .child(current),
+                )
+                .child(
+                    div()
+                        .h(px(4.0))
+                        .w_full()
+                        .rounded_full()
+                        .bg(theme.border)
+                        .child(
+                            div()
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(theme.accent)
+                                .w(gpui::relative(replay.progress())),
+                        ),
+                )
+        });
+
+        panel(theme)
+            .p_4()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(badge(theme, self.tr(incident.severity.label_key()), color))
+                    .child(badge(
+                        theme,
+                        self.investigation_status_text(incident.status),
+                        theme.text_muted,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(self.tr_dynamic(incident.title_key.as_str())),
+                    )
+                    .child(div().flex_1())
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("investigation.acknowledge"),
+                        "inv-ack",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.acknowledge_selected_incident();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("investigation.resolve"),
+                        "inv-resolve",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.resolve_selected_incident();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("investigation.investigate"),
+                        "inv-investigate",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.investigate_selected_incident();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("investigation.replay"),
+                        "inv-replay",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.start_incident_replay();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("investigation.export"),
+                        "inv-export",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.export_incident_bundle();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("investigation.import"),
+                        "inv-import",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.prompt_evidence_import(cx);
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_muted)
+                    .child(incident.summary.clone()),
+            )
+            .when_some(replay, |this, replay| this.child(replay))
+            .child(section_title(theme, self.tr("investigation.diagnoses")))
+            .child(diagnoses)
+            .child(section_title(theme, self.tr("investigation.timeline")))
+            .child(events)
+            .into_any_element()
+    }
+
+    pub(crate) fn page_investigation(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(page_header(
+                theme,
+                self.tr("nav.investigation"),
+                self.tr("investigation.subtitle"),
+            ))
+            .when_some(self.investigation.message.clone(), |this, message| {
+                this.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_muted)
+                        .child(message),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_4()
+                    .child(self.incident_list(theme, cx))
+                    .child(self.incident_detail(theme, cx)),
+            )
+    }
+}

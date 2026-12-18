@@ -10,15 +10,21 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension as _, params};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, OptionalExtension as _, params, params_from_iter};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::incident::{
+    Diagnosis, EventCategory, Incident, IncidentEvent, IncidentSeverity, Provenance,
+    ResolutionStatus, TimelineFilter,
+};
 use crate::metrics::flatten_snapshot;
 use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Largest timestamp representable by SQLite's signed INTEGER.
 pub const MAX_TIMESTAMP_MS: u64 = i64::MAX as u64;
@@ -29,6 +35,26 @@ fn to_sql_timestamp(value: u64) -> Result<i64, StorageError> {
 
 fn from_sql_timestamp(value: i64) -> Result<u64, StorageError> {
     u64::try_from(value).map_err(|_| StorageError::CorruptTimestamp(value))
+}
+
+fn from_sql_optional_timestamp(value: Option<i64>) -> Result<Option<u64>, StorageError> {
+    value.map(from_sql_timestamp).transpose()
+}
+
+fn bounded_json<T: Serialize>(value: &T) -> Result<String, StorageError> {
+    let json = serde_json::to_string(value)
+        .map_err(|error| StorageError::InvalidIncident(error.to_string()))?;
+    if json.len() > MAX_INCIDENT_JSON_BYTES {
+        return Err(StorageError::InvalidIncident(format!(
+            "JSON section exceeds {MAX_INCIDENT_JSON_BYTES} bytes"
+        )));
+    }
+    Ok(json)
+}
+
+fn parse_json_vec<T: DeserializeOwned>(text: &str, what: &str) -> Result<Vec<T>, StorageError> {
+    serde_json::from_str(text)
+        .map_err(|error| StorageError::InvalidIncident(format!("{what}: {error}")))
 }
 
 /// Number of buffered samples before an automatic flush.
@@ -52,6 +78,10 @@ pub enum StorageError {
     InvalidSnapshot(String),
     #[error("invalid recording metadata: {0}")]
     InvalidMetadata(String),
+    #[error("invalid incident data: {0}")]
+    InvalidIncident(String),
+    #[error("database integrity check failed: {0}")]
+    CorruptDatabase(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +174,122 @@ pub struct RetentionPreview {
 pub struct SessionPage {
     pub sessions: Vec<SessionRow>,
     pub total: u64,
+}
+
+/// Resolutions rebuilt by default for historical recordings.
+pub const DEFAULT_AGGREGATE_RESOLUTIONS_MS: [u32; 3] = [10_000, 60_000, 300_000];
+/// Upper bound for values retained while computing one aggregate bucket.
+pub const MAX_AGGREGATE_BUCKET_VALUES: usize = 8192;
+/// Largest accepted incident payload section.
+pub const MAX_INCIDENT_JSON_BYTES: usize = 4 * 1024 * 1024;
+
+/// One multi-resolution aggregate bucket.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AggregatePoint {
+    pub metric_id: String,
+    pub resolution_ms: u32,
+    pub bucket_start_ms: u64,
+    pub bucket_end_ms: u64,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub mean: Option<f64>,
+    pub p95: Option<f64>,
+    pub samples: u64,
+    pub missing: u64,
+}
+
+/// Incident metadata for a bounded list view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IncidentRow {
+    pub id: i64,
+    pub external_id: String,
+    pub started_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub severity: IncidentSeverity,
+    pub status: ResolutionStatus,
+    pub title_key: String,
+    pub summary: String,
+    pub components: Vec<String>,
+    pub event_count: u64,
+}
+
+/// A persisted timeline event plus its incident identifier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredTimelineEvent {
+    pub incident_external_id: String,
+    pub event: IncidentEvent,
+}
+
+#[derive(Debug, Default)]
+struct AggregateAccumulator {
+    values: Vec<f64>,
+    valid: u64,
+    missing: u64,
+    sum: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+    p95_overflow: bool,
+}
+
+impl AggregateAccumulator {
+    fn observe(&mut self, value: Option<f64>) {
+        match value.filter(|value| value.is_finite()) {
+            Some(value) => {
+                self.valid = self.valid.saturating_add(1);
+                self.sum += value;
+                self.min = Some(self.min.map_or(value, |current| current.min(value)));
+                self.max = Some(self.max.map_or(value, |current| current.max(value)));
+                if self.values.len() < MAX_AGGREGATE_BUCKET_VALUES {
+                    self.values.push(value);
+                } else {
+                    self.p95_overflow = true;
+                }
+            }
+            None => self.missing = self.missing.saturating_add(1),
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn flush(
+        &mut self,
+        statement: &mut rusqlite::Statement<'_>,
+        session_id: i64,
+        metric_id: &str,
+        resolution_ms: i64,
+        bucket_start_ms: i64,
+    ) -> Result<(), StorageError> {
+        let mean = (self.valid > 0).then(|| self.sum / self.valid as f64);
+        let p95 = if self.p95_overflow || self.valid == 0 {
+            None
+        } else {
+            self.values.sort_by(f64::total_cmp);
+            Some(nearest_rank(&self.values, 0.95))
+        };
+        statement.execute(params![
+            session_id,
+            metric_id,
+            resolution_ms,
+            bucket_start_ms,
+            bucket_start_ms.saturating_add(resolution_ms.saturating_sub(1)),
+            self.min,
+            self.max,
+            mean,
+            p95,
+            self.valid as i64,
+            self.missing as i64,
+        ])?;
+        self.reset();
+        Ok(())
+    }
+}
+
+fn nearest_rank(sorted: &[f64], fraction: f64) -> f64 {
+    let rank = ((sorted.len() as f64 * fraction).ceil() as usize).clamp(1, sorted.len());
+    sorted[rank - 1]
 }
 
 fn escape_like(text: &str) -> String {
@@ -330,6 +476,88 @@ impl Storage {
             transaction.execute_batch(
                 "ALTER TABLE sessions ADD COLUMN description TEXT NOT NULL DEFAULT '';
                  PRAGMA user_version = 5;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 6 {
+            // Investigation incidents, their evidence-bearing events and
+            // multi-resolution historical aggregates. Additive only: existing
+            // recordings and snapshots are untouched.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS incidents (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     external_id TEXT NOT NULL UNIQUE,
+                     started_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL,
+                     ended_at_ms INTEGER,
+                     severity TEXT NOT NULL,
+                     status TEXT NOT NULL,
+                     title_key TEXT NOT NULL,
+                     summary TEXT NOT NULL DEFAULT '',
+                     components_json TEXT NOT NULL DEFAULT '[]',
+                     session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+                     created_at_ms INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS incidents_started
+                     ON incidents (started_at_ms DESC, id DESC);
+                 CREATE INDEX IF NOT EXISTS incidents_status
+                     ON incidents (status, started_at_ms DESC);
+                 CREATE TABLE IF NOT EXISTS incident_events (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     event_id TEXT NOT NULL UNIQUE,
+                     incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+                     at_ms INTEGER NOT NULL,
+                     monotonic_ms INTEGER,
+                     last_seen_ms INTEGER NOT NULL,
+                     category TEXT NOT NULL,
+                     severity TEXT NOT NULL,
+                     component TEXT,
+                     sensor_id TEXT,
+                     title_key TEXT NOT NULL,
+                     summary TEXT NOT NULL DEFAULT '',
+                     duration_ms INTEGER,
+                     resolution TEXT NOT NULL,
+                     provenance_source TEXT NOT NULL,
+                     replay INTEGER NOT NULL DEFAULT 0,
+                     synthetic INTEGER NOT NULL DEFAULT 0,
+                     occurrence_count INTEGER NOT NULL DEFAULT 1,
+                     evidence_json TEXT NOT NULL DEFAULT '[]'
+                 );
+                 CREATE INDEX IF NOT EXISTS incident_events_time
+                     ON incident_events (at_ms DESC, id DESC);
+                 CREATE INDEX IF NOT EXISTS incident_events_component
+                     ON incident_events (component, at_ms DESC);
+                 CREATE INDEX IF NOT EXISTS incident_events_category
+                     ON incident_events (category, at_ms DESC);
+                 CREATE INDEX IF NOT EXISTS incident_events_severity
+                     ON incident_events (severity, at_ms DESC);
+                 CREATE INDEX IF NOT EXISTS incident_events_incident
+                     ON incident_events (incident_id, at_ms);
+                 CREATE TABLE IF NOT EXISTS incident_diagnoses (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+                     diagnosis_id TEXT NOT NULL,
+                     payload_json TEXT NOT NULL,
+                     UNIQUE(incident_id, diagnosis_id)
+                 );
+                 CREATE TABLE IF NOT EXISTS metric_aggregates (
+                     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     metric_id TEXT NOT NULL,
+                     resolution_ms INTEGER NOT NULL,
+                     bucket_start_ms INTEGER NOT NULL,
+                     bucket_end_ms INTEGER NOT NULL,
+                     min_value REAL,
+                     max_value REAL,
+                     mean_value REAL,
+                     p95_value REAL,
+                     sample_count INTEGER NOT NULL,
+                     missing_count INTEGER NOT NULL,
+                     PRIMARY KEY (session_id, metric_id, resolution_ms, bucket_start_ms)
+                 );
+                 CREATE INDEX IF NOT EXISTS metric_aggregates_session
+                     ON metric_aggregates (session_id, resolution_ms, bucket_start_ms);
+                 PRAGMA user_version = 6;",
             )?;
             transaction.commit()?;
         }
@@ -985,6 +1213,682 @@ impl Storage {
         Ok(self
             .connection
             .execute("DELETE FROM hardware_snapshots WHERE id = ?1", [id])?)
+    }
+
+    /// Persist one incident and replace its child events/diagnoses atomically.
+    pub fn save_incident(&self, incident: &Incident) -> Result<(), StorageError> {
+        if incident.id.is_empty() || incident.id.chars().count() > 256 {
+            return Err(StorageError::InvalidIncident(
+                "incident id must be 1..=256 characters".to_string(),
+            ));
+        }
+        if incident.events.len() > crate::incident::MAX_EVENTS_PER_INCIDENT {
+            return Err(StorageError::InvalidIncident(format!(
+                "incident has more than {} events",
+                crate::incident::MAX_EVENTS_PER_INCIDENT
+            )));
+        }
+        if incident.diagnoses.len() > crate::incident::MAX_DIAGNOSES_PER_INCIDENT {
+            return Err(StorageError::InvalidIncident(format!(
+                "incident has more than {} diagnoses",
+                crate::incident::MAX_DIAGNOSES_PER_INCIDENT
+            )));
+        }
+        let components_json = bounded_json(&incident.components)?;
+        let started = to_sql_timestamp(incident.started_at_ms)?;
+        let updated = to_sql_timestamp(incident.updated_at_ms)?;
+        let ended = incident.ended_at_ms.map(to_sql_timestamp).transpose()?;
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
+            "INSERT INTO incidents (
+                 external_id, started_at_ms, updated_at_ms, ended_at_ms, severity, status,
+                 title_key, summary, components_json, session_id, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?2)
+             ON CONFLICT(external_id) DO UPDATE SET
+                 started_at_ms = excluded.started_at_ms,
+                 updated_at_ms = excluded.updated_at_ms,
+                 ended_at_ms = excluded.ended_at_ms,
+                 severity = excluded.severity,
+                 status = excluded.status,
+                 title_key = excluded.title_key,
+                 summary = excluded.summary,
+                 components_json = excluded.components_json,
+                 session_id = excluded.session_id",
+            params![
+                incident.id,
+                started,
+                updated,
+                ended,
+                incident.severity.as_str(),
+                incident.status.as_str(),
+                incident.title_key,
+                incident.summary,
+                components_json,
+                incident.session_id,
+            ],
+        )?;
+        let incident_id: i64 = transaction.query_row(
+            "SELECT id FROM incidents WHERE external_id = ?1",
+            [&incident.id],
+            |row| row.get(0),
+        )?;
+        transaction.execute(
+            "DELETE FROM incident_events WHERE incident_id = ?1",
+            [incident_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM incident_diagnoses WHERE incident_id = ?1",
+            [incident_id],
+        )?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO incident_events (
+                     event_id, incident_id, at_ms, monotonic_ms, last_seen_ms, category,
+                     severity, component, sensor_id, title_key, summary, duration_ms,
+                     resolution, provenance_source, replay, synthetic, occurrence_count,
+                     evidence_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            )?;
+            for event in &incident.events {
+                if event.evidence.len() > crate::incident::MAX_EVIDENCE_PER_EVENT {
+                    return Err(StorageError::InvalidIncident(format!(
+                        "event {} has too much evidence",
+                        event.id
+                    )));
+                }
+                let evidence_json = bounded_json(&event.evidence)?;
+                statement.execute(params![
+                    event.id,
+                    incident_id,
+                    to_sql_timestamp(event.at_ms)?,
+                    event.monotonic_ms.map(to_sql_timestamp).transpose()?,
+                    to_sql_timestamp(event.last_seen_ms)?,
+                    event.category.slug(),
+                    event.severity.as_str(),
+                    event.component,
+                    event.sensor_id,
+                    event.title_key,
+                    event.summary,
+                    event.duration_ms.map(to_sql_timestamp).transpose()?,
+                    event.resolution.as_str(),
+                    event.provenance.source,
+                    i64::from(event.provenance.replay),
+                    i64::from(event.provenance.synthetic),
+                    i64::from(event.occurrence_count),
+                    evidence_json,
+                ])?;
+            }
+        }
+        {
+            let mut statement = transaction.prepare(
+                "INSERT INTO incident_diagnoses (incident_id, diagnosis_id, payload_json)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for diagnosis in &incident.diagnoses {
+                statement.execute(params![incident_id, diagnosis.id, bounded_json(diagnosis)?])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Bounded incident metadata page, newest first.
+    pub fn incidents_page(
+        &self,
+        limit: u32,
+        offset: u32,
+        severity: Option<IncidentSeverity>,
+        status: Option<ResolutionStatus>,
+    ) -> Result<Vec<IncidentRow>, StorageError> {
+        let mut sql = String::from(
+            "SELECT i.id, i.external_id, i.started_at_ms, i.updated_at_ms, i.ended_at_ms,
+                    i.severity, i.status, i.title_key, i.summary, i.components_json,
+                    (SELECT COUNT(*) FROM incident_events e WHERE e.incident_id = i.id)
+             FROM incidents i WHERE 1 = 1",
+        );
+        let mut values = Vec::new();
+        if let Some(severity) = severity {
+            sql.push_str(" AND i.severity = ?");
+            values.push(SqlValue::Text(severity.as_str().to_string()));
+        }
+        if let Some(status) = status {
+            sql.push_str(" AND i.status = ?");
+            values.push(SqlValue::Text(status.as_str().to_string()));
+        }
+        sql.push_str(" ORDER BY i.started_at_ms DESC, i.id DESC LIMIT ? OFFSET ?");
+        values.push(SqlValue::Integer(i64::from(limit.clamp(1, 100))));
+        values.push(SqlValue::Integer(i64::from(offset)));
+
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, i64>(10)?,
+            ))
+        })?;
+        let mut incidents = Vec::new();
+        for row in rows {
+            let (
+                id,
+                external_id,
+                started,
+                updated,
+                ended,
+                severity,
+                status,
+                title_key,
+                summary,
+                components_json,
+                event_count,
+            ) = row?;
+            incidents.push(IncidentRow {
+                id,
+                external_id,
+                started_at_ms: from_sql_timestamp(started)?,
+                updated_at_ms: from_sql_timestamp(updated)?,
+                ended_at_ms: from_sql_optional_timestamp(ended)?,
+                severity: IncidentSeverity::from_storage_str(&severity),
+                status: ResolutionStatus::from_storage_str(&status),
+                title_key,
+                summary,
+                components: parse_json_vec(&components_json, "incident components")?,
+                event_count: event_count.max(0) as u64,
+            });
+        }
+        Ok(incidents)
+    }
+
+    pub fn incident_count(&self) -> Result<u64, StorageError> {
+        Ok(self
+            .connection
+            .query_row("SELECT COUNT(*) FROM incidents", [], |row| {
+                row.get::<_, i64>(0)
+            })? as u64)
+    }
+
+    /// Load one incident and all of its bounded children.
+    pub fn load_incident(&self, external_id: &str) -> Result<Option<Incident>, StorageError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT id, external_id, started_at_ms, updated_at_ms, ended_at_ms, severity,
+                        status, title_key, summary, components_json, session_id
+                 FROM incidents WHERE external_id = ?1",
+                [external_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, String>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, String>(9)?,
+                        row.get::<_, Option<i64>>(10)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            id,
+            external_id,
+            started,
+            updated,
+            ended,
+            severity,
+            status,
+            title_key,
+            summary,
+            components_json,
+            session_id,
+        )) = row
+        else {
+            return Ok(None);
+        };
+
+        let mut event_statement = self.connection.prepare(
+            "SELECT event_id, at_ms, monotonic_ms, last_seen_ms, category, severity, component,
+                    sensor_id, title_key, summary, duration_ms, resolution, provenance_source,
+                    replay, synthetic, occurrence_count, evidence_json
+             FROM incident_events WHERE incident_id = ?1
+             ORDER BY at_ms, COALESCE(monotonic_ms, at_ms), event_id",
+        )?;
+        let event_rows = event_statement.query_map([id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+                row.get::<_, String>(11)?,
+                row.get::<_, String>(12)?,
+                row.get::<_, i64>(13)?,
+                row.get::<_, i64>(14)?,
+                row.get::<_, i64>(15)?,
+                row.get::<_, String>(16)?,
+            ))
+        })?;
+        let mut events = Vec::new();
+        for row in event_rows {
+            let (
+                event_id,
+                at_ms,
+                monotonic_ms,
+                last_seen_ms,
+                category,
+                event_severity,
+                component,
+                sensor_id,
+                event_title,
+                event_summary,
+                duration_ms,
+                resolution,
+                provenance_source,
+                replay,
+                synthetic,
+                occurrence_count,
+                evidence_json,
+            ) = row?;
+            events.push(IncidentEvent {
+                id: event_id,
+                at_ms: from_sql_timestamp(at_ms)?,
+                monotonic_ms: from_sql_optional_timestamp(monotonic_ms)?,
+                last_seen_ms: from_sql_timestamp(last_seen_ms)?,
+                category: EventCategory::from_slug(&category).ok_or_else(|| {
+                    StorageError::InvalidIncident(format!("unknown event category {category}"))
+                })?,
+                severity: IncidentSeverity::from_storage_str(&event_severity),
+                component,
+                sensor_id,
+                title_key: event_title,
+                summary: event_summary,
+                evidence: parse_json_vec(&evidence_json, "event evidence")?,
+                duration_ms: from_sql_optional_timestamp(duration_ms)?,
+                resolution: ResolutionStatus::from_storage_str(&resolution),
+                provenance: Provenance {
+                    source: provenance_source,
+                    collector: None,
+                    replay: replay != 0,
+                    synthetic: synthetic != 0,
+                },
+                occurrence_count: occurrence_count.max(1) as u32,
+            });
+        }
+
+        let mut diagnosis_statement = self.connection.prepare(
+            "SELECT payload_json FROM incident_diagnoses WHERE incident_id = ?1 ORDER BY id",
+        )?;
+        let diagnosis_rows = diagnosis_statement.query_map([id], |row| row.get::<_, String>(0))?;
+        let mut diagnoses = Vec::new();
+        for row in diagnosis_rows {
+            let payload = row?;
+            diagnoses.push(
+                serde_json::from_str::<Diagnosis>(&payload).map_err(|error| {
+                    StorageError::InvalidIncident(format!("stored diagnosis: {error}"))
+                })?,
+            );
+        }
+
+        Ok(Some(Incident {
+            id: external_id,
+            started_at_ms: from_sql_timestamp(started)?,
+            updated_at_ms: from_sql_timestamp(updated)?,
+            ended_at_ms: from_sql_optional_timestamp(ended)?,
+            severity: IncidentSeverity::from_storage_str(&severity),
+            status: ResolutionStatus::from_storage_str(&status),
+            title_key,
+            summary,
+            components: parse_json_vec(&components_json, "incident components")?,
+            session_id,
+            events,
+            diagnoses,
+        }))
+    }
+
+    /// Update the resolution state of one persisted incident and its events.
+    pub fn update_incident_status(
+        &self,
+        external_id: &str,
+        status: ResolutionStatus,
+        at_ms: u64,
+    ) -> Result<usize, StorageError> {
+        let at = to_sql_timestamp(at_ms)?;
+        let transaction = self.connection.unchecked_transaction()?;
+        let updated = transaction.execute(
+            "UPDATE incidents SET status = ?1, updated_at_ms = MAX(updated_at_ms, ?2),
+                    ended_at_ms = CASE WHEN ?1 = 'resolved'
+                                       THEN COALESCE(ended_at_ms, ?2)
+                                       ELSE ended_at_ms END
+             WHERE external_id = ?3",
+            params![status.as_str(), at, external_id],
+        )?;
+        if updated > 0 {
+            let incident_id: i64 = transaction.query_row(
+                "SELECT id FROM incidents WHERE external_id = ?1",
+                [external_id],
+                |row| row.get(0),
+            )?;
+            match status {
+                ResolutionStatus::Resolved => {
+                    transaction.execute(
+                        "UPDATE incident_events SET resolution = 'resolved',
+                                last_seen_ms = MAX(last_seen_ms, ?1)
+                         WHERE incident_id = ?2",
+                        params![at, incident_id],
+                    )?;
+                }
+                ResolutionStatus::Acknowledged => {
+                    transaction.execute(
+                        "UPDATE incident_events SET resolution = 'acknowledged'
+                         WHERE incident_id = ?1 AND resolution = 'open'",
+                        [incident_id],
+                    )?;
+                }
+                ResolutionStatus::Open | ResolutionStatus::Unknown => {}
+            }
+        }
+        transaction.commit()?;
+        Ok(updated)
+    }
+
+    /// Query the persisted unified timeline with SQL-side filtering and a hard
+    /// output bound.
+    pub fn timeline_events(
+        &self,
+        filter: &TimelineFilter,
+        limit: usize,
+    ) -> Result<Vec<StoredTimelineEvent>, StorageError> {
+        let mut sql = String::from(
+            "SELECT i.external_id, e.event_id, e.at_ms, e.monotonic_ms, e.last_seen_ms,
+                    e.category, e.severity, e.component, e.sensor_id, e.title_key, e.summary,
+                    e.duration_ms, e.resolution, e.provenance_source, e.replay, e.synthetic,
+                    e.occurrence_count, e.evidence_json
+             FROM incident_events e JOIN incidents i ON i.id = e.incident_id
+             WHERE 1 = 1",
+        );
+        let mut values = Vec::new();
+        if let Some(start) = filter.start_ms {
+            sql.push_str(" AND e.at_ms >= ?");
+            values.push(SqlValue::Integer(to_sql_timestamp(start)?));
+        }
+        if let Some(end) = filter.end_ms {
+            sql.push_str(" AND e.at_ms <= ?");
+            values.push(SqlValue::Integer(to_sql_timestamp(end)?));
+        }
+        if let Some(component) = &filter.component {
+            sql.push_str(" AND e.component LIKE ? ESCAPE '\\'");
+            values.push(SqlValue::Text(format!("%{}%", escape_like(component))));
+        }
+        if let Some(sensor) = &filter.sensor_id {
+            sql.push_str(" AND e.sensor_id LIKE ? ESCAPE '\\'");
+            values.push(SqlValue::Text(format!("%{}%", escape_like(sensor))));
+        }
+        if let Some(severity) = filter.minimum_severity {
+            match severity {
+                IncidentSeverity::Info => {}
+                IncidentSeverity::Warning => {
+                    sql.push_str(" AND e.severity IN ('warning', 'critical')");
+                }
+                IncidentSeverity::Critical => sql.push_str(" AND e.severity = 'critical'"),
+            }
+        }
+        if let Some(category) = filter.category {
+            sql.push_str(" AND e.category = ?");
+            values.push(SqlValue::Text(category.slug().to_string()));
+        }
+        if let Some(source) = &filter.source {
+            sql.push_str(" AND e.provenance_source LIKE ? ESCAPE '\\'");
+            values.push(SqlValue::Text(format!("%{}%", escape_like(source))));
+        }
+        if let Some(resolution) = filter.resolution {
+            sql.push_str(" AND e.resolution = ?");
+            values.push(SqlValue::Text(resolution.as_str().to_string()));
+        }
+        sql.push_str(" ORDER BY e.at_ms, COALESCE(e.monotonic_ms, e.at_ms), e.event_id LIMIT ?");
+        values.push(SqlValue::Integer(limit.clamp(1, 1000) as i64));
+
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, Option<i64>>(11)?,
+                row.get::<_, String>(12)?,
+                row.get::<_, String>(13)?,
+                row.get::<_, i64>(14)?,
+                row.get::<_, i64>(15)?,
+                row.get::<_, i64>(16)?,
+                row.get::<_, String>(17)?,
+            ))
+        })?;
+        let mut timeline = Vec::new();
+        for row in rows {
+            let (
+                incident_external_id,
+                event_id,
+                at_ms,
+                monotonic_ms,
+                last_seen_ms,
+                category,
+                severity,
+                component,
+                sensor_id,
+                title_key,
+                summary,
+                duration_ms,
+                resolution,
+                provenance_source,
+                replay,
+                synthetic,
+                occurrence_count,
+                evidence_json,
+            ) = row?;
+            timeline.push(StoredTimelineEvent {
+                incident_external_id,
+                event: IncidentEvent {
+                    id: event_id,
+                    at_ms: from_sql_timestamp(at_ms)?,
+                    monotonic_ms: from_sql_optional_timestamp(monotonic_ms)?,
+                    last_seen_ms: from_sql_timestamp(last_seen_ms)?,
+                    category: EventCategory::from_slug(&category).ok_or_else(|| {
+                        StorageError::InvalidIncident(format!("unknown event category {category}"))
+                    })?,
+                    severity: IncidentSeverity::from_storage_str(&severity),
+                    component,
+                    sensor_id,
+                    title_key,
+                    summary,
+                    evidence: parse_json_vec(&evidence_json, "event evidence")?,
+                    duration_ms: from_sql_optional_timestamp(duration_ms)?,
+                    resolution: ResolutionStatus::from_storage_str(&resolution),
+                    provenance: Provenance {
+                        source: provenance_source,
+                        collector: None,
+                        replay: replay != 0,
+                        synthetic: synthetic != 0,
+                    },
+                    occurrence_count: occurrence_count.max(1) as u32,
+                },
+            });
+        }
+        Ok(timeline)
+    }
+
+    /// Rebuild one resolution's aggregates for a recording. Raw samples are
+    /// never changed, and an existing aggregate set is replaced only for the
+    /// requested resolution inside one transaction.
+    pub fn rebuild_aggregates(
+        &self,
+        session_id: i64,
+        resolution_ms: u32,
+    ) -> Result<u64, StorageError> {
+        let resolution = i64::from(resolution_ms.clamp(1_000, 3_600_000));
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
+            "DELETE FROM metric_aggregates WHERE session_id = ?1 AND resolution_ms = ?2",
+            params![session_id, resolution],
+        )?;
+        let mut buckets = 0_u64;
+        {
+            let mut source = transaction.prepare(
+                "SELECT metric_id, timestamp_ms, value FROM samples
+                 WHERE session_id = ?1 ORDER BY metric_id, timestamp_ms",
+            )?;
+            let mut insert = transaction.prepare(
+                "INSERT OR REPLACE INTO metric_aggregates (
+                     session_id, metric_id, resolution_ms, bucket_start_ms, bucket_end_ms,
+                     min_value, max_value, mean_value, p95_value, sample_count, missing_count
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )?;
+            let mut rows = source.query([session_id])?;
+            let mut current_metric = String::new();
+            let mut bucket_start = 0_i64;
+            let mut have_bucket = false;
+            let mut accumulator = AggregateAccumulator::default();
+            while let Some(row) = rows.next()? {
+                let metric: String = row.get(0)?;
+                let timestamp: i64 = row.get(1)?;
+                if timestamp < 0 {
+                    continue;
+                }
+                let value: Option<f64> = row.get(2)?;
+                let bucket = timestamp - timestamp.rem_euclid(resolution);
+                if !have_bucket || metric != current_metric || bucket != bucket_start {
+                    if have_bucket {
+                        accumulator.flush(
+                            &mut insert,
+                            session_id,
+                            &current_metric,
+                            resolution,
+                            bucket_start,
+                        )?;
+                        buckets = buckets.saturating_add(1);
+                    }
+                    current_metric = metric;
+                    bucket_start = bucket;
+                    have_bucket = true;
+                    accumulator.reset();
+                }
+                accumulator.observe(value);
+            }
+            if have_bucket {
+                accumulator.flush(
+                    &mut insert,
+                    session_id,
+                    &current_metric,
+                    resolution,
+                    bucket_start,
+                )?;
+                buckets = buckets.saturating_add(1);
+            }
+        }
+        transaction.commit()?;
+        Ok(buckets)
+    }
+
+    /// Read aggregate buckets overlapping an inclusive range.
+    pub fn query_aggregates(
+        &self,
+        session_id: i64,
+        metric_id: &str,
+        resolution_ms: u32,
+        start_ms: u64,
+        end_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<AggregatePoint>, StorageError> {
+        if start_ms > end_ms {
+            return Err(StorageError::InvalidRange {
+                start: start_ms,
+                end: end_ms,
+            });
+        }
+        let resolution = i64::from(resolution_ms.clamp(1_000, 3_600_000));
+        let mut statement = self.connection.prepare(
+            "SELECT resolution_ms, bucket_start_ms, bucket_end_ms, min_value, max_value,
+                    mean_value, p95_value, sample_count, missing_count
+             FROM metric_aggregates
+             WHERE session_id = ?1 AND metric_id = ?2 AND resolution_ms = ?3
+               AND bucket_end_ms >= ?4 AND bucket_start_ms <= ?5
+             ORDER BY bucket_start_ms LIMIT ?6",
+        )?;
+        let rows = statement.query_map(
+            params![
+                session_id,
+                metric_id,
+                resolution,
+                to_sql_timestamp(start_ms)?,
+                to_sql_timestamp(end_ms)?,
+                limit.clamp(1, 10_000) as i64
+            ],
+            |row| {
+                Ok(AggregatePoint {
+                    metric_id: metric_id.to_string(),
+                    resolution_ms: row.get::<_, i64>(0)? as u32,
+                    bucket_start_ms: row.get::<_, i64>(1)? as u64,
+                    bucket_end_ms: row.get::<_, i64>(2)? as u64,
+                    min: row.get(3)?,
+                    max: row.get(4)?,
+                    mean: row.get(5)?,
+                    p95: row.get(6)?,
+                    samples: row.get::<_, i64>(7)? as u64,
+                    missing: row.get::<_, i64>(8)? as u64,
+                })
+            },
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Resolutions that currently have aggregates for a recording.
+    pub fn aggregate_resolutions(&self, session_id: i64) -> Result<Vec<u32>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT DISTINCT resolution_ms FROM metric_aggregates
+             WHERE session_id = ?1 ORDER BY resolution_ms",
+        )?;
+        let rows = statement.query_map([session_id], |row| row.get::<_, i64>(0))?;
+        Ok(rows
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|value| value as u32)
+            .collect())
+    }
+
+    /// Run SQLite's bounded quick integrity check.
+    pub fn integrity_check(&self) -> Result<(), StorageError> {
+        let result: String = self
+            .connection
+            .query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        if result == "ok" {
+            Ok(())
+        } else {
+            Err(StorageError::CorruptDatabase(result))
+        }
     }
 
     /// Space used by the database and its WAL/SHM companions, in bytes.
@@ -2162,7 +3066,7 @@ mod tests {
                 .unwrap();
         }
         let storage = Storage::open(&path).unwrap();
-        assert_eq!(storage.schema_version().unwrap(), 5);
+        assert_eq!(storage.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(storage.sessions().unwrap()[0].label, "old");
         assert_eq!(storage.session_samples(1).unwrap()[0].value, Some(2.5));
         // The redundant named index is gone; the primary-key index remains.
@@ -2311,6 +3215,131 @@ mod tests {
         assert_eq!(sessions[0].sample_count, 10);
         assert_eq!(sessions[0].status, SessionStatus::Completed);
         assert!(storage.usage_bytes() > 0);
+    }
+
+    #[test]
+    fn incident_and_timeline_round_trip() {
+        let storage = Storage::in_memory().unwrap();
+        let event = IncidentEvent::new(
+            1_000,
+            EventCategory::Thermal,
+            IncidentSeverity::Warning,
+            "investigation.event.thermal",
+            Provenance::live("test"),
+        )
+        .with_component("cpu0")
+        .with_sensor("coretemp:Package")
+        .with_duration(500)
+        .with_evidence(crate::incident::Evidence::new(
+            crate::incident::EvidenceClass::MeasuredObservation,
+            1_000,
+            "test",
+            "package temperature 82 C",
+        ));
+        let diagnosis = Diagnosis::new(
+            "investigation.diagnosis.thermal",
+            crate::incident::EvidenceClass::PlausibleHypothesis,
+            IncidentSeverity::Warning,
+        );
+        let incident = Incident {
+            id: "incident:test".to_string(),
+            started_at_ms: 1_000,
+            updated_at_ms: 2_000,
+            ended_at_ms: None,
+            severity: IncidentSeverity::Warning,
+            status: ResolutionStatus::Open,
+            title_key: "investigation.event.thermal".to_string(),
+            summary: "thermal event".to_string(),
+            components: vec!["cpu0".to_string()],
+            session_id: None,
+            events: vec![event],
+            diagnoses: vec![diagnosis],
+        };
+        storage.save_incident(&incident).unwrap();
+        assert_eq!(storage.incident_count().unwrap(), 1);
+        assert_eq!(
+            storage.load_incident("incident:test").unwrap(),
+            Some(incident)
+        );
+        let page = storage.incidents_page(10, 0, None, None).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].event_count, 1);
+        assert_eq!(page[0].components, vec!["cpu0".to_string()]);
+
+        let timeline = storage
+            .timeline_events(
+                &TimelineFilter {
+                    component: Some("CPU".to_string()),
+                    source: Some("test".to_string()),
+                    ..TimelineFilter::default()
+                },
+                10,
+            )
+            .unwrap();
+        assert_eq!(timeline.len(), 1);
+        assert_eq!(timeline[0].incident_external_id, "incident:test");
+        assert_eq!(timeline[0].event.component.as_deref(), Some("cpu0"));
+        assert_eq!(timeline[0].event.evidence.len(), 1);
+
+        assert_eq!(
+            storage
+                .update_incident_status("incident:test", ResolutionStatus::Resolved, 3_000)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            storage
+                .update_incident_status("missing", ResolutionStatus::Resolved, 3_000)
+                .unwrap(),
+            0
+        );
+        let loaded = storage
+            .load_incident("incident:test")
+            .unwrap()
+            .expect("incident");
+        assert_eq!(loaded.status, ResolutionStatus::Resolved);
+    }
+
+    #[test]
+    fn aggregates_preserve_peaks_gaps_and_resolution() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage.start_session("aggregate", 0, 1_000).unwrap();
+        storage
+            .insert_samples(
+                id,
+                &[
+                    sample("m", 0, Some(1.0)),
+                    sample("m", 1_000, Some(2.0)),
+                    sample("m", 2_000, None),
+                    sample("m", 59_000, Some(4.0)),
+                    sample("m", 60_000, Some(10.0)),
+                    sample("m", 61_000, None),
+                    sample("m", 120_000, Some(5.0)),
+                ],
+            )
+            .unwrap();
+        assert_eq!(storage.rebuild_aggregates(id, 60_000).unwrap(), 3);
+        assert_eq!(storage.aggregate_resolutions(id).unwrap(), vec![60_000]);
+        // Rebuilding is idempotent and never changes the raw samples.
+        assert_eq!(storage.rebuild_aggregates(id, 60_000).unwrap(), 3);
+        assert_eq!(storage.session_samples(id).unwrap().len(), 7);
+
+        let buckets = storage
+            .query_aggregates(id, "m", 60_000, 0, 120_000, 10)
+            .unwrap();
+        assert_eq!(buckets.len(), 3);
+        assert_eq!(buckets[0].bucket_start_ms, 0);
+        assert_eq!(buckets[0].samples, 3);
+        assert_eq!(buckets[0].missing, 1);
+        assert_eq!(buckets[0].min, Some(1.0));
+        assert_eq!(buckets[0].max, Some(4.0));
+        assert!((buckets[0].mean.unwrap() - 7.0 / 3.0).abs() < 1e-9);
+        assert_eq!(buckets[0].p95, Some(4.0));
+        assert_eq!(buckets[1].samples, 1);
+        assert_eq!(buckets[1].missing, 1);
+        assert_eq!(buckets[1].mean, Some(10.0));
+        assert_eq!(buckets[2].mean, Some(5.0));
+        assert!(storage.integrity_check().is_ok());
     }
 
     #[test]

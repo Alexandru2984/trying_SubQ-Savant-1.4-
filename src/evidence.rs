@@ -1,0 +1,969 @@
+//! Portable, versioned, offline evidence bundles.
+//!
+//! A bundle is a deterministic JSON document compressed with Zstandard. It is
+//! pure data: importing one never executes commands or changes configuration.
+//! Integrity is a SHA-256 digest over the canonical payload JSON; this detects
+//! accidental corruption and tampering with the payload, but is not a
+//! cryptographic signature or proof of origin.
+
+use std::collections::HashSet;
+use std::io::Read;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::anomaly::AnomalyEvent;
+use crate::incident::{Diagnosis, Incident, IncidentEvent, IncidentSeverity};
+use crate::model::snapshot::{Inventory, Snapshot};
+
+pub const EVIDENCE_FORMAT: &str = "hardwarescope.evidence-bundle";
+pub const EVIDENCE_VERSION: u32 = 1;
+pub const MAX_COMPRESSED_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_DECOMPRESSED_BUNDLE_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_SERIES: usize = 4096;
+pub const MAX_POINTS_PER_SERIES: usize = 20_000;
+pub const MAX_TIMELINE_EVENTS: usize = 10_000;
+pub const MAX_INCIDENTS: usize = 1_000;
+pub const MAX_ANOMALIES: usize = 10_000;
+pub const MAX_DIAGNOSES: usize = 10_000;
+pub const MAX_CAPABILITIES: usize = 512;
+pub const MAX_LIMITATIONS: usize = 256;
+pub const MAX_PROVENANCE_ENTRIES: usize = 1_024;
+pub const MAX_BUNDLE_TEXT_CHARS: usize = 4096;
+
+#[derive(Debug, thiserror::Error)]
+pub enum EvidenceError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("compression error: {0}")]
+    Compression(String),
+    #[error("unsupported evidence format {0}")]
+    Format(String),
+    #[error("unsupported evidence version {0}")]
+    Version(u32),
+    #[error("evidence bundle exceeds the {0}-byte limit")]
+    TooLarge(usize),
+    #[error("evidence integrity check failed")]
+    Integrity,
+    #[error("invalid evidence bundle: {0}")]
+    Invalid(String),
+}
+
+/// Privacy controls applied before a bundle is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundlePrivacy {
+    pub redact_paths: bool,
+    pub redact_network_identifiers: bool,
+    pub include_inventory: bool,
+}
+
+impl Default for BundlePrivacy {
+    fn default() -> Self {
+        Self {
+            redact_paths: true,
+            redact_network_identifiers: true,
+            include_inventory: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivacySummary {
+    pub redacted: bool,
+    pub dropped_sections: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleTimeRange {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleManifest {
+    pub format: String,
+    pub version: u32,
+    pub created_at_ms: u64,
+    pub app_version: String,
+    pub schema_version: u32,
+    pub time_range: Option<BundleTimeRange>,
+    pub series_count: u64,
+    pub point_count: u64,
+    pub timeline_events: u64,
+    pub incidents: u64,
+    pub anomalies: u64,
+    pub diagnoses: u64,
+    pub payload_bytes: u64,
+    pub payload_sha256: String,
+    pub privacy: PrivacySummary,
+}
+
+/// One timestamped value. `None` is an explicit gap, never zero.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EvidencePoint {
+    pub at_ms: u64,
+    pub value: Option<f64>,
+}
+
+/// Bounded metric series with provenance-friendly metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvidenceSeries {
+    pub metric_id: String,
+    pub label: String,
+    pub unit: String,
+    pub aggregate_resolution_ms: Option<u32>,
+    pub points: Vec<EvidencePoint>,
+}
+
+impl EvidenceSeries {
+    pub fn from_snapshot(snapshot: &Snapshot) -> Self {
+        let points = snapshot
+            .sensors
+            .iter()
+            .map(|sensor| EvidencePoint {
+                at_ms: sensor.timestamp_ms,
+                value: sensor.value,
+            })
+            .collect();
+        Self {
+            metric_id: format!("snapshot.sensors.{}", snapshot.sampled_at_ms),
+            label: "snapshot sensors".to_string(),
+            unit: "mixed".to_string(),
+            aggregate_resolution_ms: None,
+            points,
+        }
+    }
+}
+
+/// Static sensor definition without a machine hostname or user path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SensorDefinition {
+    pub id: String,
+    pub chip: String,
+    pub label: String,
+    pub category: String,
+    pub unit: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryEvidence {
+    pub cpu_model: Option<String>,
+    pub architecture: String,
+    pub physical_cores: u32,
+    pub logical_processors: u32,
+    pub total_memory_bytes: u64,
+    pub gpu_names: Vec<String>,
+    pub disk_models: Vec<String>,
+    pub system_model: Option<String>,
+    pub board_name: Option<String>,
+    pub os_name: Option<String>,
+    pub kernel: Option<String>,
+}
+
+impl InventoryEvidence {
+    pub fn from_inventory(inventory: &Inventory) -> Self {
+        Self {
+            cpu_model: inventory.cpu.model_name.clone(),
+            architecture: inventory.cpu.architecture.clone(),
+            physical_cores: inventory.cpu.physical_cores,
+            logical_processors: inventory.cpu.logical_processors,
+            total_memory_bytes: inventory.total_memory_bytes,
+            gpu_names: inventory.gpus.iter().map(|gpu| gpu.name.clone()).collect(),
+            disk_models: inventory
+                .disks
+                .iter()
+                .filter_map(|disk| disk.model.clone())
+                .collect(),
+            system_model: inventory.dmi.system_model.clone(),
+            board_name: inventory.dmi.board_name.clone(),
+            os_name: inventory.os.name.clone(),
+            kernel: inventory.os.kernel.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityState {
+    Supported,
+    TemporarilyUnavailable,
+    Unsupported,
+    PermissionRestricted,
+    NotDetected,
+    Stale,
+    Estimated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectorCapability {
+    pub collector: String,
+    pub state: CapabilityState,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleProvenance {
+    pub source: String,
+    pub at_ms: u64,
+    pub replay: bool,
+    pub synthetic: bool,
+}
+
+/// Correlation evidence in a portable form.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CorrelationEvidence {
+    pub id: String,
+    pub domains: Vec<String>,
+    pub severity: IncidentSeverity,
+    pub headline: String,
+    pub evidence: Vec<(String, String)>,
+    pub explanation: String,
+    pub limitations: String,
+}
+
+/// The actual portable investigation payload.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EvidencePayload {
+    pub inventory: Option<InventoryEvidence>,
+    pub sensors: Vec<SensorDefinition>,
+    pub series: Vec<EvidenceSeries>,
+    pub timeline: Vec<IncidentEvent>,
+    pub incidents: Vec<Incident>,
+    pub anomalies: Vec<AnomalyEvent>,
+    pub correlations: Vec<CorrelationEvidence>,
+    pub diagnoses: Vec<Diagnosis>,
+    pub capabilities: Vec<CollectorCapability>,
+    pub limitations: Vec<String>,
+    pub provenance: Vec<BundleProvenance>,
+}
+
+impl EvidencePayload {
+    pub fn from_snapshot(snapshot: &Snapshot, inventory: Option<&Inventory>) -> Self {
+        Self {
+            inventory: inventory.map(InventoryEvidence::from_inventory),
+            sensors: snapshot
+                .sensors
+                .iter()
+                .map(|sensor| SensorDefinition {
+                    id: sensor.id.clone(),
+                    chip: sensor.chip.clone(),
+                    label: sensor.label.clone(),
+                    category: format!("{:?}", sensor.category),
+                    unit: sensor.unit.symbol().to_string(),
+                    source: sensor.source.clone(),
+                })
+                .collect(),
+            series: vec![EvidenceSeries::from_snapshot(snapshot)],
+            ..Self::default()
+        }
+    }
+
+    /// Earliest and latest timestamp present in any section.
+    pub fn time_range(&self) -> Option<BundleTimeRange> {
+        let mut start: Option<u64> = None;
+        let mut end: Option<u64> = None;
+        let mut include = |at: u64| {
+            start = Some(start.map_or(at, |value| value.min(at)));
+            end = Some(end.map_or(at, |value| value.max(at)));
+        };
+        for series in &self.series {
+            for point in &series.points {
+                include(point.at_ms);
+            }
+        }
+        for event in &self.timeline {
+            include(event.at_ms);
+            include(event.last_seen_ms);
+        }
+        for incident in &self.incidents {
+            include(incident.started_at_ms);
+            include(incident.updated_at_ms);
+        }
+        for anomaly in &self.anomalies {
+            include(anomaly.detected_at_ms);
+        }
+        for provenance in &self.provenance {
+            include(provenance.at_ms);
+        }
+        start
+            .zip(end)
+            .map(|(start_ms, end_ms)| BundleTimeRange { start_ms, end_ms })
+    }
+
+    fn sanitize(&mut self, privacy: BundlePrivacy) {
+        if !privacy.include_inventory {
+            self.inventory = None;
+        }
+        let redact = |text: &mut String| {
+            *text = sanitize_text(text, privacy);
+        };
+        if let Some(inventory) = &mut self.inventory {
+            for text in [
+                &mut inventory.cpu_model,
+                &mut inventory.system_model,
+                &mut inventory.board_name,
+                &mut inventory.os_name,
+                &mut inventory.kernel,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                redact(text);
+            }
+            for text in inventory
+                .gpu_names
+                .iter_mut()
+                .chain(inventory.disk_models.iter_mut())
+            {
+                redact(text);
+            }
+        }
+        for sensor in &mut self.sensors {
+            redact(&mut sensor.label);
+            redact(&mut sensor.source);
+        }
+        for series in &mut self.series {
+            redact(&mut series.label);
+        }
+        for event in &mut self.timeline {
+            sanitize_event(event, privacy);
+        }
+        for incident in &mut self.incidents {
+            redact(&mut incident.summary);
+            for event in &mut incident.events {
+                sanitize_event(event, privacy);
+            }
+            for diagnosis in &mut incident.diagnoses {
+                sanitize_diagnosis(diagnosis, privacy);
+            }
+        }
+        for correlation in &mut self.correlations {
+            redact(&mut correlation.headline);
+            redact(&mut correlation.explanation);
+            redact(&mut correlation.limitations);
+            for (_, value) in &mut correlation.evidence {
+                redact(value);
+            }
+        }
+        for diagnosis in &mut self.diagnoses {
+            sanitize_diagnosis(diagnosis, privacy);
+        }
+        for capability in &mut self.capabilities {
+            redact(&mut capability.detail);
+        }
+        for limitation in &mut self.limitations {
+            redact(limitation);
+        }
+        for provenance in &mut self.provenance {
+            redact(&mut provenance.source);
+        }
+    }
+
+    fn validate(&self) -> Result<(), EvidenceError> {
+        if self.series.len() > MAX_SERIES {
+            return Err(EvidenceError::Invalid("too many series".to_string()));
+        }
+        let mut series_keys = HashSet::new();
+        let mut point_count = 0_u64;
+        for series in &self.series {
+            validate_text("series metric", &series.metric_id)?;
+            validate_text("series label", &series.label)?;
+            validate_text("series unit", &series.unit)?;
+            if series.points.len() > MAX_POINTS_PER_SERIES {
+                return Err(EvidenceError::Invalid(format!(
+                    "series {} has too many points",
+                    series.metric_id
+                )));
+            }
+            if !series_keys.insert((series.metric_id.clone(), series.aggregate_resolution_ms)) {
+                return Err(EvidenceError::Invalid(format!(
+                    "duplicate series {}",
+                    series.metric_id
+                )));
+            }
+            let mut previous = None;
+            for point in &series.points {
+                if previous.is_some_and(|value| point.at_ms <= value) {
+                    return Err(EvidenceError::Invalid(format!(
+                        "series {} timestamps are not strictly increasing",
+                        series.metric_id
+                    )));
+                }
+                if point.value.is_some_and(|value| !value.is_finite()) {
+                    return Err(EvidenceError::Invalid(format!(
+                        "series {} contains a non-finite value",
+                        series.metric_id
+                    )));
+                }
+                previous = Some(point.at_ms);
+                point_count = point_count.saturating_add(1);
+            }
+        }
+        if self.timeline.len() > MAX_TIMELINE_EVENTS {
+            return Err(EvidenceError::Invalid(
+                "too many timeline events".to_string(),
+            ));
+        }
+        let mut event_ids = HashSet::new();
+        for event in &self.timeline {
+            validate_event(event, &mut event_ids)?;
+        }
+        if self.incidents.len() > MAX_INCIDENTS {
+            return Err(EvidenceError::Invalid("too many incidents".to_string()));
+        }
+        let mut incident_ids = HashSet::new();
+        let mut evidence_ids: HashSet<String> = self
+            .timeline
+            .iter()
+            .flat_map(|event| event.evidence.iter().map(|evidence| evidence.id.clone()))
+            .collect();
+        for incident in &self.incidents {
+            validate_text("incident id", &incident.id)?;
+            if !incident_ids.insert(incident.id.clone()) {
+                return Err(EvidenceError::Invalid(format!(
+                    "duplicate incident {}",
+                    incident.id
+                )));
+            }
+            if incident.events.len() > crate::incident::MAX_EVENTS_PER_INCIDENT {
+                return Err(EvidenceError::Invalid(format!(
+                    "incident {} has too many events",
+                    incident.id
+                )));
+            }
+            for event in &incident.events {
+                validate_event(event, &mut event_ids)?;
+                evidence_ids.extend(event.evidence.iter().map(|evidence| evidence.id.clone()));
+            }
+            for diagnosis in &incident.diagnoses {
+                validate_diagnosis(diagnosis, &evidence_ids)?;
+            }
+        }
+        if self.anomalies.len() > MAX_ANOMALIES {
+            return Err(EvidenceError::Invalid("too many anomalies".to_string()));
+        }
+        let mut anomaly_ids = HashSet::new();
+        for anomaly in &self.anomalies {
+            validate_text("anomaly id", &anomaly.id)?;
+            validate_text("anomaly metric", &anomaly.metric)?;
+            if !anomaly_ids.insert(anomaly.id.clone()) {
+                return Err(EvidenceError::Invalid(format!(
+                    "duplicate anomaly {}",
+                    anomaly.id
+                )));
+            }
+        }
+        if self.diagnoses.len() > MAX_DIAGNOSES {
+            return Err(EvidenceError::Invalid("too many diagnoses".to_string()));
+        }
+        let mut diagnosis_ids = HashSet::new();
+        for diagnosis in &self.diagnoses {
+            if !diagnosis_ids.insert(diagnosis.id.clone()) {
+                return Err(EvidenceError::Invalid(format!(
+                    "duplicate diagnosis {}",
+                    diagnosis.id
+                )));
+            }
+            validate_diagnosis(diagnosis, &evidence_ids)?;
+        }
+        if self.capabilities.len() > MAX_CAPABILITIES {
+            return Err(EvidenceError::Invalid("too many capabilities".to_string()));
+        }
+        for capability in &self.capabilities {
+            validate_text("capability collector", &capability.collector)?;
+            validate_text("capability detail", &capability.detail)?;
+        }
+        if self.limitations.len() > MAX_LIMITATIONS {
+            return Err(EvidenceError::Invalid("too many limitations".to_string()));
+        }
+        for limitation in &self.limitations {
+            validate_text("limitation", limitation)?;
+        }
+        if self.provenance.len() > MAX_PROVENANCE_ENTRIES {
+            return Err(EvidenceError::Invalid(
+                "too many provenance entries".to_string(),
+            ));
+        }
+        if let Some(range) = self.time_range()
+            && range.start_ms > range.end_ms
+        {
+            return Err(EvidenceError::Invalid("invalid time range".to_string()));
+        }
+        let _ = point_count;
+        Ok(())
+    }
+}
+
+fn sanitize_event(event: &mut IncidentEvent, privacy: BundlePrivacy) {
+    event.summary = sanitize_text(&event.summary, privacy);
+    for evidence in &mut event.evidence {
+        evidence.text = sanitize_text(&evidence.text, privacy);
+        evidence.source = sanitize_text(&evidence.source, privacy);
+    }
+}
+
+fn sanitize_diagnosis(diagnosis: &mut Diagnosis, privacy: BundlePrivacy) {
+    for text in diagnosis
+        .missing_measurements
+        .iter_mut()
+        .chain(diagnosis.alternative_explanations.iter_mut())
+        .chain(diagnosis.verification_steps.iter_mut())
+    {
+        *text = sanitize_text(text, privacy);
+    }
+}
+
+fn sanitize_text(text: &str, privacy: BundlePrivacy) -> String {
+    let mut value = text.to_string();
+    if privacy.redact_paths {
+        value = crate::report::redact_path(&value);
+    }
+    if privacy.redact_network_identifiers {
+        value = crate::report::redact_identifiers(&value);
+    }
+    value
+}
+
+fn validate_text(field: &str, text: &str) -> Result<(), EvidenceError> {
+    if text.chars().count() > MAX_BUNDLE_TEXT_CHARS {
+        return Err(EvidenceError::Invalid(format!(
+            "{field} exceeds {MAX_BUNDLE_TEXT_CHARS} characters"
+        )));
+    }
+    if text
+        .chars()
+        .any(|character| character.is_control() && character != '\n' && character != '\t')
+    {
+        return Err(EvidenceError::Invalid(format!(
+            "{field} contains control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_event(
+    event: &IncidentEvent,
+    event_ids: &mut HashSet<String>,
+) -> Result<(), EvidenceError> {
+    validate_text("event id", &event.id)?;
+    validate_text("event title", &event.title_key)?;
+    validate_text("event summary", &event.summary)?;
+    if event.evidence.len() > crate::incident::MAX_EVIDENCE_PER_EVENT {
+        return Err(EvidenceError::Invalid(format!(
+            "event {} has too much evidence",
+            event.id
+        )));
+    }
+    if !event_ids.insert(event.id.clone()) {
+        return Err(EvidenceError::Invalid(format!(
+            "duplicate event {}",
+            event.id
+        )));
+    }
+    for evidence in &event.evidence {
+        validate_text("evidence id", &evidence.id)?;
+        validate_text("evidence text", &evidence.text)?;
+        validate_text("evidence source", &evidence.source)?;
+    }
+    Ok(())
+}
+
+fn validate_diagnosis(
+    diagnosis: &Diagnosis,
+    evidence_ids: &HashSet<String>,
+) -> Result<(), EvidenceError> {
+    validate_text("diagnosis id", &diagnosis.id)?;
+    validate_text("diagnosis title", &diagnosis.title_key)?;
+    for reference in &diagnosis.supporting_evidence {
+        if reference.starts_with("evidence:") && !evidence_ids.contains(reference) {
+            return Err(EvidenceError::Invalid(format!(
+                "diagnosis {} references missing evidence {reference}",
+                diagnosis.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// A complete bundle: manifest plus payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvidenceBundle {
+    pub manifest: BundleManifest,
+    pub payload: EvidencePayload,
+}
+
+#[derive(Serialize)]
+struct Envelope<'a> {
+    manifest: &'a BundleManifest,
+    payload: &'a EvidencePayload,
+}
+
+impl EvidenceBundle {
+    pub fn new(
+        payload: EvidencePayload,
+        created_at_ms: u64,
+        app_version: impl Into<String>,
+        privacy: BundlePrivacy,
+    ) -> Result<Self, EvidenceError> {
+        let mut payload = payload;
+        payload.sanitize(privacy);
+        payload.validate()?;
+        let payload_json = serde_json::to_vec(&payload)?;
+        if payload_json.len() > MAX_DECOMPRESSED_BUNDLE_BYTES {
+            return Err(EvidenceError::TooLarge(MAX_DECOMPRESSED_BUNDLE_BYTES));
+        }
+        let time_range = payload.time_range();
+        let app_version = crate::incident::bounded_text(app_version.into());
+        let manifest = BundleManifest {
+            format: EVIDENCE_FORMAT.to_string(),
+            version: EVIDENCE_VERSION,
+            created_at_ms,
+            app_version,
+            schema_version: crate::storage::SCHEMA_VERSION,
+            time_range,
+            series_count: payload.series.len() as u64,
+            point_count: payload
+                .series
+                .iter()
+                .map(|series| series.points.len() as u64)
+                .sum(),
+            timeline_events: payload.timeline.len() as u64,
+            incidents: payload.incidents.len() as u64,
+            anomalies: payload.anomalies.len() as u64,
+            diagnoses: payload.diagnoses.len() as u64,
+            payload_bytes: payload_json.len() as u64,
+            payload_sha256: sha256_hex(&payload_json),
+            privacy: PrivacySummary {
+                redacted: privacy.redact_paths || privacy.redact_network_identifiers,
+                dropped_sections: if privacy.include_inventory {
+                    Vec::new()
+                } else {
+                    vec!["inventory".to_string()]
+                },
+            },
+        };
+        let bundle = Self { manifest, payload };
+        bundle.validate()?;
+        Ok(bundle)
+    }
+
+    /// Canonical integrity check over the payload.
+    pub fn validate(&self) -> Result<(), EvidenceError> {
+        if self.manifest.format != EVIDENCE_FORMAT {
+            return Err(EvidenceError::Format(self.manifest.format.clone()));
+        }
+        if self.manifest.version != EVIDENCE_VERSION {
+            return Err(EvidenceError::Version(self.manifest.version));
+        }
+        if self.manifest.app_version.chars().count() > 128 {
+            return Err(EvidenceError::Invalid(
+                "app version is too long".to_string(),
+            ));
+        }
+        if self.manifest.payload_sha256.len() != 64
+            || !self
+                .manifest
+                .payload_sha256
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
+        {
+            return Err(EvidenceError::Integrity);
+        }
+        self.payload.validate()?;
+        let payload_json = serde_json::to_vec(&self.payload)?;
+        if payload_json.len() > MAX_DECOMPRESSED_BUNDLE_BYTES {
+            return Err(EvidenceError::TooLarge(MAX_DECOMPRESSED_BUNDLE_BYTES));
+        }
+        if payload_json.len() as u64 != self.manifest.payload_bytes {
+            return Err(EvidenceError::Integrity);
+        }
+        if sha256_hex(&payload_json) != self.manifest.payload_sha256 {
+            return Err(EvidenceError::Integrity);
+        }
+        if self.manifest.series_count != self.payload.series.len() as u64
+            || self.manifest.timeline_events != self.payload.timeline.len() as u64
+            || self.manifest.incidents != self.payload.incidents.len() as u64
+            || self.manifest.anomalies != self.payload.anomalies.len() as u64
+            || self.manifest.diagnoses != self.payload.diagnoses.len() as u64
+        {
+            return Err(EvidenceError::Integrity);
+        }
+        let actual_range = self.payload.time_range();
+        if actual_range != self.manifest.time_range {
+            return Err(EvidenceError::Integrity);
+        }
+        Ok(())
+    }
+
+    pub fn to_json(&self) -> Result<Vec<u8>, EvidenceError> {
+        self.validate()?;
+        let envelope = Envelope {
+            manifest: &self.manifest,
+            payload: &self.payload,
+        };
+        let json = serde_json::to_vec(&envelope)?;
+        if json.len() > MAX_DECOMPRESSED_BUNDLE_BYTES {
+            return Err(EvidenceError::TooLarge(MAX_DECOMPRESSED_BUNDLE_BYTES));
+        }
+        Ok(json)
+    }
+
+    pub fn to_bytes(&self) -> Result<Vec<u8>, EvidenceError> {
+        let json = self.to_json()?;
+        zstd::stream::encode_all(json.as_slice(), 3).map_err(EvidenceError::Io)
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Result<Self, EvidenceError> {
+        if bytes.len() > MAX_DECOMPRESSED_BUNDLE_BYTES {
+            return Err(EvidenceError::TooLarge(MAX_DECOMPRESSED_BUNDLE_BYTES));
+        }
+        let envelope: EnvelopeOwned = serde_json::from_slice(bytes)?;
+        let bundle = Self {
+            manifest: envelope.manifest,
+            payload: envelope.payload,
+        };
+        bundle.validate()?;
+        Ok(bundle)
+    }
+
+    /// Import an untrusted bundle. Zstandard input is decompressed with a hard
+    /// output limit; plain JSON is also accepted for inspection.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, EvidenceError> {
+        if bytes.len() > MAX_COMPRESSED_BUNDLE_BYTES {
+            return Err(EvidenceError::TooLarge(MAX_COMPRESSED_BUNDLE_BYTES));
+        }
+        let json = if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+            let decoder = zstd::stream::read::Decoder::new(bytes)?;
+            let mut output = Vec::new();
+            decoder
+                .take(MAX_DECOMPRESSED_BUNDLE_BYTES as u64 + 1)
+                .read_to_end(&mut output)?;
+            if output.len() > MAX_DECOMPRESSED_BUNDLE_BYTES {
+                return Err(EvidenceError::TooLarge(MAX_DECOMPRESSED_BUNDLE_BYTES));
+            }
+            output
+        } else {
+            bytes.to_vec()
+        };
+        Self::from_json(&json)
+    }
+}
+
+#[derive(Deserialize)]
+struct EnvelopeOwned {
+    manifest: BundleManifest,
+    payload: EvidencePayload,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anomaly::{BaselineWindow, DetectionMethod, RecoveryStatus};
+    use crate::incident::{EventCategory, Provenance};
+
+    fn point(at_ms: u64, value: Option<f64>) -> EvidencePoint {
+        EvidencePoint { at_ms, value }
+    }
+
+    fn series() -> EvidenceSeries {
+        EvidenceSeries {
+            metric_id: "cpu.usage.total".to_string(),
+            label: "CPU usage".to_string(),
+            unit: "%".to_string(),
+            aggregate_resolution_ms: None,
+            points: vec![
+                point(0, Some(10.0)),
+                point(1_000, None),
+                point(2_000, Some(40.0)),
+            ],
+        }
+    }
+
+    fn event() -> IncidentEvent {
+        IncidentEvent::new(
+            1_000,
+            EventCategory::Thermal,
+            IncidentSeverity::Warning,
+            "investigation.event.thermal",
+            Provenance::live("test"),
+        )
+        .with_component("cpu0")
+        .with_evidence(crate::incident::Evidence::new(
+            crate::incident::EvidenceClass::MeasuredObservation,
+            1_000,
+            "test",
+            "/home/alice/secret 192.168.1.2",
+        ))
+    }
+
+    fn bundle() -> EvidenceBundle {
+        let payload = EvidencePayload {
+            series: vec![series()],
+            timeline: vec![event()],
+            ..EvidencePayload::default()
+        };
+        EvidenceBundle::new(payload, 10_000, "0.7.0", BundlePrivacy::default()).unwrap()
+    }
+
+    #[test]
+    fn round_trip_is_deterministic_and_integrity_checked() {
+        let bundle = bundle();
+        let first = bundle.to_bytes().unwrap();
+        let second = bundle.to_bytes().unwrap();
+        assert_eq!(first, second);
+        let imported = EvidenceBundle::from_bytes(&first).unwrap();
+        assert_eq!(imported, bundle);
+        assert_eq!(imported.manifest.format, EVIDENCE_FORMAT);
+        assert_eq!(imported.manifest.version, EVIDENCE_VERSION);
+    }
+
+    #[test]
+    fn payload_mutation_is_detected() {
+        let mut bundle = bundle();
+        bundle.payload.series[0].points[0].value = Some(999.0);
+        assert!(matches!(bundle.validate(), Err(EvidenceError::Integrity)));
+    }
+
+    #[test]
+    fn malformed_and_oversized_inputs_are_rejected() {
+        assert!(EvidenceBundle::from_bytes(b"not json").is_err());
+        let mut bundle = bundle();
+        bundle.manifest.version = 99;
+        let json = serde_json::to_vec(&bundle).unwrap();
+        assert!(matches!(
+            EvidenceBundle::from_json(&json),
+            Err(EvidenceError::Version(99))
+        ));
+        assert!(matches!(
+            EvidenceBundle::from_bytes(&vec![0u8; MAX_COMPRESSED_BUNDLE_BYTES + 1]),
+            Err(EvidenceError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_series_ordering_and_non_finite_values_are_rejected() {
+        let mut payload = EvidencePayload {
+            series: vec![series()],
+            ..EvidencePayload::default()
+        };
+        payload.series[0].points = vec![point(2_000, Some(1.0)), point(1_000, Some(2.0))];
+        assert!(matches!(
+            EvidenceBundle::new(payload, 0, "0.7.0", BundlePrivacy::default()),
+            Err(EvidenceError::Invalid(_))
+        ));
+
+        let payload = EvidencePayload {
+            series: vec![EvidenceSeries {
+                points: vec![point(0, Some(f64::NAN))],
+                ..series()
+            }],
+            ..EvidencePayload::default()
+        };
+        assert!(matches!(
+            EvidenceBundle::new(payload, 0, "0.7.0", BundlePrivacy::default()),
+            Err(EvidenceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn privacy_redacts_paths_and_network_identifiers() {
+        let bundle = bundle();
+        let evidence = &bundle.payload.timeline[0].evidence[0];
+        assert!(!evidence.text.contains("/home/alice"));
+        assert!(!evidence.text.contains("192.168.1.2"));
+        assert!(bundle.manifest.privacy.redacted);
+    }
+
+    #[test]
+    fn inventory_can_be_dropped_explicitly() {
+        let payload = EvidencePayload {
+            inventory: Some(InventoryEvidence {
+                cpu_model: Some("Test CPU".to_string()),
+                architecture: "x86_64".to_string(),
+                physical_cores: 4,
+                logical_processors: 8,
+                total_memory_bytes: 16,
+                gpu_names: Vec::new(),
+                disk_models: Vec::new(),
+                system_model: None,
+                board_name: None,
+                os_name: None,
+                kernel: None,
+            }),
+            ..EvidencePayload::default()
+        };
+        let bundle = EvidenceBundle::new(
+            payload,
+            0,
+            "0.7.0",
+            BundlePrivacy {
+                include_inventory: false,
+                ..BundlePrivacy::default()
+            },
+        )
+        .unwrap();
+        assert!(bundle.payload.inventory.is_none());
+        assert_eq!(
+            bundle.manifest.privacy.dropped_sections,
+            vec!["inventory".to_string()]
+        );
+    }
+
+    #[test]
+    fn missing_evidence_references_are_rejected() {
+        let anomaly = AnomalyEvent {
+            id: "anomaly:test".to_string(),
+            metric: "cpu.temp".to_string(),
+            component: Some("cpu0".to_string()),
+            sensor_id: None,
+            detected_at_ms: 1_000,
+            baseline: BaselineWindow {
+                samples: 10,
+                start_ms: Some(0),
+                end_ms: Some(900),
+                mean_interval_ms: Some(1000),
+            },
+            baseline_value: 50.0,
+            observed_value: 80.0,
+            deviation: 30.0,
+            score: 3.0,
+            method: DetectionMethod::RobustZScore,
+            severity: crate::anomaly::AnomalySeverity::Warning,
+            supporting_samples: 2,
+            duration_ms: 1_000,
+            limitations: Vec::new(),
+            recovery: RecoveryStatus::Active,
+        };
+        let mut diagnosis = Diagnosis::new(
+            "investigation.diagnosis.test",
+            crate::incident::EvidenceClass::PlausibleHypothesis,
+            IncidentSeverity::Warning,
+        );
+        diagnosis
+            .supporting_evidence
+            .push("evidence:missing".to_string());
+        let payload = EvidencePayload {
+            anomalies: vec![anomaly],
+            diagnoses: vec![diagnosis],
+            ..EvidencePayload::default()
+        };
+        assert!(matches!(
+            EvidenceBundle::new(payload, 0, "0.7.0", BundlePrivacy::default()),
+            Err(EvidenceError::Invalid(_))
+        ));
+    }
+}
