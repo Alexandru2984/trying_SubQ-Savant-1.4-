@@ -8,7 +8,7 @@ the presentation layer. A missing reading becomes an availability state, never a
 | Property | Detail |
 | --- | --- |
 | Interfaces | `/proc/stat`, `/proc/cpuinfo`, `/proc/loadavg`, `/sys/devices/system/cpu/*` |
-| Inventory | vendor, model, family/model/stepping, microcode, topology, caches, NUMA nodes, flags, frequency driver/governor, min/max frequency |
+| Inventory | vendor, model, family/model/stepping, microcode, topology, caches, NUMA nodes, flags, frequency driver/governor, energy-performance preference/choices, advertised/configured/base frequency limits |
 | Topology | sysfs `topology/physical_package_id`, `core_id`; logical processors counted from `/proc/cpuinfo` |
 | Core classes | Only when the kernel exposes `cpu_core`/`cpu_atom` PMUs; never inferred from numbering |
 | Permissions | World-readable on standard Linux |
@@ -21,6 +21,16 @@ already includes them there. The first sample, counter resets and zero-length in
 Per-processor frequency is read from `cpufreq/scaling_cur_freq` (falling back to
 `cpuinfo_cur_freq`) and converted from kHz to Hz. The average is explicitly labeled as the
 operating system's reported/requested frequency, not an effective measured clock.
+
+The following cpufreq values are kept separate and never substituted for one another:
+
+- advertised/hardware limits: `cpuinfo_min_freq`, `cpuinfo_max_freq`;
+- configured policy limits: `scaling_min_freq`, `scaling_max_freq`;
+- base frequency: `base_frequency`;
+- available steps: `scaling_available_frequencies`;
+- energy-performance preference and the preferences the driver reports as available.
+
+Missing or malformed values remain unavailable; they are never stored as zero.
 
 | Metric ID | Kind | Unit | Notes |
 | --- | --- | --- | --- |

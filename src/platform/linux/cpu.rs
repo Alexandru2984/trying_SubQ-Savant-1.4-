@@ -288,6 +288,84 @@ fn parse_cache_size(text: &str) -> Option<u64> {
 }
 
 /// Collect static CPU inventory.
+/// Kernel-reported frequency limits and energy-performance policy.
+///
+/// Advertised (hardware), configured (scaling), base and observed values stay
+/// separate; none of them is treated as the others.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FrequencyCapabilities {
+    pub hardware_min_hz: Option<f64>,
+    pub hardware_max_hz: Option<f64>,
+    pub scaling_min_hz: Option<f64>,
+    pub scaling_max_hz: Option<f64>,
+    pub base_hz: Option<f64>,
+    pub available_hz: Vec<f64>,
+    pub energy_performance_preference: Option<String>,
+    pub energy_performance_available: Vec<String>,
+}
+
+fn valid_frequency_hz(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && value <= 100.0e9
+}
+
+fn frequency_khz(root: &Path, name: &str) -> Option<f64> {
+    read_parse::<f64>(root.join(name))
+        .map(|khz| khz * 1000.0)
+        .filter(|hz| valid_frequency_hz(*hz))
+}
+
+/// Parse cpufreq capabilities from an explicit root for deterministic tests.
+pub fn collect_frequency_capabilities(root: &Path) -> FrequencyCapabilities {
+    let mut available_hz: Vec<f64> = read_attr(root.join("scaling_available_frequencies"))
+        .ok()
+        .flatten()
+        .map(|text| {
+            text.split_whitespace()
+                .filter_map(|value| value.parse::<f64>().ok())
+                .map(|khz| khz * 1000.0)
+                .filter(|hz| valid_frequency_hz(*hz))
+                .collect()
+        })
+        .unwrap_or_default();
+    available_hz.sort_by(|left, right| right.total_cmp(left));
+    available_hz.dedup_by(|left, right| left.total_cmp(right).is_eq());
+    available_hz.truncate(256);
+
+    let clean = |value: String| {
+        let value = value.trim().to_string();
+        (!value.is_empty() && value.chars().count() <= 64 && !value.chars().any(char::is_control))
+            .then_some(value)
+    };
+    let energy_performance_preference = read_attr(root.join("energy_performance_preference"))
+        .ok()
+        .flatten()
+        .and_then(clean);
+    let mut energy_performance_available: Vec<String> =
+        read_attr(root.join("energy_performance_available_preferences"))
+            .ok()
+            .flatten()
+            .map(|text| {
+                text.split_whitespace()
+                    .take(16)
+                    .filter_map(|value| clean(value.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+    energy_performance_available.sort();
+    energy_performance_available.dedup();
+
+    FrequencyCapabilities {
+        hardware_min_hz: frequency_khz(root, "cpuinfo_min_freq"),
+        hardware_max_hz: frequency_khz(root, "cpuinfo_max_freq"),
+        scaling_min_hz: frequency_khz(root, "scaling_min_freq"),
+        scaling_max_hz: frequency_khz(root, "scaling_max_freq"),
+        base_hz: frequency_khz(root, "base_frequency"),
+        available_hz,
+        energy_performance_preference,
+        energy_performance_available,
+    }
+}
+
 pub fn collect_cpu_info() -> CpuInfo {
     let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     let first = parse_cpuinfo_first(&cpuinfo);
@@ -367,10 +445,9 @@ pub fn collect_cpu_info() -> CpuInfo {
     let governor = read_attr(format!("{cpufreq}/scaling_governor"))
         .ok()
         .flatten();
-    let min_frequency_hz =
-        read_parse::<f64>(format!("{cpufreq}/scaling_min_freq")).map(|khz| khz * 1000.0);
-    let max_frequency_hz =
-        read_parse::<f64>(format!("{cpufreq}/scaling_max_freq")).map(|khz| khz * 1000.0);
+    let frequency = collect_frequency_capabilities(Path::new(cpufreq));
+    let min_frequency_hz = frequency.scaling_min_hz;
+    let max_frequency_hz = frequency.scaling_max_hz;
 
     // Heterogeneous classes are reported only when the kernel explicitly
     // exposes separate PMUs; never inferred from processor numbering.
@@ -410,6 +487,14 @@ pub fn collect_cpu_info() -> CpuInfo {
         governor,
         min_frequency_hz,
         max_frequency_hz,
+        hardware_min_frequency_hz: frequency.hardware_min_hz,
+        hardware_max_frequency_hz: frequency.hardware_max_hz,
+        scaling_min_frequency_hz: frequency.scaling_min_hz,
+        scaling_max_frequency_hz: frequency.scaling_max_hz,
+        base_frequency_hz: frequency.base_hz,
+        available_frequencies_hz: frequency.available_hz,
+        energy_performance_preference: frequency.energy_performance_preference,
+        energy_performance_available_preferences: frequency.energy_performance_available,
         core_classes,
         topology: crate::platform::linux::cpu_diag::collect_topology_from(Path::new(
             "/sys/devices/system/cpu",
@@ -509,5 +594,64 @@ btime 1700000000
         let text = "processor : 0\nmodel name : Example CPU\n\nprocessor : 1\nmodel name : Other\n";
         let fields = parse_cpuinfo_first(text);
         assert_eq!(fields.get("model name").unwrap(), "Example CPU");
+    }
+
+    #[test]
+    fn frequency_capabilities_keep_limits_and_preferences_distinct() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, value) in [
+            ("cpuinfo_min_freq", "800000\n"),
+            ("cpuinfo_max_freq", "5000000\n"),
+            ("scaling_min_freq", "1200000\n"),
+            ("scaling_max_freq", "4000000\n"),
+            ("base_frequency", "3000000\n"),
+            (
+                "scaling_available_frequencies",
+                "4000000 2000000 3000000 4000000\n",
+            ),
+            ("energy_performance_preference", "balance_power\n"),
+            (
+                "energy_performance_available_preferences",
+                "default performance balance_power power\n",
+            ),
+        ] {
+            fs::write(dir.path().join(name), value).unwrap();
+        }
+        let capabilities = collect_frequency_capabilities(dir.path());
+        assert_eq!(capabilities.hardware_min_hz, Some(800_000_000.0));
+        assert_eq!(capabilities.hardware_max_hz, Some(5_000_000_000.0));
+        assert_eq!(capabilities.scaling_min_hz, Some(1_200_000_000.0));
+        assert_eq!(capabilities.scaling_max_hz, Some(4_000_000_000.0));
+        assert_eq!(capabilities.base_hz, Some(3_000_000_000.0));
+        assert_eq!(
+            capabilities.available_hz,
+            vec![4_000_000_000.0, 3_000_000_000.0, 2_000_000_000.0]
+        );
+        assert_eq!(
+            capabilities.energy_performance_preference.as_deref(),
+            Some("balance_power")
+        );
+        assert_eq!(
+            capabilities.energy_performance_available,
+            vec!["balance_power", "default", "performance", "power"]
+        );
+    }
+
+    #[test]
+    fn invalid_frequency_values_are_ignored_not_zero() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("cpuinfo_max_freq"), "-1\n").unwrap();
+        fs::write(dir.path().join("scaling_min_freq"), "not-a-number\n").unwrap();
+        fs::write(
+            dir.path().join("scaling_available_frequencies"),
+            "0 -5 bogus 2000000\n",
+        )
+        .unwrap();
+        let capabilities = collect_frequency_capabilities(dir.path());
+        assert_eq!(capabilities.hardware_max_hz, None);
+        assert_eq!(capabilities.scaling_min_hz, None);
+        assert_eq!(capabilities.available_hz, vec![2_000_000_000.0]);
     }
 }

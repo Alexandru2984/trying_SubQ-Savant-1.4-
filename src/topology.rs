@@ -392,6 +392,45 @@ impl<'a> Builder<'a> {
                             .clone()
                             .unwrap_or_else(|| "unavailable".to_string()),
                     ),
+                    (
+                        "energy performance preference".to_string(),
+                        cpu.energy_performance_preference
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "energy performance choices".to_string(),
+                        if cpu.energy_performance_available_preferences.is_empty() {
+                            "unavailable".to_string()
+                        } else {
+                            cpu.energy_performance_available_preferences.join(", ")
+                        },
+                    ),
+                    (
+                        "hardware frequency limits".to_string(),
+                        frequency_pair(
+                            cpu.hardware_min_frequency_hz,
+                            cpu.hardware_max_frequency_hz,
+                        ),
+                    ),
+                    (
+                        "configured scaling limits".to_string(),
+                        frequency_pair(cpu.scaling_min_frequency_hz, cpu.scaling_max_frequency_hz),
+                    ),
+                    (
+                        "base frequency".to_string(),
+                        cpu.base_frequency_hz
+                            .map(|hz| format!("{:.0} Hz", hz))
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "available frequencies".to_string(),
+                        if cpu.available_frequencies_hz.is_empty() {
+                            "unavailable".to_string()
+                        } else {
+                            format!("{} reported", cpu.available_frequencies_hz.len())
+                        },
+                    ),
                 ],
                 sensor_ids: Vec::new(),
                 availability: if cpu.logical_processors > 0 {
@@ -431,6 +470,45 @@ impl<'a> Builder<'a> {
                 "/sys/devices/system/cpu",
             );
         }
+        let frequency_supported = cpu.hardware_min_frequency_hz.is_some()
+            || cpu.hardware_max_frequency_hz.is_some()
+            || cpu.scaling_min_frequency_hz.is_some()
+            || cpu.scaling_max_frequency_hz.is_some()
+            || cpu.base_frequency_hz.is_some()
+            || !cpu.available_frequencies_hz.is_empty();
+        self.add_capability(
+            "cpu.frequency_limits",
+            "CPU",
+            if frequency_supported {
+                CapabilityState::Supported
+            } else {
+                CapabilityState::Unsupported
+            },
+            if frequency_supported {
+                format!(
+                    "{} advertised step(s); hardware {}; configured {}",
+                    cpu.available_frequencies_hz.len(),
+                    frequency_pair(cpu.hardware_min_frequency_hz, cpu.hardware_max_frequency_hz),
+                    frequency_pair(cpu.scaling_min_frequency_hz, cpu.scaling_max_frequency_hz)
+                )
+            } else {
+                "cpufreq limits were not exposed".to_string()
+            },
+            "/sys/devices/system/cpu/cpu0/cpufreq",
+        );
+        self.add_capability(
+            "cpu.energy_performance",
+            "CPU",
+            if cpu.energy_performance_preference.is_some() {
+                CapabilityState::Supported
+            } else {
+                CapabilityState::Unsupported
+            },
+            cpu.energy_performance_preference
+                .clone()
+                .unwrap_or_else(|| "energy-performance preference was not exposed".to_string()),
+            "/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference",
+        );
 
         for package in &cpu.topology.packages {
             let package_id = format!("cpu-package-{}", package.id);
@@ -1432,6 +1510,15 @@ fn pci_kind(device: &PciDevice) -> TopologyKind {
     }
 }
 
+fn frequency_pair(min: Option<f64>, max: Option<f64>) -> String {
+    match (min, max) {
+        (Some(min), Some(max)) => format!("{min:.0} .. {max:.0} Hz"),
+        (Some(min), None) => format!("min {min:.0} Hz"),
+        (None, Some(max)) => format!("max {max:.0} Hz"),
+        (None, None) => "unavailable".to_string(),
+    }
+}
+
 fn pci_link(speed: Option<&str>, width: Option<u32>) -> String {
     match (speed, width) {
         (Some(speed), Some(width)) => format!("{speed} x{width}"),
@@ -1649,6 +1736,49 @@ mod tests {
                 .iter()
                 .any(|edge| edge.relation == TopologyRelation::SharedCache)
         );
+    }
+
+    #[test]
+    fn cpu_frequency_capabilities_are_reported_separately() {
+        let mut inventory = inventory();
+        inventory.cpu.energy_performance_preference = Some("balance_power".to_string());
+        inventory.cpu.energy_performance_available_preferences =
+            vec!["balance_power".to_string(), "performance".to_string()];
+        inventory.cpu.hardware_min_frequency_hz = Some(800_000_000.0);
+        inventory.cpu.hardware_max_frequency_hz = Some(5_000_000_000.0);
+        inventory.cpu.scaling_min_frequency_hz = Some(1_200_000_000.0);
+        inventory.cpu.scaling_max_frequency_hz = Some(4_000_000_000.0);
+        inventory.cpu.base_frequency_hz = Some(3_000_000_000.0);
+        inventory.cpu.available_frequencies_hz =
+            vec![4_000_000_000.0, 3_000_000_000.0, 2_000_000_000.0];
+        let topology = build(&inventory, &snapshot());
+        let cpu = topology.node("cpu").unwrap();
+        assert!(
+            cpu.details
+                .iter()
+                .any(|(key, value)| key == "energy performance preference"
+                    && value == "balance_power")
+        );
+        assert!(
+            cpu.details
+                .iter()
+                .any(|(key, value)| key == "hardware frequency limits"
+                    && value.contains("5000000000"))
+        );
+        assert!(
+            cpu.details
+                .iter()
+                .any(|(key, value)| key == "configured scaling limits"
+                    && value.contains("4000000000"))
+        );
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "cpu.frequency_limits"
+                && capability.state == CapabilityState::Supported
+        }));
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "cpu.energy_performance"
+                && capability.state == CapabilityState::Supported
+        }));
     }
 
     #[test]

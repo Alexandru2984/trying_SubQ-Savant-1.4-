@@ -504,6 +504,83 @@ fn cpu_health(inventory: &Inventory, snapshot: &Snapshot) -> ComponentHealth {
             .with_value(Some(usage), Some("%")),
         );
     }
+    if let Some(preference) = &inventory.cpu.energy_performance_preference {
+        component.add_evidence(HealthEvidence::new(
+            EvidenceNature::HardwareReported,
+            "cpu.energy_performance_preference",
+            preference.clone(),
+            "cpufreq",
+            Availability::Available,
+        ));
+    } else {
+        component.add_missing("Energy-performance preference");
+    }
+    if inventory.cpu.hardware_max_frequency_hz.is_some()
+        || inventory.cpu.hardware_min_frequency_hz.is_some()
+    {
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                "cpu.frequency.hardware_limit",
+                format!(
+                    "hardware limits {}",
+                    frequency_pair(
+                        inventory.cpu.hardware_min_frequency_hz,
+                        inventory.cpu.hardware_max_frequency_hz
+                    )
+                ),
+                "cpufreq",
+                Availability::Available,
+            )
+            .with_value(inventory.cpu.hardware_max_frequency_hz, Some("Hz")),
+        );
+    } else {
+        component.add_missing("Advertised CPU frequency limits");
+    }
+    if inventory.cpu.scaling_max_frequency_hz.is_some()
+        || inventory.cpu.scaling_min_frequency_hz.is_some()
+    {
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                "cpu.frequency.scaling_limit",
+                format!(
+                    "configured scaling limits {}",
+                    frequency_pair(
+                        inventory.cpu.scaling_min_frequency_hz,
+                        inventory.cpu.scaling_max_frequency_hz
+                    )
+                ),
+                "cpufreq",
+                Availability::Available,
+            )
+            .with_value(inventory.cpu.scaling_max_frequency_hz, Some("Hz")),
+        );
+    }
+    if let Some(base) = inventory.cpu.base_frequency_hz {
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                "cpu.frequency.base",
+                format!("base frequency {base:.0} Hz"),
+                "cpufreq",
+                Availability::Available,
+            )
+            .with_value(Some(base), Some("Hz")),
+        );
+    }
+    if !inventory.cpu.available_frequencies_hz.is_empty() {
+        component.add_evidence(HealthEvidence::new(
+            EvidenceNature::HardwareReported,
+            "cpu.frequency.available_steps",
+            format!(
+                "{} advertised frequency step(s)",
+                inventory.cpu.available_frequencies_hz.len()
+            ),
+            "cpufreq",
+            Availability::Available,
+        ));
+    }
     if snapshot.power_domains.is_empty() {
         component.add_missing("CPU package power domain");
     }
@@ -1074,13 +1151,22 @@ fn stable_id(prefix: &str, parts: &[&str]) -> String {
     format!("{prefix}:{hash:016x}")
 }
 
+fn frequency_pair(min: Option<f64>, max: Option<f64>) -> String {
+    match (min, max) {
+        (Some(min), Some(max)) => format!("{min:.0} .. {max:.0} Hz"),
+        (Some(min), None) => format!("min {min:.0} Hz"),
+        (None, Some(max)) => format!("max {max:.0} Hz"),
+        (None, None) => "unavailable".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::devices::SmartAttribute;
     use crate::model::snapshot::{
-        BatterySample, CpuSample, GpuSample, MemoryErrorSample, MemorySample, NetworkSample,
-        SensorReading,
+        BatterySample, CpuInfo, CpuSample, GpuSample, MemoryErrorSample, MemorySample,
+        NetworkSample, SensorReading,
     };
 
     fn smart(health: Option<bool>, media_errors: Option<u64>) -> SmartData {
@@ -1268,6 +1354,39 @@ mod tests {
                 .iter()
                 .any(|evidence| evidence.metric == "memory.ecc.errors")
         );
+    }
+
+    #[test]
+    fn cpu_frequency_capabilities_become_distinct_evidence() {
+        let inventory = Inventory {
+            cpu: CpuInfo {
+                energy_performance_preference: Some("balance_power".to_string()),
+                hardware_min_frequency_hz: Some(800_000_000.0),
+                hardware_max_frequency_hz: Some(5_000_000_000.0),
+                scaling_min_frequency_hz: Some(1_200_000_000.0),
+                scaling_max_frequency_hz: Some(4_000_000_000.0),
+                base_frequency_hz: Some(3_000_000_000.0),
+                available_frequencies_hz: vec![4_000_000_000.0, 3_000_000_000.0],
+                ..CpuInfo::default()
+            },
+            ..Inventory::default()
+        };
+        let profile = inspect(&inventory, &snapshot(), &HashMap::new(), None);
+        let cpu = profile.component("cpu").unwrap();
+        for metric in [
+            "cpu.energy_performance_preference",
+            "cpu.frequency.hardware_limit",
+            "cpu.frequency.scaling_limit",
+            "cpu.frequency.base",
+            "cpu.frequency.available_steps",
+        ] {
+            assert!(
+                cpu.evidence
+                    .iter()
+                    .any(|evidence| evidence.metric == metric),
+                "missing {metric}"
+            );
+        }
     }
 
     #[test]

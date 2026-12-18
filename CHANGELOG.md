@@ -24,6 +24,8 @@ database uses an independent schema version.
 - EDAC memory-controller/DIMM ECC counters, capability reporting and health
   evidence. Corrected and uncorrected errors are never summed across
   overlapping controller/DIMM domains.
+- CPU capability reporting for energy-performance preference/choices and
+  separate advertised, configured, base and available frequency limits.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

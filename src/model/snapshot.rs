@@ -621,8 +621,26 @@ pub struct CpuInfo {
     pub virtualization_supported: bool,
     pub frequency_driver: Option<String>,
     pub governor: Option<String>,
+    /// Configured `scaling_min_freq` limit (legacy field).
     pub min_frequency_hz: Option<f64>,
+    /// Configured `scaling_max_freq` limit (legacy field).
     pub max_frequency_hz: Option<f64>,
+    #[serde(default)]
+    pub hardware_min_frequency_hz: Option<f64>,
+    #[serde(default)]
+    pub hardware_max_frequency_hz: Option<f64>,
+    #[serde(default)]
+    pub scaling_min_frequency_hz: Option<f64>,
+    #[serde(default)]
+    pub scaling_max_frequency_hz: Option<f64>,
+    #[serde(default)]
+    pub base_frequency_hz: Option<f64>,
+    #[serde(default)]
+    pub available_frequencies_hz: Vec<f64>,
+    #[serde(default)]
+    pub energy_performance_preference: Option<String>,
+    #[serde(default)]
+    pub energy_performance_available_preferences: Vec<String>,
     /// Core classes the OS explicitly reports (none on most x86 systems).
     pub core_classes: Vec<String>,
     pub topology: CpuTopology,

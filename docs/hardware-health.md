@@ -30,7 +30,9 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
 ## Components
 
 - **CPU:** maximum hwmon temperature, throttle counter delta, utilization,
-  missing power domains.
+  energy-performance preference, advertised/configured/base frequency limits,
+  available frequency steps and missing power domains. These capability values
+  are evidence, not a thermal diagnosis.
 - **GPU:** per-adapter temperature, hotspot, utilization and power; stale
   telemetry stays unknown.
 - **Memory:** `MemAvailable`, PSI pressure, swap activity, EDAC ECC counters
