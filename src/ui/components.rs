@@ -344,6 +344,9 @@ fn chip_inner(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let debug_label = label.clone();
+    let element_id = selector
+        .clone()
+        .unwrap_or_else(|| format!("chip-{debug_label}"));
     let accessible_label = label.clone();
     #[cfg(test)]
     crate::ui::a11y::record(
@@ -360,7 +363,7 @@ fn chip_inner(
         (theme.surface_alt, theme.text_muted)
     };
     div()
-        .id(SharedString::from(format!("chip-{}", label)))
+        .id(SharedString::from(element_id))
         .focusable()
         .tab_stop(true)
         .role(gpui::Role::Button)

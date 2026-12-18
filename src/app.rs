@@ -355,6 +355,26 @@ impl InvestigationUi {
     }
 }
 
+pub(crate) struct HealthUi {
+    pub profiles: Vec<hardwarescope::storage::SavedHealthProfile>,
+    pub before: Option<i64>,
+    pub after: Option<i64>,
+    pub comparison: Option<hardwarescope::health::HealthProfileDelta>,
+    pub message: Option<String>,
+}
+
+impl HealthUi {
+    fn new() -> Self {
+        Self {
+            profiles: Vec::new(),
+            before: None,
+            after: None,
+            comparison: None,
+            message: None,
+        }
+    }
+}
+
 pub struct HardwareScopeApp {
     pub(crate) view: ViewState,
     pub(crate) settings: Settings,
@@ -372,6 +392,7 @@ pub struct HardwareScopeApp {
     pub(crate) topology: hardwarescope::topology::HardwareTopology,
     topology_at_ms: u64,
     pub(crate) health_profile: Option<hardwarescope::health::HealthProfile>,
+    pub(crate) health_ui: HealthUi,
     pub(crate) timeline: hardwarescope::analytics::Timeline,
     active_correlations: std::collections::HashSet<&'static str>,
     pub(crate) process_history: hardwarescope::process_history::ProcessHistoryStore,
@@ -544,6 +565,7 @@ impl HardwareScopeApp {
             topology,
             topology_at_ms: 0,
             health_profile: None,
+            health_ui: HealthUi::new(),
             timeline: hardwarescope::analytics::Timeline::new(500),
             active_correlations: std::collections::HashSet::new(),
             process_history: Default::default(),
@@ -616,6 +638,7 @@ impl HardwareScopeApp {
             app.enable_tray();
         }
         app.restore_incidents();
+        app.reload_health_profiles();
         app.spawn_ticker(cx);
         if let Ok(seconds) = std::env::var("HARDWARESCOPE_SOAK_SECONDS")
             .ok()
@@ -1271,11 +1294,87 @@ impl HardwareScopeApp {
             session_id,
         );
         let state = profile.overall_state();
-        if let Some(storage) = &self.storage {
-            let _ = storage.save_health_profile(&profile);
-        }
+        let saved = self
+            .storage
+            .as_ref()
+            .and_then(|storage| storage.save_health_profile(&profile).ok());
         self.health_profile = Some(profile);
+        if let Some(id) = saved {
+            self.health_ui.after = Some(id);
+        }
+        self.reload_health_profiles();
         self.status_message = format!("Hardware health: {state:?}");
+    }
+
+    pub(crate) fn reload_health_profiles(&mut self) {
+        let Some(storage) = &self.storage else {
+            self.health_ui.profiles.clear();
+            return;
+        };
+        match storage.health_profiles(20) {
+            Ok(profiles) => {
+                self.health_ui.profiles = profiles;
+                if self.health_ui.after.is_none() {
+                    self.health_ui.after =
+                        self.health_ui.profiles.first().map(|profile| profile.id);
+                }
+                let ids: std::collections::HashSet<i64> = self
+                    .health_ui
+                    .profiles
+                    .iter()
+                    .map(|profile| profile.id)
+                    .collect();
+                if self.health_ui.before.is_some_and(|id| !ids.contains(&id)) {
+                    self.health_ui.before = None;
+                }
+                if self.health_ui.after.is_some_and(|id| !ids.contains(&id)) {
+                    self.health_ui.after = None;
+                }
+            }
+            Err(error) => {
+                self.health_ui.message = Some(format!("Health history unavailable: {error}"));
+            }
+        }
+    }
+
+    pub(crate) fn select_health_before(&mut self, id: i64) {
+        self.health_ui.before = Some(id);
+        self.health_ui.comparison = None;
+    }
+
+    pub(crate) fn select_health_after(&mut self, id: i64) {
+        self.health_ui.after = Some(id);
+        self.health_ui.comparison = None;
+    }
+
+    pub(crate) fn compare_health_profiles(&mut self) {
+        let (Some(before), Some(after)) = (self.health_ui.before, self.health_ui.after) else {
+            self.health_ui.message = Some(self.tr("topology.health.select_two").to_string());
+            return;
+        };
+        let Some(storage) = &self.storage else {
+            self.health_ui.message = Some(self.tr("common.unavailable").to_string());
+            return;
+        };
+        let before_profile = match storage.load_health_profile(before) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.health_ui.message = Some(format!("Health profile unavailable: {error}"));
+                return;
+            }
+        };
+        let after_profile = match storage.load_health_profile(after) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.health_ui.message = Some(format!("Health profile unavailable: {error}"));
+                return;
+            }
+        };
+        self.health_ui.comparison = Some(hardwarescope::health::compare_profiles(
+            &before_profile,
+            &after_profile,
+        ));
+        self.health_ui.message = None;
     }
 
     /// Export the current topology document to the configured export folder.

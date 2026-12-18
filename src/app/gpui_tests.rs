@@ -71,6 +71,7 @@ fn test_app_with_inventory(
         topology,
         topology_at_ms: 0,
         health_profile: None,
+        health_ui: HealthUi::new(),
         timeline: hardwarescope::analytics::Timeline::new(10),
         active_correlations: std::collections::HashSet::new(),
         process_history: Default::default(),
@@ -2346,6 +2347,63 @@ async fn topology_workspace_filters_and_refreshes_health(cx: &mut TestAppContext
     );
     click(cx, "topology-health-refresh");
     assert!(app.read_with(cx, |app, _| app.health_profile.is_some()));
+}
+
+#[gpui::test]
+async fn health_history_compares_two_persisted_profiles(cx: &mut TestAppContext) {
+    use hardwarescope::health::{ComponentHealth, ComponentKind, HealthProfile, HealthState};
+
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let storage = Storage::in_memory().unwrap();
+    let older = HealthProfile::new(
+        1_000,
+        None,
+        "0.8.0",
+        vec![
+            ComponentHealth::new("cpu", ComponentKind::Cpu, "CPU").with_state(HealthState::Healthy),
+        ],
+    );
+    let newer = HealthProfile::new(
+        2_000,
+        None,
+        "0.8.0",
+        vec![
+            ComponentHealth::new("cpu", ComponentKind::Cpu, "CPU")
+                .with_state(HealthState::Attention),
+        ],
+    );
+    let older_id = storage.save_health_profile(&older).unwrap();
+    let newer_id = storage.save_health_profile(&newer).unwrap();
+    app.update(cx, |app, cx| {
+        app.storage = Some(storage);
+        app.profile_owned = true;
+        app.reload_health_profiles();
+        cx.notify();
+    });
+    click(cx, "nav-TOP");
+    click(cx, "health-a-1");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.health_ui.before),
+        Some(older_id)
+    );
+    click(cx, "health-b-0");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.health_ui.after),
+        Some(newer_id)
+    );
+    click(cx, "health-compare");
+    let comparison = app
+        .read_with(cx, |app, _| app.health_ui.comparison.clone())
+        .expect("comparison");
+    assert_eq!(comparison.from_state, HealthState::Healthy);
+    assert_eq!(comparison.to_state, HealthState::Attention);
+    assert!(comparison.components.iter().any(|component| {
+        component.id == "cpu" && component.change == hardwarescope::health::HealthChange::Worsened
+    }));
 }
 
 #[gpui::test]

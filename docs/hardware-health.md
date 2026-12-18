@@ -54,3 +54,8 @@ claiming that a driver or sensor rename means the physical hardware changed.
 The Topology page shows the latest profile, evidence counts, missing data and
 per-component states. “Refresh health” inspects the current snapshot, persists
 the profile when storage is owned, and updates the display.
+
+The same panel is a persisted history browser: it lists up to 20 saved profiles,
+lets the user mark any two as A and B, and compares them with explicit overall
+and per-component change states. Comparison never predicts failure; a worse
+state means more evidence of a problem, not a probability of imminent failure.

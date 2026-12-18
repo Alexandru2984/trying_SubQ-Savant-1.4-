@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use hardwarescope::evidence::CapabilityState;
-use hardwarescope::health::{ComponentHealth, HealthState};
+use hardwarescope::health::{ComponentHealth, HealthChange, HealthState};
 use hardwarescope::topology::TopologyKind;
 
 use super::*;
@@ -439,6 +439,180 @@ impl HardwareScopeApp {
         } else {
             body = body.child(empty_state(theme, self.tr("topology.health.empty")));
         }
+
+        let mut history = div().flex().flex_col().gap_1();
+        if self.health_ui.profiles.is_empty() {
+            history = history.child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("topology.health.no_history")),
+            );
+        }
+        for (index, saved) in self.health_ui.profiles.iter().take(20).enumerate() {
+            let id = saved.id;
+            history = history.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .w(px(60.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.0))
+                            .text_color(theme.text)
+                            .child(format!("#{id}")),
+                    )
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(8.5))
+                            .text_color(theme.text_muted)
+                            .child(hardwarescope::model::format_unix_ms_utc(
+                                saved.created_at_ms,
+                            )),
+                    )
+                    .child(badge(
+                        theme,
+                        self.tr(saved.overall_state.label_key()),
+                        Self::health_color(theme, saved.overall_state),
+                    ))
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .text_size(px(8.5))
+                            .text_color(theme.text_faint)
+                            .child(format!("{} components", saved.component_count)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(8.5))
+                            .text_color(theme.text_faint)
+                            .text_ellipsis()
+                            .child(saved.app_version.clone()),
+                    )
+                    .child(tagged_chip(
+                        theme,
+                        "A",
+                        format!("health-a-{index}"),
+                        self.health_ui.before == Some(id),
+                        cx.listener(move |app, _, _, cx| {
+                            app.select_health_before(id);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(tagged_chip(
+                        theme,
+                        "B",
+                        format!("health-b-{index}"),
+                        self.health_ui.after == Some(id),
+                        cx.listener(move |app, _, _, cx| {
+                            app.select_health_after(id);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        history = history.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .mt_2()
+                .child(tagged_chip(
+                    theme,
+                    self.tr("topology.health.reload"),
+                    "health-history-refresh",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.reload_health_profiles();
+                        cx.notify();
+                    }),
+                ))
+                .child(tagged_chip(
+                    theme,
+                    self.tr("topology.health.compare"),
+                    "health-compare",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.compare_health_profiles();
+                        cx.notify();
+                    }),
+                )),
+        );
+        if let Some(delta) = &self.health_ui.comparison {
+            let mut changes = div().flex().flex_col().gap_1();
+            for component in delta
+                .components
+                .iter()
+                .filter(|component| component.change != HealthChange::Unchanged)
+                .take(20)
+            {
+                let before = component
+                    .before
+                    .map(|state| self.tr(state.label_key()))
+                    .unwrap_or(self.tr("common.unavailable"));
+                let after = component
+                    .after
+                    .map(|state| self.tr(state.label_key()))
+                    .unwrap_or(self.tr("common.unavailable"));
+                changes = changes.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(9.0))
+                        .text_color(theme.text_muted)
+                        .child(
+                            div()
+                                .w(px(190.0))
+                                .text_ellipsis()
+                                .child(component.label.clone()),
+                        )
+                        .child(badge(theme, format!("{before} → {after}"), theme.warning))
+                        .child(self.tr(component.change.label_key())),
+                );
+            }
+            history = history.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(badge(
+                                theme,
+                                self.tr(delta.from_state.label_key()),
+                                Self::health_color(theme, delta.from_state),
+                            ))
+                            .child("→")
+                            .child(badge(
+                                theme,
+                                self.tr(delta.to_state.label_key()),
+                                Self::health_color(theme, delta.to_state),
+                            )),
+                    )
+                    .child(changes),
+            );
+        }
+        if let Some(message) = &self.health_ui.message {
+            history = history.child(
+                div()
+                    .text_size(px(9.0))
+                    .text_color(theme.warning)
+                    .child(message.clone()),
+            );
+        }
+
         panel(theme)
             .p_3()
             .flex()
@@ -461,6 +635,15 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     )),
+            )
+            .child(
+                div()
+                    .mt_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(section_title(theme, self.tr("topology.health.history")))
+                    .child(history),
             )
             .child(body)
     }
@@ -494,6 +677,7 @@ impl HardwareScopeApp {
                         }),
                     )),
             )
+            .child(self.health_panel(theme, cx))
             .child(
                 div()
                     .flex()
@@ -503,7 +687,6 @@ impl HardwareScopeApp {
                     .child(self.topology_detail(theme)),
             )
             .child(self.capability_panel(theme))
-            .child(self.health_panel(theme, cx))
             .when(!self.topology.limitations.is_empty(), |this| {
                 this.child(
                     div()

@@ -21,8 +21,8 @@ database uses an independent schema version.
   battery, network, sensors and collectors. Each item records measured,
   derived, estimated or hardware-reported provenance, missing measurements and
   limitations; no composite score or failure prediction is produced.
-- Longitudinal health profile persistence (SQLite schema v8) and conservative
-  before/after comparison.
+- Longitudinal health profile persistence (SQLite schema v8), a GUI history
+  browser with A/B selection, and conservative before/after comparison.
 - Benchmark environment capture and structured telemetry-window links.
 - Comparative performance reports with compatibility checks, environment
   differences, exact telemetry window statistics and text/CSV/HTML/JSON output.

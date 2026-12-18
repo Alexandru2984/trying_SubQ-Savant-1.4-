@@ -314,6 +314,18 @@ pub enum HealthChange {
     Unchanged,
 }
 
+impl HealthChange {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::New => "health.change.new",
+            Self::Removed => "health.change.removed",
+            Self::Improved => "health.change.improved",
+            Self::Worsened => "health.change.worsened",
+            Self::Unchanged => "health.change.unchanged",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComponentHealthDelta {
     pub id: String,

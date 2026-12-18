@@ -71,15 +71,15 @@ Final 0.8.0 verification and release preparation:
 ```text
 cargo test --locked
   library:     455 passed, 0 failed
-  binary:       79 passed, 0 failed
+  binary:       80 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       539 passed, 0 failed
+  total:       540 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 31 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 32 tests.
 
 ## Outstanding issues
 
