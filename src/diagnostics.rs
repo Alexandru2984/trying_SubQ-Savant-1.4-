@@ -153,6 +153,9 @@ pub struct DiagnosticObservation {
     pub evidence: Option<String>,
     pub explanation_key: &'static str,
     pub limitations_key: &'static str,
+    /// Non-remediating, evidence-linked recommendation.
+    #[serde(default = "default_recommendation")]
+    pub recommendation_key: &'static str,
     pub evidence_kind: EvidenceKind,
     pub availability: DiagnosticAvailability,
     pub timestamp_ms: u64,
@@ -187,6 +190,7 @@ struct Evidence {
     value: Option<String>,
     explanation_key: &'static str,
     limitations_key: &'static str,
+    recommendation_key: &'static str,
     evidence_kind: EvidenceKind,
     availability: DiagnosticAvailability,
     breached: bool,
@@ -214,6 +218,7 @@ impl Evidence {
             value: None,
             explanation_key: "diagnostics.explain.generic",
             limitations_key: "diagnostics.limit.read_only",
+            recommendation_key: "recommendation.generic",
             evidence_kind,
             availability: DiagnosticAvailability::Available,
             breached: false,
@@ -271,6 +276,11 @@ impl DiagnosticEngine {
                 let state = self.states.entry(evidence.id).or_default();
                 if let Some(active) = &mut state.active {
                     active.availability = availability;
+                    active.recommendation_key = if availability == DiagnosticAvailability::Stale {
+                        "recommendation.stale"
+                    } else {
+                        "recommendation.unavailable"
+                    };
                     active.timestamp_ms = input.now_ms;
                     updates.push(active.clone());
                 }
@@ -292,6 +302,7 @@ impl DiagnosticEngine {
                 } else if let Some(active) = &mut state.active {
                     active.evidence = evidence.value.clone();
                     active.availability = DiagnosticAvailability::Available;
+                    active.recommendation_key = evidence.recommendation_key;
                     active.timestamp_ms = input.now_ms;
                     updates.push(active.clone());
                 }
@@ -367,6 +378,7 @@ impl DiagnosticEngine {
             evidence.device = Some(smart.device.clone());
             evidence.value = Some("health assessment FAILED".to_string());
             evidence.explanation_key = "diagnostics.explain.smart_health";
+            evidence.recommendation_key = "recommendation.smart_health";
             evidence.limitations_key = "diagnostics.limit.smart";
         }
         if !smart_available {
@@ -396,6 +408,7 @@ impl DiagnosticEngine {
                 .critical_warning
                 .map(|warning| format!("critical warning 0x{warning:02x}"));
             evidence.explanation_key = "diagnostics.explain.critical_warning";
+            evidence.recommendation_key = "recommendation.nvme_critical";
             evidence.limitations_key = "diagnostics.limit.smart";
         }
         if !smart_available {
@@ -435,6 +448,7 @@ impl DiagnosticEngine {
                 smart.available_spare_threshold_percent.unwrap_or(0.0)
             ));
             evidence.explanation_key = "diagnostics.explain.spare";
+            evidence.recommendation_key = "recommendation.spare";
             evidence.limitations_key = "diagnostics.limit.smart";
         }
         if !smart_available {
@@ -468,6 +482,7 @@ impl DiagnosticEngine {
                 evidence.breached = true;
                 evidence.value = Some(format!("+{:.0} media errors", media_errors - previous));
                 evidence.explanation_key = "diagnostics.explain.media_errors";
+                evidence.recommendation_key = "recommendation.media_errors";
                 evidence.limitations_key = "diagnostics.limit.counter";
             }
             Some(_) => evidence.resolved = true,
@@ -523,6 +538,7 @@ impl DiagnosticEngine {
                     .unwrap_or_else(|| "unavailable".into())
             ));
             evidence.explanation_key = "diagnostics.explain.throttle";
+            evidence.recommendation_key = "recommendation.throttle";
             evidence.limitations_key = "diagnostics.limit.throttle";
         }
         if throttle.availability != crate::model::Availability::Available {
@@ -550,6 +566,7 @@ impl DiagnosticEngine {
         if evidence.breached {
             evidence.value = Some(format!("pressure {pressure:.2}% with active swap"));
             evidence.explanation_key = "diagnostics.explain.memory_pressure";
+            evidence.recommendation_key = "recommendation.memory_pressure";
             evidence.limitations_key = "diagnostics.limit.pressure";
         }
         if memory.pressure_some_avg10.is_none() {
@@ -586,6 +603,7 @@ impl DiagnosticEngine {
                 evidence.breached = true;
                 evidence.value = Some(format!("+{:.0} errors/drops", network_total - previous));
                 evidence.explanation_key = "diagnostics.explain.network_errors";
+                evidence.recommendation_key = "recommendation.network";
                 evidence.limitations_key = "diagnostics.limit.counter";
             }
             Some(_) => evidence.resolved = true,
@@ -617,6 +635,7 @@ impl DiagnosticEngine {
         if let Some(health) = worst_health {
             evidence.value = Some(format!("capacity estimate {health:.0}% of design"));
             evidence.explanation_key = "diagnostics.explain.battery";
+            evidence.recommendation_key = "recommendation.battery";
             evidence.limitations_key = "diagnostics.limit.battery";
         }
         if worst_health.is_none() {
@@ -626,6 +645,10 @@ impl DiagnosticEngine {
 
         evidences
     }
+}
+
+fn default_recommendation() -> &'static str {
+    "recommendation.generic"
 }
 
 fn make_observation(
@@ -643,6 +666,7 @@ fn make_observation(
         evidence: evidence.value.clone(),
         explanation_key: evidence.explanation_key,
         limitations_key: evidence.limitations_key,
+        recommendation_key: evidence.recommendation_key,
         evidence_kind: evidence.evidence_kind,
         availability: evidence.availability,
         timestamp_ms: now_ms,
@@ -797,6 +821,52 @@ mod tests {
                 .any(|o| o.rule_id == "pressure.memory_with_swap"
                     && o.state == ObservationState::Resolved)
         );
+    }
+
+    #[test]
+    fn recommendation_follows_evidence_availability() {
+        let mut engine = DiagnosticEngine::new();
+        let now = Instant::now();
+        let failing = [smart_data(Some(false), Some(0))];
+        let snap = snapshot();
+        let updates = engine.evaluate(&input(&snap, &failing), now);
+        let observation = updates
+            .iter()
+            .find(|o| o.rule_id == "storage.smart_health_failed")
+            .unwrap();
+        assert_eq!(
+            observation.recommendation_key,
+            "recommendation.smart_health"
+        );
+        assert_eq!(observation.availability, DiagnosticAvailability::Available);
+
+        // Stale data: the recommendation becomes explicitly uncertain.
+        let stale = DiagnosticInput {
+            snapshot: &snap,
+            smart: &failing,
+            stale: true,
+            now_ms: 2,
+        };
+        let updates = engine.evaluate(&stale, now + Duration::from_secs(1));
+        let observation = updates
+            .iter()
+            .find(|o| o.rule_id == "storage.smart_health_failed")
+            .unwrap();
+        assert_eq!(observation.availability, DiagnosticAvailability::Stale);
+        assert_eq!(observation.recommendation_key, "recommendation.stale");
+
+        // Missing data: unavailable, never a silent healthy claim.
+        let unavailable = input(&snap, &[]);
+        let updates = engine.evaluate(&unavailable, now + Duration::from_secs(2));
+        let observation = updates
+            .iter()
+            .find(|o| o.rule_id == "storage.smart_health_failed")
+            .unwrap();
+        assert_eq!(
+            observation.availability,
+            DiagnosticAvailability::Unavailable
+        );
+        assert_eq!(observation.recommendation_key, "recommendation.unavailable");
     }
 
     #[test]
@@ -956,6 +1026,7 @@ mod tests {
             limitations_key: "l",
             evidence_kind: EvidenceKind::Informational,
             availability: DiagnosticAvailability::Available,
+            recommendation_key: "recommendation.generic",
             timestamp_ms: 0,
             state: ObservationState::Active,
         };

@@ -702,6 +702,7 @@ async fn diagnostics_workspace_filters_and_acknowledges(cx: &mut TestAppContext)
             evidence: Some("synthetic".to_string()),
             explanation_key: "diagnostics.explain.generic",
             limitations_key: "diagnostics.limit.read_only",
+            recommendation_key: "recommendation.generic",
             evidence_kind: EvidenceKind::Informational,
             availability: DiagnosticAvailability::Available,
             timestamp_ms: 1,

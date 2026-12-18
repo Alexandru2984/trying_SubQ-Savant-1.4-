@@ -463,6 +463,12 @@ impl HardwareScopeApp {
                     )
                     .child(
                         div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_muted)
+                            .child(self.tr(observation.recommendation_key)),
+                    )
+                    .child(
+                        div()
                             .font_family(theme.mono_font.clone())
                             .text_size(px(9.0))
                             .text_color(theme.text_faint)

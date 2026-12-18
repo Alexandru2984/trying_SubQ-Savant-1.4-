@@ -690,5 +690,16 @@
   "compact.network": "Rețea",
   "compact.storage": "Stocare",
   "compact.battery": "Baterie",
-  "compact.none": "Nicio metrică selectată pentru fereastra compactă"
+  "compact.none": "Nicio metrică selectată pentru fereastra compactă",
+  "recommendation.generic": "Examinați dovezile. HardwareScope nu modifică setările hardware.",
+  "recommendation.smart_health": "Faceți copii de siguranță și investigați discul cu instrumentul producătorului. HardwareScope nu repară nimic.",
+  "recommendation.nvme_critical": "Faceți copii de siguranță și examinați avertismentele controlerului NVMe. Nu se aplică remedieri automate.",
+  "recommendation.spare": "Monitorizați discul și faceți copii de siguranță; controlerul raportează rezervă redusă.",
+  "recommendation.media_errors": "Urmăriți dacă contorul continuă să crească și faceți copii de siguranță dacă da.",
+  "recommendation.throttle": "Îmbunătățiți ventilația sau reduceți sarcina susținută dacă persistă. HardwareScope nu schimbă setări de putere sau termice.",
+  "recommendation.memory_pressure": "Închideți aplicații nefolosite sau adăugați memorie dacă presiunea persistă. HardwareScope nu schimbă setări de sistem.",
+  "recommendation.network": "Verificați legătura și cablarea dacă erorile persistă; nicio setare de rețea nu este modificată.",
+  "recommendation.battery": "Este o estimare a pierderii de capacitate; luați în considerare diagnosticarea de la producător. Comportamentul de încărcare nu este modificat.",
+  "recommendation.stale": "Datele de bază sunt învechite; tratați observația ca incertă și reîmprospătați înainte de a acționa.",
+  "recommendation.unavailable": "Datele de bază sunt indisponibile; nu se recomandă nicio acțiune din această observație."
 }

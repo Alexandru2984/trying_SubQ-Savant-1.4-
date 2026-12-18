@@ -690,5 +690,16 @@
   "compact.network": "Network",
   "compact.storage": "Storage",
   "compact.battery": "Battery",
-  "compact.none": "No metrics selected for the compact window"
+  "compact.none": "No metrics selected for the compact window",
+  "recommendation.generic": "Review the supporting evidence. HardwareScope does not change hardware settings.",
+  "recommendation.smart_health": "Back up important data and investigate the drive with the vendor's diagnostic tool. HardwareScope performs no repair.",
+  "recommendation.nvme_critical": "Back up important data and review the NVMe controller warnings. No automatic remediation is performed.",
+  "recommendation.spare": "Monitor the drive and back up important data; the controller reports reduced spare capacity.",
+  "recommendation.media_errors": "Watch whether the counter keeps increasing and back up important data if it does.",
+  "recommendation.throttle": "Improve airflow or reduce sustained load if this persists. HardwareScope changes no power or thermal settings.",
+  "recommendation.memory_pressure": "Close unused applications or add memory if pressure persists. HardwareScope changes no system settings.",
+  "recommendation.network": "Check the link and cabling if errors persist; no network settings are changed.",
+  "recommendation.battery": "This is an estimate of capacity loss; consider vendor diagnostics. No charging behavior is changed.",
+  "recommendation.stale": "The underlying data is stale; treat this observation as uncertain and refresh before acting.",
+  "recommendation.unavailable": "The underlying data is unavailable; no action is recommended from this observation."
 }
