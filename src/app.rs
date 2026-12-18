@@ -2405,6 +2405,58 @@ impl HardwareScopeApp {
             .collect()
     }
 
+    /// Add a three-repetition copy of the selected suite for variability.
+    pub(crate) fn repeat_suite(&mut self) {
+        let Some(suite) = self
+            .settings
+            .benchmark_suites
+            .get(self.settings.selected_suite)
+            .cloned()
+        else {
+            return;
+        };
+        self.settings.benchmark_suites.push(suite.repeated(3));
+        self.settings.validate();
+        self.settings.selected_suite = self.settings.benchmark_suites.len() - 1;
+        self.persist();
+    }
+
+    /// Variability per workload/parameter group from completed results.
+    pub(crate) fn variability_summary(
+        &self,
+    ) -> Vec<(String, hardwarescope::bench_suite::VariabilityStatistics)> {
+        let mut groups: std::collections::BTreeMap<String, Vec<f64>> =
+            std::collections::BTreeMap::new();
+        for result in &self.benchmark.results {
+            if result.cancelled || result.error.is_some() {
+                continue;
+            }
+            if let Some(value) = result
+                .throughput_ops_per_sec
+                .or(result.throughput_bytes_per_sec)
+            {
+                groups
+                    .entry(format!(
+                        "{} · {}T · {}",
+                        result.workload.as_str(),
+                        result.threads,
+                        result
+                            .workload_parameters
+                            .clone()
+                            .unwrap_or_else(|| "no metadata".to_string())
+                    ))
+                    .or_default()
+                    .push(value);
+            }
+        }
+        groups
+            .into_iter()
+            .filter_map(|(key, values)| {
+                hardwarescope::bench_suite::variability(&values).map(|stats| (key, stats))
+            })
+            .collect()
+    }
+
     pub(crate) fn run_suite(&mut self) {
         if self.suite_running || self.benchmark.running {
             return;

@@ -632,6 +632,16 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .child(tagged_chip(
+                        theme,
+                        "REPEAT x3",
+                        "suite-repeat",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.repeat_suite();
+                            cx.notify();
+                        }),
+                    ))
                     .child(div().flex_1())
                     .child(if self.suite_running {
                         tagged_chip(
@@ -666,6 +676,31 @@ impl HardwareScopeApp {
                     .text_color(theme.text_faint)
                     .child(summary),
             )
+            .child({
+                let mut table = div().flex().flex_col().gap_1();
+                for (key, stats) in self.variability_summary() {
+                    table = table.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_3()
+                            .text_size(px(9.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(div().w(px(240.0)).min_w_0().text_ellipsis().child(key))
+                            .child(div().child(format!(
+                                "n={} mean={:.1} ± {:.1} ({:.0}%) p95={:.1}",
+                                stats.samples,
+                                stats.mean,
+                                stats.stddev,
+                                stats.coefficient_of_variation * 100.0,
+                                stats.p95
+                            ))),
+                    );
+                }
+                table
+            })
             .when_some(self.gpu_transfer_result.clone(), |this, result| {
                 this.child(
                     div()

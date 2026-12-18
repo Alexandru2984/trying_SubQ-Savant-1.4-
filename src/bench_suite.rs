@@ -101,6 +101,24 @@ impl BenchmarkSuite {
         }
     }
 
+    /// Repeat every step to obtain independent samples. Bounded by MAX_STEPS.
+    pub fn repeated(&self, repeats: usize) -> Self {
+        let repeats = repeats.clamp(1, 8);
+        let mut steps = Vec::new();
+        for _ in 0..repeats {
+            for step in &self.steps {
+                if steps.len() >= Self::MAX_STEPS {
+                    break;
+                }
+                steps.push(step.clone());
+            }
+        }
+        Self {
+            name: format!("{} x{repeats}", self.name),
+            steps,
+        }
+    }
+
     pub fn templates() -> Vec<Self> {
         vec![
             Self::quick_cpu(),
@@ -271,6 +289,62 @@ pub fn compare_runs(
         candidate: candidate.throughput,
         relative,
         percent: (relative - 1.0) * 100.0,
+    })
+}
+
+/// Summary of repeated measurements of the same workload.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VariabilityStatistics {
+    pub samples: usize,
+    pub mean: f64,
+    pub median: f64,
+    pub min: f64,
+    pub max: f64,
+    /// Sample standard deviation (n-1); zero for a single sample.
+    pub stddev: f64,
+    /// stddev / mean, zero when the mean is zero.
+    pub coefficient_of_variation: f64,
+    pub p95: f64,
+}
+
+/// Compute variability over finite, non-negative throughput samples.
+pub fn variability(samples: &[f64]) -> Option<VariabilityStatistics> {
+    let mut values: Vec<f64> = samples
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let n = values.len();
+    let mean = values.iter().sum::<f64>() / n as f64;
+    let median = if n % 2 == 1 {
+        values[n / 2]
+    } else {
+        (values[n / 2 - 1] + values[n / 2]) / 2.0
+    };
+    let variance = if n > 1 {
+        values
+            .iter()
+            .map(|value| (value - mean).powi(2))
+            .sum::<f64>()
+            / (n - 1) as f64
+    } else {
+        0.0
+    };
+    let stddev = variance.sqrt();
+    let rank = ((n as f64 * 0.95).ceil() as usize).clamp(1, n);
+    Some(VariabilityStatistics {
+        samples: n,
+        mean,
+        median,
+        min: values[0],
+        max: values[n - 1],
+        stddev,
+        coefficient_of_variation: if mean > 0.0 { stddev / mean } else { 0.0 },
+        p95: values[rank - 1],
     })
 }
 
@@ -468,6 +542,53 @@ mod tests {
             compare_runs(&zero, &baseline),
             Err(Incompatibility::ZeroBaseline)
         );
+    }
+
+    #[test]
+    fn variability_reports_spread_and_robust_statistics() {
+        let stable = variability(&[10.0, 10.0, 10.0]).unwrap();
+        assert_eq!(stable.samples, 3);
+        assert_eq!(stable.mean, 10.0);
+        assert_eq!(stable.stddev, 0.0);
+        assert_eq!(stable.coefficient_of_variation, 0.0);
+
+        let varied = variability(&[12.0, 8.0, 10.0]).unwrap();
+        assert_eq!(varied.samples, 3);
+        assert_eq!(varied.mean, 10.0);
+        assert_eq!(varied.median, 10.0);
+        assert_eq!(varied.min, 8.0);
+        assert_eq!(varied.max, 12.0);
+        assert!((varied.stddev - 2.0).abs() < 1e-9);
+        assert!((varied.coefficient_of_variation - 0.2).abs() < 1e-9);
+        assert_eq!(varied.p95, 12.0);
+
+        let even = variability(&[2.0, 4.0]).unwrap();
+        assert_eq!(even.median, 3.0);
+        assert!(even.stddev > 0.0);
+
+        let single = variability(&[7.0]).unwrap();
+        assert_eq!(single.stddev, 0.0);
+        assert_eq!(single.p95, 7.0);
+
+        assert!(variability(&[]).is_none());
+        assert!(variability(&[f64::NAN, -1.0, f64::INFINITY]).is_none());
+        let filtered = variability(&[5.0, f64::NAN, -2.0, 7.0]).unwrap();
+        assert_eq!(
+            filtered.samples, 2,
+            "invalid values are excluded, not clamped"
+        );
+    }
+
+    #[test]
+    fn repeated_suites_are_bounded() {
+        let suite = BenchmarkSuite::quick_cpu();
+        let repeated = suite.repeated(2);
+        assert_eq!(repeated.steps.len(), suite.steps.len() * 2);
+        assert!(repeated.validate().is_ok());
+        assert!(repeated.name.contains("x2"));
+        let capped = suite.repeated(99);
+        assert!(capped.steps.len() <= BenchmarkSuite::MAX_STEPS);
+        assert!(capped.validate().is_ok());
     }
 
     #[test]

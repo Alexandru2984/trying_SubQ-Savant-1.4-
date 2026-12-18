@@ -2035,3 +2035,51 @@ async fn hotplug_event_triggers_inventory_refresh(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+#[gpui::test]
+async fn repeated_suites_and_variability_are_available_in_the_ui(cx: &mut TestAppContext) {
+    use hardwarescope::benchmark::{BenchmarkConfig, BenchmarkLimits, Workload, run_benchmark};
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let result = run_benchmark(
+        &BenchmarkConfig {
+            workload: Workload::CpuInteger,
+            duration: Duration::from_millis(10),
+            ..Default::default()
+        },
+        &BenchmarkLimits::default(),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU8::new(0)),
+    );
+    app.update(cx, |app, _| {
+        app.benchmark.results = vec![result.clone(), result];
+    });
+    let summary = app.read_with(cx, |app, _| app.variability_summary());
+    assert_eq!(summary.len(), 1);
+    assert_eq!(summary[0].1.samples, 2);
+
+    click(cx, "nav-BEN");
+    let before = app.read_with(cx, |app, _| app.settings.benchmark_suites.len());
+    let steps = app.read_with(cx, |app, _| {
+        app.settings.benchmark_suites[app.settings.selected_suite]
+            .steps
+            .len()
+    });
+    click(cx, "suite-repeat");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.settings.benchmark_suites.len()),
+        before + 1
+    );
+    let repeated = app.read_with(cx, |app, _| {
+        let suite = &app.settings.benchmark_suites[app.settings.selected_suite];
+        (suite.name.clone(), suite.steps.len())
+    });
+    assert!(repeated.0.contains("x3"));
+    assert_eq!(
+        repeated.1,
+        (steps * 3).min(hardwarescope::bench_suite::BenchmarkSuite::MAX_STEPS)
+    );
+}
