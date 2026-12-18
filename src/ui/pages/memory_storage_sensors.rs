@@ -1008,6 +1008,92 @@ impl HardwareScopeApp {
                 }),
             ));
 
+        let summaries = hardwarescope::ui_state::sensor_source_summary(
+            &self.snapshot.sensors,
+            hardwarescope::model::unix_millis(),
+            self.settings.sampling_interval_ms.saturating_mul(3),
+        );
+        let mut discovery = div().flex().flex_col().gap_1();
+        for entry in &summaries {
+            let chip_name = entry.chip.clone();
+            let active = self.view.sensor_chip_filter.as_deref() == Some(entry.chip.as_str());
+            let age = entry
+                .last_update_ms
+                .map(|at| hardwarescope::model::unix_millis().saturating_sub(at) / 1000)
+                .map(|seconds| format!("{seconds}s"))
+                .unwrap_or_else(|| "n/a".to_string());
+            discovery = discovery.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_0p5()
+                    .text_size(px(9.5))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_faint)
+                    .child(
+                        div()
+                            .w(px(180.0))
+                            .min_w_0()
+                            .text_ellipsis()
+                            .text_color(theme.text_muted)
+                            .child(entry.chip.clone()),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .child(format!("{} sensors", entry.sensors)),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .child(format!("{} available", entry.available)),
+                    )
+                    .child(div().w(px(70.0)).child(format!("age {age}")))
+                    .child(div().w(px(90.0)).child(if entry.fresh {
+                        "fresh"
+                    } else {
+                        "stale/unsampled"
+                    }))
+                    .child(div().w(px(70.0)).child(format!("{} src", entry.sources)))
+                    .child(tagged_chip(
+                        theme,
+                        "FILTER",
+                        format!("chip-filter-{chip_name}"),
+                        active,
+                        cx.listener(move |app, _, _, cx| {
+                            let current = app.view.sensor_chip_filter.clone();
+                            app.view.sensor_chip_filter =
+                                if current.as_deref() == Some(chip_name.as_str()) {
+                                    None
+                                } else {
+                                    Some(chip_name.clone())
+                                };
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        if self.view.sensor_chip_filter.is_some() {
+            discovery = discovery.child(tagged_chip(
+                theme,
+                "CLEAR FILTER",
+                "chip-filter-clear",
+                true,
+                cx.listener(|app, _, _, cx| {
+                    app.view.sensor_chip_filter = None;
+                    cx.notify();
+                }),
+            ));
+        }
+        let discovery_panel = panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_title(theme, self.tr("sensors.discovery")))
+            .child(discovery);
+
         let mut table = div().flex().flex_col().child(
             div()
                 .flex()
@@ -1091,6 +1177,7 @@ impl HardwareScopeApp {
             .gap_4()
             .child(page_header(theme, self.tr("nav.sensors"), "Values are normalized from hwmon/thermal interfaces. Unavailable readings are never displayed as zero."))
             .child(toolbar)
+            .child(discovery_panel)
             .when_some(self.view.selected_sensor.clone(), |this, id| {
                 this.child(self.sensor_inspector(&id, theme, cx))
             })

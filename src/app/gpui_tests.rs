@@ -2181,3 +2181,55 @@ async fn range_statistics_follow_chart_zoom(cx: &mut TestAppContext) {
         "the selection is a strict subset"
     );
 }
+
+#[gpui::test]
+async fn sensor_chip_filter_narrows_the_table_from_the_ui(cx: &mut TestAppContext) {
+    use hardwarescope::model::snapshot::{SensorCategory, SensorReading};
+    use hardwarescope::model::{Availability, Unit};
+    let reading = |id: &str, chip: &str| SensorReading {
+        id: id.to_string(),
+        chip: chip.to_string(),
+        device: None,
+        label: format!("{chip} sensor"),
+        category: SensorCategory::Temperature,
+        unit: Unit::Celsius,
+        availability: Availability::Available,
+        value: Some(40.0),
+        source: "fixture".to_string(),
+        timestamp_ms: 1,
+    };
+    let snapshot = Snapshot {
+        sensors: vec![reading("a", "coretemp"), reading("b", "nvme")],
+        ..Snapshot::default()
+    };
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot, cx));
+    click(cx, "nav-SNS");
+    click(cx, "chip-filter-coretemp");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.sensor_chip_filter.clone()),
+        Some("coretemp".to_string())
+    );
+    assert_eq!(
+        app.read_with(cx, |app, _| app
+            .view
+            .visible_sensors(&app.snapshot.sensors)
+            .len()),
+        1
+    );
+    click(cx, "chip-filter-clear");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.sensor_chip_filter.clone()),
+        None
+    );
+    assert_eq!(
+        app.read_with(cx, |app, _| app
+            .view
+            .visible_sensors(&app.snapshot.sensors)
+            .len()),
+        2
+    );
+}

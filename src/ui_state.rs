@@ -509,6 +509,59 @@ pub fn process_tree_order(processes: &[ProcessSample]) -> Vec<ProcessNode<'_>> {
     output
 }
 
+/// Per-chip discovery summary for the sensor workspace.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SensorSourceSummary {
+    pub chip: String,
+    pub sensors: usize,
+    pub available: usize,
+    pub last_update_ms: Option<u64>,
+    /// True when the newest reading is within the freshness window.
+    pub fresh: bool,
+    /// Number of distinct sysfs source paths.
+    pub sources: usize,
+}
+
+/// Group sensors by chip with availability and freshness evidence.
+pub fn sensor_source_summary(
+    sensors: &[SensorReading],
+    now_ms: u64,
+    stale_after_ms: u64,
+) -> Vec<SensorSourceSummary> {
+    let mut grouped: std::collections::BTreeMap<&str, Vec<&SensorReading>> = Default::default();
+    for sensor in sensors {
+        grouped
+            .entry(sensor.chip.as_str())
+            .or_default()
+            .push(sensor);
+    }
+    grouped
+        .into_iter()
+        .map(|(chip, readings)| {
+            let available = readings
+                .iter()
+                .filter(|sensor| sensor.availability.is_available())
+                .count();
+            let last_update_ms = readings.iter().map(|sensor| sensor.timestamp_ms).max();
+            let sources = readings
+                .iter()
+                .map(|sensor| sensor.source.as_str())
+                .collect::<std::collections::HashSet<_>>()
+                .len();
+            let fresh =
+                last_update_ms.is_some_and(|at| now_ms.saturating_sub(at) <= stale_after_ms);
+            SensorSourceSummary {
+                chip: chip.to_string(),
+                sensors: readings.len(),
+                available,
+                last_update_ms,
+                fresh,
+                sources,
+            }
+        })
+        .collect()
+}
+
 /// True when a GPU sample carries at least one real telemetry value.
 /// A valid 0 % utilization is telemetry; an all-`None` sample is not.
 pub fn gpu_has_telemetry(sample: &GpuSample) -> bool {
@@ -595,6 +648,8 @@ pub struct ViewState {
     pub selected_cpu: Option<u32>,
     /// Optional Diagnostics category filter.
     pub diagnostic_filter: Option<crate::diagnostics::DiagnosticCategory>,
+    /// Optional chip filter for the sensor workspace.
+    pub sensor_chip_filter: Option<String>,
     /// Show processes as a parent/child tree instead of a flat sorted list.
     pub process_tree: bool,
     /// Selected process identity (pid, start time in ms).
@@ -636,6 +691,7 @@ impl Default for ViewState {
             command_index: 0,
             selected_cpu: None,
             diagnostic_filter: None,
+            sensor_chip_filter: None,
             process_tree: false,
             selected_process: None,
             selected_sensor: None,
@@ -737,6 +793,11 @@ impl ViewState {
             .filter(|sensor| self.show_hidden || !self.is_hidden(&sensor.id))
             .filter(|sensor| !self.favorites_only || self.is_favorite(&sensor.id))
             .filter(|sensor| self.matches(&sensor.label) || self.matches(&sensor.chip))
+            .filter(|sensor| {
+                self.sensor_chip_filter
+                    .as_deref()
+                    .is_none_or(|chip| sensor.chip == chip)
+            })
             .collect();
         visible.sort_by(|a, b| match self.sensor_sort {
             SensorSort::Chip => a.chip.cmp(&b.chip).then_with(|| a.label.cmp(&b.label)),
@@ -956,6 +1017,66 @@ mod tests {
         assert_eq!(alert_metric_for_sensor(&voltage), None);
         let unknown_temp = sensor("e", "weird_chip", "mystery", Some(30.0));
         assert_eq!(alert_metric_for_sensor(&unknown_temp), None);
+    }
+
+    #[test]
+    fn sensor_source_summary_reports_availability_and_freshness() {
+        let now = 10_000u64;
+        let mut sensors = vec![
+            sensor("a", "coretemp", "Package", Some(40.0)),
+            sensor("b", "coretemp", "Core 0", None),
+            sensor("c", "nvme", "Composite", Some(35.0)),
+        ];
+        for reading in &mut sensors {
+            reading.timestamp_ms = now;
+        }
+        let summary = sensor_source_summary(&sensors, now, 3_000);
+        assert_eq!(summary.len(), 2);
+        let coretemp = summary
+            .iter()
+            .find(|entry| entry.chip == "coretemp")
+            .unwrap();
+        assert_eq!(coretemp.sensors, 2);
+        assert_eq!(coretemp.available, 1);
+        assert_eq!(coretemp.sources, 1);
+        assert!(coretemp.fresh);
+        let nvme = summary.iter().find(|entry| entry.chip == "nvme").unwrap();
+        assert_eq!(nvme.available, 1);
+
+        for reading in &mut sensors {
+            reading.timestamp_ms = 1_000;
+        }
+        assert!(
+            sensor_source_summary(&sensors, now, 3_000)
+                .iter()
+                .all(|entry| !entry.fresh),
+            "old readings are stale"
+        );
+        for reading in &mut sensors {
+            reading.timestamp_ms = 0;
+        }
+        assert!(
+            sensor_source_summary(&sensors, u64::MAX, 3_000)
+                .iter()
+                .all(|entry| !entry.fresh),
+            "no timestamp means no freshness claim"
+        );
+    }
+
+    #[test]
+    fn chip_filter_narrows_visible_sensors() {
+        let sensors = vec![
+            sensor("a", "coretemp", "Package", Some(40.0)),
+            sensor("b", "nvme", "Composite", Some(35.0)),
+        ];
+        let mut state = ViewState::default();
+        assert_eq!(state.visible_sensors(&sensors).len(), 2);
+        state.sensor_chip_filter = Some("coretemp".to_string());
+        let visible = state.visible_sensors(&sensors);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].chip, "coretemp");
+        state.sensor_chip_filter = None;
+        assert_eq!(state.visible_sensors(&sensors).len(), 2);
     }
 
     #[test]

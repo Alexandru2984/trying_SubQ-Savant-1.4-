@@ -678,5 +678,6 @@
   "timeline.title": "Timeline local",
   "timeline.hint": "Câmpul global de căutare filtrează acest timeline pe această pagină. Evenimentele sunt mărginite și doar locale.",
   "timeline.empty": "Încă nu există evenimente",
-  "memory.devices": "Module de memorie"
+  "memory.devices": "Module de memorie",
+  "sensors.discovery": "Surse și prospețime senzori"
 }
