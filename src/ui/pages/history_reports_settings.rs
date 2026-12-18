@@ -767,6 +767,19 @@ impl HardwareScopeApp {
                             cx.notify();
                         }),
                     ))
+                    .child(tagged_chip(
+                        theme,
+                        rule.sensor_id
+                            .as_ref()
+                            .map(|id| id.rsplit(':').next().unwrap_or(id).to_string())
+                            .unwrap_or_else(|| "AGG".to_string()),
+                        format!("alert-bind-{index}"),
+                        rule.sensor_id.is_some(),
+                        cx.listener(move |app, _, _, cx| {
+                            app.cycle_alert_binding(index);
+                            cx.notify();
+                        }),
+                    ))
                     .child(chip(
                         theme,
                         "-5",

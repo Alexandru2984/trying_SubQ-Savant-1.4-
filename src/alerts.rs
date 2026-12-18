@@ -81,6 +81,9 @@ pub struct AlertRule {
     pub min_duration_s: u64,
     pub cooldown_s: u64,
     pub enabled: bool,
+    /// Optional binding to one concrete sensor. `None` uses the aggregate.
+    #[serde(default)]
+    pub sensor_id: Option<String>,
 }
 
 impl AlertRule {
@@ -95,6 +98,7 @@ impl AlertRule {
             min_duration_s: 5,
             cooldown_s: 60,
             enabled: true,
+            sensor_id: None,
         }
     }
 
@@ -110,6 +114,11 @@ impl AlertRule {
         };
         self.min_duration_s = self.min_duration_s.min(3600);
         self.cooldown_s = self.cooldown_s.min(86_400);
+        if let Some(id) = &self.sensor_id
+            && (id.is_empty() || id.chars().count() > 128 || id.chars().any(char::is_control))
+        {
+            self.sensor_id = None;
+        }
         self
     }
 }
@@ -154,11 +163,22 @@ impl AlertEngine {
         now: Instant,
         now_ms: u64,
     ) -> Vec<AlertEvent> {
+        self.evaluate_with(rules, |rule| values.get(&rule.metric).copied(), now, now_ms)
+    }
+
+    /// Evaluate with a resolver so device-bound rules use their own sensor.
+    pub fn evaluate_with(
+        &mut self,
+        rules: &[AlertRule],
+        mut resolve: impl FnMut(&AlertRule) -> Option<f64>,
+        now: Instant,
+        now_ms: u64,
+    ) -> Vec<AlertEvent> {
         let mut events = Vec::new();
         let active: Vec<&str> = rules.iter().map(|rule| rule.id.as_str()).collect();
         self.states.retain(|id, _| active.contains(&id.as_str()));
         for rule in rules.iter().filter(|rule| rule.enabled) {
-            let Some(value) = values.get(&rule.metric).copied().filter(|v| v.is_finite()) else {
+            let Some(value) = resolve(rule).filter(|v| v.is_finite()) else {
                 self.states.remove(&rule.id);
                 continue;
             };
@@ -207,6 +227,23 @@ impl AlertEngine {
         }
         events
     }
+}
+
+/// Resolve one rule's value: its bound sensor when compatible and available,
+/// otherwise the aggregate metric.
+pub fn rule_value(
+    snapshot: &Snapshot,
+    rule: &AlertRule,
+    aggregates: &HashMap<AlertMetric, f64>,
+) -> Option<f64> {
+    if let Some(id) = &rule.sensor_id {
+        let sensor = snapshot.sensors.iter().find(|sensor| &sensor.id == id)?;
+        if !sensor.availability.is_available() || sensor.unit != rule.metric.unit() {
+            return None;
+        }
+        return sensor.value.filter(|value| value.is_finite());
+    }
+    aggregates.get(&rule.metric).copied()
 }
 
 /// Aggregate current values for alert metrics from a snapshot.
@@ -434,6 +471,123 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    fn fixture_sensor(
+        id: &str,
+        unit: crate::model::Unit,
+        value: Option<f64>,
+        availability: crate::model::Availability,
+    ) -> crate::model::snapshot::SensorReading {
+        crate::model::snapshot::SensorReading {
+            id: id.to_string(),
+            chip: "chip".to_string(),
+            device: None,
+            label: "Tctl".to_string(),
+            category: crate::model::snapshot::SensorCategory::Temperature,
+            unit,
+            availability,
+            value,
+            source: "fixture".to_string(),
+            timestamp_ms: 0,
+        }
+    }
+
+    #[test]
+    fn device_bound_rules_use_their_sensor_only_when_compatible() {
+        use crate::model::snapshot::Snapshot;
+        use crate::model::{Availability, Unit};
+
+        let snapshot = Snapshot {
+            sensors: vec![
+                fixture_sensor(
+                    "k10temp:temp:Tctl",
+                    Unit::Celsius,
+                    Some(95.0),
+                    Availability::Available,
+                ),
+                fixture_sensor(
+                    "k10temp:temp:hidden",
+                    Unit::Celsius,
+                    None,
+                    Availability::Unsupported,
+                ),
+                fixture_sensor(
+                    "vdd:voltage",
+                    Unit::Volts,
+                    Some(1.2),
+                    Availability::Available,
+                ),
+            ],
+            ..Snapshot::default()
+        };
+        let aggregates = HashMap::new();
+        let bound = AlertRule {
+            metric: AlertMetric::CpuTemperature,
+            sensor_id: Some("k10temp:temp:Tctl".to_string()),
+            ..AlertRule::new("bound", AlertMetric::CpuTemperature, 90.0)
+        };
+        assert_eq!(rule_value(&snapshot, &bound, &aggregates), Some(95.0));
+
+        let unavailable = AlertRule {
+            sensor_id: Some("k10temp:temp:hidden".to_string()),
+            ..bound.clone()
+        };
+        assert_eq!(rule_value(&snapshot, &unavailable, &aggregates), None);
+
+        let wrong_unit = AlertRule {
+            sensor_id: Some("vdd:voltage".to_string()),
+            ..bound.clone()
+        };
+        assert_eq!(rule_value(&snapshot, &wrong_unit, &aggregates), None);
+
+        let aggregate = AlertRule {
+            sensor_id: None,
+            ..bound.clone()
+        };
+        assert_eq!(rule_value(&snapshot, &aggregate, &aggregates), None);
+        let with_aggregate = HashMap::from([(AlertMetric::CpuTemperature, 88.0)]);
+        assert_eq!(
+            rule_value(&snapshot, &aggregate, &with_aggregate),
+            Some(88.0)
+        );
+
+        let mut engine = AlertEngine::new();
+        let immediate = AlertRule {
+            min_duration_s: 0,
+            cooldown_s: 0,
+            hysteresis: 0.0,
+            ..bound
+        };
+        let events = engine.evaluate_with(
+            &[immediate],
+            |rule| rule_value(&snapshot, rule, &aggregates),
+            Instant::now(),
+            1,
+        );
+        assert_eq!(events.len(), 1, "the bound sensor drives the rule");
+    }
+
+    #[test]
+    fn binding_identifiers_are_sanitized() {
+        let long = AlertRule {
+            sensor_id: Some("x".repeat(200)),
+            ..AlertRule::new("a", AlertMetric::CpuTemperature, 90.0)
+        }
+        .validated();
+        assert_eq!(long.sensor_id, None);
+        let control = AlertRule {
+            sensor_id: Some("bad\u{0}id".to_string()),
+            ..AlertRule::new("a", AlertMetric::CpuTemperature, 90.0)
+        }
+        .validated();
+        assert_eq!(control.sensor_id, None);
+        let kept = AlertRule {
+            sensor_id: Some("chip:temp:Tctl".to_string()),
+            ..AlertRule::new("a", AlertMetric::CpuTemperature, 90.0)
+        }
+        .validated();
+        assert_eq!(kept.sensor_id.as_deref(), Some("chip:temp:Tctl"));
     }
 
     #[test]

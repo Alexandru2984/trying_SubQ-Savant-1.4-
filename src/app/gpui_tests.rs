@@ -2083,3 +2083,41 @@ async fn repeated_suites_and_variability_are_available_in_the_ui(cx: &mut TestAp
         (steps * 3).min(hardwarescope::bench_suite::BenchmarkSuite::MAX_STEPS)
     );
 }
+
+#[gpui::test]
+async fn alert_binding_can_be_cycled_from_the_interface(cx: &mut TestAppContext) {
+    use hardwarescope::model::snapshot::{SensorCategory, SensorReading};
+    use hardwarescope::model::{Availability, Unit};
+    let snapshot = Snapshot {
+        sensors: vec![SensorReading {
+            id: "chip:temp:Tctl".to_string(),
+            chip: "chip".to_string(),
+            device: None,
+            label: "Tctl".to_string(),
+            category: SensorCategory::Temperature,
+            unit: Unit::Celsius,
+            availability: Availability::Available,
+            value: Some(70.0),
+            source: "fixture".to_string(),
+            timestamp_ms: 0,
+        }],
+        ..Snapshot::default()
+    };
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, snapshot, cx));
+    click(cx, "nav-SET");
+    click(cx, "action-Add alert");
+    click(cx, "alert-bind-0");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.settings.alerts[0].sensor_id.clone()),
+        Some("chip:temp:Tctl".to_string())
+    );
+    click(cx, "alert-bind-0");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.settings.alerts[0].sensor_id.clone()),
+        None
+    );
+}

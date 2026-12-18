@@ -867,9 +867,12 @@ impl HardwareScopeApp {
         }
         let values = values_from_snapshot(&snapshot);
         let rules = self.settings.alerts.clone();
-        let events =
-            self.alert_engine
-                .evaluate(&rules, &values, std::time::Instant::now(), timestamp);
+        let events = self.alert_engine.evaluate_with(
+            &rules,
+            |rule| hardwarescope::alerts::rule_value(&snapshot, rule, &values),
+            std::time::Instant::now(),
+            timestamp,
+        );
         self.alert_events.extend(events.iter().cloned());
 
         // Evidence-based diagnostics over the same coherent snapshot.
@@ -3145,6 +3148,35 @@ impl HardwareScopeApp {
             rule.metric = rule.metric.next();
             self.persist();
         }
+    }
+
+    /// Cycle a rule's device binding: aggregate -> each compatible sensor.
+    pub(crate) fn cycle_alert_binding(&mut self, index: usize) {
+        let Some(rule) = self.settings.alerts.get(index) else {
+            return;
+        };
+        let unit = rule.metric.unit();
+        let current = rule.sensor_id.clone();
+        let candidates: Vec<String> = self
+            .snapshot
+            .sensors
+            .iter()
+            .filter(|sensor| sensor.unit == unit && sensor.availability.is_available())
+            .map(|sensor| sensor.id.clone())
+            .collect();
+        let next = match current {
+            None => candidates.first().cloned(),
+            Some(current) => match candidates.iter().position(|id| *id == current) {
+                Some(position) if position + 1 < candidates.len() => {
+                    Some(candidates[position + 1].clone())
+                }
+                _ => None,
+            },
+        };
+        if let Some(rule) = self.settings.alerts.get_mut(index) {
+            rule.sensor_id = next;
+        }
+        self.persist();
     }
 
     pub(crate) fn toggle_alert(&mut self, index: usize) {
