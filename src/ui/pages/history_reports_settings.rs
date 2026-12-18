@@ -12,7 +12,20 @@ impl HardwareScopeApp {
             .unwrap_or(0);
         let mut sessions = div().flex().flex_col();
         if self.sessions.is_empty() {
-            sessions = sessions.child(empty_state(theme, self.tr("history.no_sessions")));
+            sessions = sessions.child(empty_state(
+                theme,
+                self.tr(
+                    match hardwarescope::ui_state::ViewState::history_empty_kind(
+                        self.storage.is_some(),
+                        self.sessions.len(),
+                    ) {
+                        hardwarescope::ui_state::EmptyKind::Unavailable => {
+                            "history.storage_unavailable"
+                        }
+                        _ => "history.no_sessions",
+                    },
+                ),
+            ));
         }
         let page_size = 20usize;
         let pages = self.sessions.len().div_ceil(page_size).max(1);

@@ -613,6 +613,8 @@ pub enum EmptyKind {
     None,
     NoData,
     NoMatches,
+    /// The backing service (for example local storage) is unavailable.
+    Unavailable,
 }
 
 #[derive(Debug, Clone)]
@@ -795,6 +797,16 @@ impl ViewState {
     }
 
     /// Sensors after search, hidden and favorite filters, then sorting.
+    pub fn history_empty_kind(storage_available: bool, sessions: usize) -> EmptyKind {
+        if !storage_available {
+            EmptyKind::Unavailable
+        } else if sessions == 0 {
+            EmptyKind::NoData
+        } else {
+            EmptyKind::None
+        }
+    }
+
     pub fn sensor_empty_kind(&self, sensors: &[SensorReading]) -> EmptyKind {
         if sensors.is_empty() {
             EmptyKind::NoData
@@ -1122,6 +1134,16 @@ mod tests {
         assert_eq!(state.process_empty_kind(&processes), EmptyKind::None);
         state.search.set_text("zzz");
         assert_eq!(state.process_empty_kind(&processes), EmptyKind::NoMatches);
+    }
+
+    #[test]
+    fn history_empty_kind_distinguishes_unavailable_from_empty() {
+        assert_eq!(
+            ViewState::history_empty_kind(false, 0),
+            EmptyKind::Unavailable
+        );
+        assert_eq!(ViewState::history_empty_kind(true, 0), EmptyKind::NoData);
+        assert_eq!(ViewState::history_empty_kind(true, 3), EmptyKind::None);
     }
 
     #[test]
