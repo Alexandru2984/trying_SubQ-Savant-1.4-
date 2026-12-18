@@ -29,22 +29,23 @@ The 0.7.0 implementation is complete for the locally testable scope:
 
 ```text
 cargo test --locked
-  library:     423 passed, 0 failed
+  library:     425 passed, 0 failed
   binary:       78 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       506 passed, 0 failed
+  total:       508 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 cargo doc (RUSTDOCFLAGS=-D warnings)                 passed
 cargo build --release --locked                      passed
 cargo package --allow-dirty --locked                 packaged and verified
+GitHub Actions CI                                  passed on 98c30e0 (run 50376501472)
 ```
 
 - Isolated 180 s GPUI soak: 1.75 % computed CPU average, 202.7 MiB maximum RSS,
   zero swap, clean exit. See `docs/performance-0.7.0.md`.
-- Release archive:
-  `/tmp/opencode/hardwarescope-0.7.0-linux-x86_64.tar.gz`
-  SHA-256 `ca0913ec33d61251d7a52f3d0c32a48771f7556e07a1bd2bd9000467eefbabef`.
+- Release archive is generated outside the repository from the final commit;
+  its SHA-256 is reported in the release report rather than embedded here
+  (embedding it would make the archive self-referential).
 
 ## Key files
 
@@ -75,7 +76,6 @@ cargo package --allow-dirty --locked                 packaged and verified
 - Screen-reader output, real IME engine behavior and the `MinimizeToTray` window
   call remain platform blockers.
 - No Windows/macOS/FreeBSD collectors.
-- No 0.7.0 remote CI run was executed in this session; local equivalents passed.
 - Physical-hardware verification of the new investigation workflows was limited
   to the isolated GPUI soak; synthetic and unit tests cover the analysis paths.
 

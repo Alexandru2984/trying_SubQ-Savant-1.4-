@@ -19,7 +19,7 @@ Git history; the current recovery checkpoint is
 | Local suite | 508 tests: 425 library, 78 binary, 5 integration; zero failures |
 | Lints | `cargo clippy --all-targets -D warnings` passed |
 | Release build | `cargo build --release --locked` passed |
-| CI | Local equivalent commands passed; no 0.7.0 remote CI run was executed in this session |
+| CI | GitHub Actions run `50376501472` passed on `98c30e0` (Linux build and tests, 5m10s); earlier 0.7.0 run `50374439747` passed on `a34d862` |
 
 ## 0.7.0 gates
 
@@ -35,7 +35,7 @@ Git history; the current recovery checkpoint is
 | Evidence bundles | Done | `src/evidence.rs`: versioned bounded JSON+Zstandard, SHA-256 payload integrity, privacy redaction, strict import validation, text/JSON/CSV/HTML renderers; CLI `evidence` | Hash is not a signature |
 | Deterministic replay | Done | `src/replay.rs`: bounded frames, seek, speed, pause/resume, event navigation, anomaly re-run, detector comparison, 11 labelled scenarios; CLI `replay` | Cannot reconstruct unrecorded data |
 | Local AI | Done with documented limit | `src/assistant.rs`: deterministic evidence-grounded assistant, draft validator, unknown-evidence/unsupported-confirmation rejection | No language-model runtime is bundled; see `docs/local-ai.md` |
-| Packaging and release | Done | Version, lockfile, release build, `cargo package` verification, release archive and SHA-256 recorded in `docs/development-progress.md` | Archive is local; no remote release was published |
+| Packaging and release | Done | Version, lockfile, release build, `cargo package` verification, and a local release archive with SHA-256 in the release report | Archive is local; no remote release was published |
 
 ## Preserved platform blockers
 
