@@ -22,13 +22,14 @@ database uses an independent schema version.
   non-causal limitations.
 - Evidence-linked investigation diagnoses for thermal, memory, storage,
   battery and sensor-disappearance scenarios.
-- SQLite schema v6: incidents, incident events, diagnoses and multi-resolution
-  metric aggregates. Existing 0.6.0 databases migrate additively.
+- SQLite schema v7: incidents, incident events, diagnoses and multi-resolution
+  metric aggregates, plus triggers that continuously maintain the 60 s
+  resolution from recording writes. Existing 0.6.0 databases migrate additively.
 - Background aggregate rebuilding from the History workspace, preserving
   minimum, maximum, mean, sample/missing counts and a bounded p95.
-- Investigation workspace with incident list, multi-metric charts, timeline,
-  evidence, diagnoses, acknowledge/resolve actions, replay controls, assistant,
-  and evidence-bundle export/import.
+- Investigation workspace with incident list, synchronized multi-metric chart
+  cursors, timeline, evidence, diagnoses, acknowledge/resolve actions, replay
+  controls, assistant, and evidence-bundle export/import.
 - Portable evidence bundles: versioned JSON compressed with Zstandard,
   SHA-256 payload integrity, privacy redaction, bounded import validation and
   text/JSON/CSV/HTML rendering.
@@ -59,6 +60,6 @@ database uses an independent schema version.
 - Correlations are temporal associations, not causal findings.
 - No local language model is bundled; the assistant is deterministic.
 - Evidence-bundle hashes detect corruption/tampering but are not signatures.
-- Multi-resolution aggregates are rebuilt explicitly, not automatically during
-  recording.
+- The 60 s aggregate resolution is continuous; exact p95 and other resolutions
+  still require an explicit rebuild.
 - Windows, macOS and FreeBSD collectors remain unimplemented.

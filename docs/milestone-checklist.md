@@ -12,11 +12,11 @@ Git history; the current recovery checkpoint is
 | Item | Value |
 | --- | --- |
 | Version | `0.7.0` (`Cargo.toml`, `Cargo.lock`) |
-| Schema | SQLite `user_version = 6` |
+| Schema | SQLite `user_version = 7` |
 | Toolchain | Rust 1.100.0, edition 2024 |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
 | Platform | Linux (Wayland/X11) |
-| Local suite | 506 tests: 423 library, 78 binary, 5 integration; zero failures |
+| Local suite | 508 tests: 425 library, 78 binary, 5 integration; zero failures |
 | Lints | `cargo clippy --all-targets -D warnings` passed |
 | Release build | `cargo build --release --locked` passed |
 | CI | Local equivalent commands passed; no 0.7.0 remote CI run was executed in this session |
@@ -30,7 +30,7 @@ Git history; the current recovery checkpoint is
 | Unified incident timeline | Done | `src/incident.rs`, `src/analytics.rs`, `src/app.rs`: evidence classes, provenance, merge/dedup, filters, bounded store, conversions from anomalies/diagnostics/correlations/alerts | Timeline persistence is incident-centric |
 | Historical correlation | Done | `src/investigation.rs`: bounded lag search, Pearson over levels/differences, explicit limitations | Correlation is not causation; no p-values |
 | Evidence-based diagnosis | Done | `src/investigation.rs`: thermal, memory, storage, battery, sensor-disappearance rules; supporting/contradicting/missing/alternatives/verification | Rule set is intentionally limited |
-| Historical storage | Done | `src/storage.rs` schema v6: incidents, events, diagnoses, multi-resolution aggregates; min/max/mean/p95/count/missing; background rebuild from History | Aggregates are rebuilt explicitly, not continuously |
+| Historical storage | Done | `src/storage.rs` schema v7: incidents, events, diagnoses, multi-resolution aggregates; continuous 60 s triggers; min/max/mean/p95/count/missing; background rebuild from History | Exact p95 and non-continuous resolutions require an explicit rebuild |
 | Investigation workspace | Done | `src/ui/pages/investigation.rs`: incident list/detail, filter, chart, timeline, evidence, diagnoses, actions, replay, assistant, bundle import/export | Chart cursors are shared per chart, not synchronized across separate charts |
 | Evidence bundles | Done | `src/evidence.rs`: versioned bounded JSON+Zstandard, SHA-256 payload integrity, privacy redaction, strict import validation, text/JSON/CSV/HTML renderers; CLI `evidence` | Hash is not a signature |
 | Deterministic replay | Done | `src/replay.rs`: bounded frames, seek, speed, pause/resume, event navigation, anomaly re-run, detector comparison, 11 labelled scenarios; CLI `replay` | Cannot reconstruct unrecorded data |

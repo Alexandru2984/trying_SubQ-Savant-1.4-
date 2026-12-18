@@ -233,6 +233,12 @@ impl HardwareScopeApp {
         incident: &Incident,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        const SELECTORS: [&str; 4] = [
+            "investigation-chart-0",
+            "investigation-chart-1",
+            "investigation-chart-2",
+            "investigation-chart-3",
+        ];
         let metrics: std::collections::BTreeSet<String> = incident
             .events
             .iter()
@@ -249,73 +255,69 @@ impl HardwareScopeApp {
             theme.chart_disk,
             theme.chart_gpu,
         ];
-        let mut chart_series = Vec::new();
-        let mut legend = div().flex().flex_wrap().gap_3();
-        for (index, metric) in metrics.iter().take(colors.len()).enumerate() {
+        let mut column = div().flex().flex_col().gap_2();
+        let mut rendered = 0_usize;
+        for (index, metric) in metrics.iter().take(SELECTORS.len()).enumerate() {
             let points = self.series(metric);
             if points.is_empty() {
                 continue;
             }
-            let color = colors[index];
-            chart_series.push(ChartSeries::new(
-                metric.clone(),
-                points,
-                color,
-                metric_unit(metric),
-            ));
-            legend = legend.child(
-                div()
+            // Every `investigation-detail#...` chart shares the pointer cursor
+            // through ViewState while retaining its own zoom and freeze state.
+            let key = format!("investigation-detail#{metric}");
+            let state = self.view.chart_state(&key);
+            let entity = cx.entity();
+            let handler_key = key.clone();
+            let on_event = move |event, _window: &mut Window, cx: &mut App| {
+                entity.update(cx, |app, cx| {
+                    app.handle_chart_event(&handler_key, event);
+                    cx.notify();
+                });
+            };
+            let chart = interactive_chart(
+                theme,
+                SELECTORS[index],
+                vec![ChartSeries::new(
+                    metric.clone(),
+                    points,
+                    colors[index],
+                    metric_unit(metric),
+                )],
+                120.0,
+                state,
+                on_event,
+            );
+            column = column.child(
+                panel(theme)
+                    .p_3()
                     .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().size(px(5.0)).rounded_full().bg(color))
+                    .flex_col()
+                    .gap_2()
                     .child(
                         div()
-                            .text_size(px(9.0))
-                            .font_family(theme.mono_font.clone())
-                            .text_color(theme.text_faint)
-                            .child(metric.clone()),
-                    ),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(section_title(theme, metric.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(9.0))
+                                    .font_family(theme.mono_font.clone())
+                                    .text_color(theme.text_faint)
+                                    .child(metric_unit(metric).symbol().to_string()),
+                            ),
+                    )
+                    .child(chart),
             );
+            rendered += 1;
         }
-        if chart_series.is_empty() {
+        if rendered == 0 {
             return panel(theme)
                 .p_3()
                 .child(empty_state(theme, self.tr("history.no_metrics")))
                 .into_any_element();
         }
-        let key = "investigation-detail".to_string();
-        let state = self.view.chart_state(&key);
-        let entity = cx.entity();
-        let handler_key = key.clone();
-        let on_event = move |event, _window: &mut Window, cx: &mut App| {
-            entity.update(cx, |app, cx| {
-                app.handle_chart_event(&handler_key, event);
-                cx.notify();
-            });
-        };
-        panel(theme)
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(section_title(theme, self.tr("investigation.timeline")))
-                    .child(legend),
-            )
-            .child(interactive_chart(
-                theme,
-                "investigation-detail",
-                chart_series,
-                140.0,
-                state,
-                on_event,
-            ))
-            .into_any_element()
+        column.into_any_element()
     }
 
     fn incident_detail(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

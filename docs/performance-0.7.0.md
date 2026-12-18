@@ -75,9 +75,10 @@ scenario. There is no 0.6.0 replay feature to compare against.
 
 ## Storage efficiency
 
-Schema v6 is additive and leaves raw recordings unchanged. Aggregate rebuild is
-transactional, streams samples, and stores one row per metric/resolution bucket
-with min/max/mean, bounded p95, valid and missing counts. The storage test
-verifies peak/gap preservation and idempotent rebuilds. A long-duration
-database-size comparison was not run in this session, so no aggregate
-compression ratio is claimed.
+Schema v7 is additive and leaves raw recordings unchanged. The 60 s aggregate
+resolution is maintained by triggers during recording; explicit rebuilds stream
+samples transactionally for any supported resolution and store one row per
+metric/resolution bucket with min/max/mean, bounded p95, valid and missing
+counts. Tests verify peak/gap preservation, retry idempotence and cascade
+behavior. A long-duration database-size comparison was not run in this session,
+so no aggregate compression ratio is claimed.

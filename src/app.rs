@@ -652,6 +652,16 @@ impl HardwareScopeApp {
             .and_then(|monitor| monitor.try_latest());
         if let Some(batch) = hotplug_batch {
             tracing::debug!(entries = batch.len(), "hotplug change batch");
+            self.ingest_incident_event(
+                hardwarescope::incident::IncidentEvent::new(
+                    unix_millis(),
+                    hardwarescope::incident::EventCategory::Hotplug,
+                    hardwarescope::incident::IncidentSeverity::Info,
+                    "investigation.event.hotplug",
+                    hardwarescope::incident::Provenance::live("udev"),
+                )
+                .with_summary(format!("{} udev entries", batch.len())),
+            );
             if self.inventory_pending.is_none() {
                 self.refresh_inventory();
             }
@@ -1284,7 +1294,11 @@ impl HardwareScopeApp {
             payload,
             unix_millis(),
             hardwarescope::VERSION,
-            BundlePrivacy::default(),
+            BundlePrivacy {
+                redact_paths: self.settings.report_redact,
+                redact_network_identifiers: self.settings.report_redact,
+                include_inventory: true,
+            },
         ) {
             Ok(bundle) => bundle,
             Err(error) => {
@@ -1433,6 +1447,68 @@ impl HardwareScopeApp {
             self.anomaly_monitor.reset_all(timestamp);
         }
         self.anomaly_monitor.set_context(context.context.key());
+        if context.suspend_resume {
+            self.ingest_incident_event(
+                hardwarescope::incident::IncidentEvent::new(
+                    timestamp,
+                    hardwarescope::incident::EventCategory::SuspendResume,
+                    hardwarescope::incident::IncidentSeverity::Warning,
+                    "investigation.event.resume",
+                    hardwarescope::incident::Provenance::live("baseline"),
+                )
+                .with_summary("sampling gap consistent with suspend/resume".to_string()),
+            );
+        }
+        if let Some(previous) = context.previous {
+            if previous.power != context.context.power {
+                self.ingest_incident_event(
+                    hardwarescope::incident::IncidentEvent::new(
+                        timestamp,
+                        hardwarescope::incident::EventCategory::Power,
+                        hardwarescope::incident::IncidentSeverity::Info,
+                        "investigation.event.power_source",
+                        hardwarescope::incident::Provenance::live("baseline"),
+                    )
+                    .with_summary(format!(
+                        "{:?} -> {:?}",
+                        previous.power, context.context.power
+                    )),
+                );
+            }
+            if context.context.thermal == hardwarescope::baseline::ThermalState::Saturated
+                && previous.thermal != hardwarescope::baseline::ThermalState::Saturated
+            {
+                self.ingest_incident_event(
+                    hardwarescope::incident::IncidentEvent::new(
+                        timestamp,
+                        hardwarescope::incident::EventCategory::Thermal,
+                        hardwarescope::incident::IncidentSeverity::Warning,
+                        "investigation.event.thermal_context",
+                        hardwarescope::incident::Provenance::live("baseline"),
+                    )
+                    .with_summary("thermal saturation context entered".to_string()),
+                );
+            }
+        }
+        for error in &snapshot.errors {
+            self.ingest_incident_event(
+                hardwarescope::incident::IncidentEvent::new(
+                    timestamp,
+                    hardwarescope::incident::EventCategory::Collector,
+                    hardwarescope::incident::IncidentSeverity::Warning,
+                    "investigation.event.collector",
+                    hardwarescope::incident::Provenance::live("collector"),
+                )
+                .with_component(error.collector.clone())
+                .with_summary(error.message.clone())
+                .with_evidence(hardwarescope::incident::Evidence::new(
+                    hardwarescope::incident::EvidenceClass::InsufficientEvidence,
+                    timestamp,
+                    error.collector.clone(),
+                    error.message.clone(),
+                )),
+            );
+        }
         for metric in &flattened {
             if let Some(update) = self.anomaly_monitor.observe_metric(metric, now_ms) {
                 match update {

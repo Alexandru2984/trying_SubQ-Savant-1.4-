@@ -15,8 +15,8 @@ The 0.7.0 implementation is complete for the locally testable scope:
 - operating-context baselines with sensitivity selection and manual reset;
 - unified incident/evidence timeline with persistence and filters;
 - historical lagged correlation and evidence-linked diagnoses;
-- SQLite schema v6 with multi-resolution aggregates and a background rebuild workflow;
-- interactive Investigation workspace with charts, timeline, diagnoses, replay,
+- SQLite schema v7 with continuously maintained 60 s aggregates, explicit background rebuilds for other resolutions, and a History workspace build action;
+- interactive Investigation workspace with synchronized multi-metric chart cursors, timeline, diagnoses, replay,
   grounded assistant, acknowledge/resolve, and evidence bundle export/import;
 - portable, validated evidence bundles with text/JSON/CSV/HTML rendering;
 - deterministic replay with 13 labelled scenarios and detector comparison;
@@ -57,7 +57,7 @@ cargo package --allow-dirty --locked                 packaged and verified
 
 ## Architectural decisions
 
-- Additive SQLite v6 migration; existing recordings/snapshots are not rewritten.
+- Additive SQLite v6/v7 migrations; existing recordings/snapshots are not rewritten.
 - Incidents are normalized into indexed tables; bounded JSON carries evidence.
 - Evidence bundles are single-document Zstandard-compressed JSON with a
   SHA-256 payload check (integrity, not authenticity).
@@ -70,9 +70,8 @@ cargo package --allow-dirty --locked                 packaged and verified
 
 - No bundled local language model; the assistant is deterministic.
 - Correlations are not causal and have no calibrated confidence.
-- Aggregate rebuilds are explicit, not continuous.
+- The 60 s resolution is continuous; exact p95 and other resolutions require an explicit rebuild.
 - No evidence-bundle signature.
-- Chart cursors are shared within a chart, not synchronized across separate charts.
 - Screen-reader output, real IME engine behavior and the `MinimizeToTray` window
   call remain platform blockers.
 - No Windows/macOS/FreeBSD collectors.

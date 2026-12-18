@@ -1,7 +1,7 @@
 # Historical storage and aggregation
 
 HardwareScope keeps opt-in recordings in a local SQLite database. Version 0.7.0
-raises the schema from v5 to v6 with an additive migration; no 0.6.0 table or row
+raises the schema from v5 to v7 with additive migrations; no 0.6.0 table or row
 is rewritten or removed.
 
 ## Raw samples
@@ -18,7 +18,7 @@ The composite primary key serves per-metric time-range scans, and
 `samples_session_time` serves time-ordered scans across metrics. Query helpers
 apply inclusive ranges, validate timestamps and cap returned points.
 
-## New v6 tables
+## Investigation tables (v6) and continuous maintenance (v7)
 
 - `incidents`: bounded metadata plus a stable external identifier, time range,
   severity, status, title key, summary, components JSON, optional session link
@@ -35,8 +35,14 @@ aggregates; raw recordings are never silently deleted by aggregate maintenance.
 
 ## Multi-resolution aggregates
 
-Supported resolutions are 10 s, 60 s and 5 min by default, with the storage API
-accepting 1 s to 1 h. Rebuilding one resolution:
+The 60 s resolution is maintained continuously by SQLite triggers on recording
+writes (`samples_aggregate_insert` and `samples_aggregate_update`). Inserts fold
+min/max/mean and valid/missing counts into the bucket; a duplicate UPSERT
+recomputes its bucket from the stored rows so retries cannot double-count.
+Benchmark marker rows are excluded.
+
+Supported resolutions for explicit rebuilds are 10 s, 60 s and 5 min by
+default, with the storage API accepting 1 s to 1 h. Rebuilding one resolution:
 
 1. runs in one transaction for the requested session/resolution;
 2. deletes only that resolution's previous aggregate rows;
@@ -46,8 +52,10 @@ accepting 1 s to 1 h. Rebuilding one resolution:
 6. computes nearest-rank p95 from at most 8192 retained values per bucket; if a
    bucket exceeds that bound, p95 is left unavailable rather than invented.
 
-Rebuilds are explicit and run on a named background worker from the History
-workspace. Raw samples are untouched and rebuilding is idempotent.
+Continuous updates set p95 to unavailable because a percentile cannot be
+maintained exactly from min/max/mean alone. Rebuilds are explicit and run on a
+named background worker from the History workspace. Raw samples are untouched
+and rebuilding is idempotent.
 
 ## Querying
 
@@ -58,11 +66,11 @@ Exact statistics over raw samples remain available through the existing
 
 ## Migration and recovery
 
-The v6 migration uses `CREATE TABLE/INDEX IF NOT EXISTS` inside a transaction and
-sets `PRAGMA user_version = 6` last. A v1 database migrates through 2..6 in
-order. Read-only opens do not migrate and reject a newer schema. Interrupted
-recording recovery and profile ownership are unchanged. `Storage::integrity_check`
-runs SQLite's bounded `quick_check`.
+The v6 and v7 migrations use `CREATE TABLE/INDEX/TRIGGER IF NOT EXISTS` inside
+transactions and set `PRAGMA user_version` last. A v1 database migrates through
+2..7 in order. Read-only opens do not migrate and reject a newer schema.
+Interrupted recording recovery and profile ownership are unchanged.
+`Storage::integrity_check` runs SQLite's bounded `quick_check`.
 
 The existing backup validator accepts schemas up to the compiled schema version;
-an older HardwareScope binary will reject a v6 database rather than misread it.
+an older HardwareScope binary will reject a v7 database rather than misread it.

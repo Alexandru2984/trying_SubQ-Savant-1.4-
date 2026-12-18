@@ -88,6 +88,7 @@ impl OperatingContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextObservation {
     pub context: OperatingContext,
+    pub previous: Option<OperatingContext>,
     pub changed: bool,
     pub suspend_resume: bool,
     pub startup: bool,
@@ -126,11 +127,13 @@ impl ContextTracker {
             thermal: classify_thermal(snapshot),
             lifecycle,
         };
-        let changed = self.previous != Some(context);
+        let previous = self.previous;
+        let changed = previous != Some(context);
         self.previous = Some(context);
         self.previous_at_ms = Some(snapshot.sampled_at_ms);
         ContextObservation {
             context,
+            previous,
             changed,
             suspend_resume,
             startup,

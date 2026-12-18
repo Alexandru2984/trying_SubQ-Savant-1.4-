@@ -92,7 +92,8 @@ Long database work remains on background workers; the page reads bounded state.
 
 ## Persistence
 
-SQLite schema v6 adds `incidents`, `incident_events`, `incident_diagnoses` and
-`metric_aggregates`. Incidents are saved as they are ingested, and restored at
+SQLite schema v7 adds `incidents`, `incident_events`, `incident_diagnoses` and
+`metric_aggregates`, plus triggers that maintain the 60 s aggregate resolution
+from recording writes. Incidents are saved as they are ingested and restored at
 startup. Existing 0.6.0 tables are unchanged. See
 [historical-storage.md](historical-storage.md).

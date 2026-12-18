@@ -42,11 +42,11 @@ and privacy-conscious diagnostic reports.
 | Reports | Text, JSON, CSV and self-contained HTML with default redaction, HTML escaping and CSV formula-injection guards |
 | Anomaly detection | Bounded rolling baselines with mean/variance, EMA, median/MAD, robust z-scores, percentile baselines, abrupt-change and trend detection, hysteresis, minimum duration, cooldown and recovery; metric-specific profiles and explicit missing/stale/counter-reset handling |
 | Operating baselines | Context keys separate idle/CPU/GPU/memory/storage workloads, AC/battery power, thermal saturation and startup/resume; suspend/resume and sensitivity changes invalidate baselines instead of mixing conditions |
-| Incident investigation | Unified evidence-bearing timeline, conservative event merging, incident grouping, severity/status filters, historical correlations, evidence-linked diagnoses, multi-metric charts, replay controls and a deterministic local assistant |
+| Incident investigation | Unified evidence-bearing timeline, conservative event merging, incident grouping, severity/status filters, historical correlations, evidence-linked diagnoses, synchronized multi-metric chart cursors, replay controls and a deterministic local assistant |
 | Evidence bundles | Versioned, bounded, SHA-256-checked JSON/Zstandard bundles with privacy redaction, strict import validation, text/JSON/CSV/HTML rendering and offline inspection |
 | Replay | Deterministic synthetic/recorded telemetry replay with seeking, speed, pause/resume, incident navigation, anomaly re-run, detector-configuration comparison and regression scenarios |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 506 automated tests (423 library + 78 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism and investigation workflows |
+| Tests | 508 automated tests (425 library + 78 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCI/USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism and investigation workflows |
 
 > **0.7.0 status:** this is an investigation-focused milestone on Linux. The completion matrix in
 > [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with its evidence.
@@ -242,9 +242,10 @@ Recordings are opt-in. The database uses WAL mode; `-wal`/`-shm` files are gitig
 - Samples are batched in transactions; the schema is versioned through `PRAGMA user_version`.
 - A session left active by a crash is marked `interrupted` on the next start.
 - Retention deletes old, non-active sessions; deleting a session is always an explicit action.
-- Multi-resolution aggregates (10 s, 60 s, 5 min) can be rebuilt explicitly for a recording on a
-  background worker. Min/max/mean, sample and missing counts and a bounded p95 are preserved;
-  raw samples are never replaced.
+- A 60 s aggregate resolution is maintained continuously by SQLite triggers while recording.
+  Finer or coarser resolutions (10 s, 5 min) can be rebuilt explicitly on a background worker.
+  Min/max/mean and sample/missing counts are preserved continuously; exact bounded p95 is
+  restored by an explicit rebuild. Raw samples are never replaced.
 - No writes occur during ordinary monitoring when recording is disabled.
 
 ## Benchmark methodology

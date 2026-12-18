@@ -891,12 +891,21 @@ impl ViewState {
     }
 
     pub fn chart_state(&self, id: &str) -> ChartViewState {
-        self.charts.get(id).cloned().unwrap_or_default()
+        let mut state = self.charts.get(id).cloned().unwrap_or_default();
+        // Charts whose id is `group#member` share one pointer cursor while
+        // keeping independent zoom, pan and freeze state.
+        if let Some((group, _)) = id.split_once('#')
+            && let Some(group_state) = self.charts.get(group)
+        {
+            state.hover = group_state.hover;
+        }
+        state
     }
 
     /// Update pointer inspection state; returns true when it changed.
     pub fn set_chart_hover(&mut self, id: &str, hover: Option<ChartHover>) -> bool {
-        let state = self.charts.entry(id.to_string()).or_default();
+        let key = id.split_once('#').map(|(group, _)| group).unwrap_or(id);
+        let state = self.charts.entry(key.to_string()).or_default();
         if state.hover == hover {
             return false;
         }
@@ -1358,6 +1367,21 @@ mod tests {
         input.insert("X");
         assert_eq!(input.text, "aX");
         assert_eq!(input.selection(), None);
+    }
+
+    #[test]
+    fn linked_charts_share_only_the_pointer_cursor() {
+        let mut state = ViewState::default();
+        let hover = Some(ChartHover {
+            fraction: 0.25,
+            timestamp_ms: 2500,
+        });
+        assert!(state.set_chart_hover("investigation#temp", hover));
+        assert_eq!(state.chart_state("investigation#usage").hover, hover);
+        assert_eq!(state.chart_state("other").hover, None);
+        state.zoom_chart("investigation#temp", (0, 10_000), 0.5);
+        assert!(state.chart_state("investigation#temp").zoom.is_some());
+        assert_eq!(state.chart_state("investigation#usage").zoom, None);
     }
 
     #[test]

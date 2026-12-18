@@ -14,7 +14,7 @@ binary contains the GPUI workspace and the CLI dispatch.
 | Concurrency | `sampling.rs` | One worker thread, commands, bounded snapshot queue |
 | Retention & analysis | `history.rs`, `metrics.rs`, `analytics.rs`, `alerts.rs` | Ring buffers, statistics, downsampling, flattening, thresholds |
 | Investigation | `anomaly.rs`, `baseline.rs`, `incident.rs`, `investigation.rs`, `evidence.rs`, `replay.rs`, `assistant.rs` | Robust anomaly detection, operating contexts, unified evidence timeline, correlation/diagnosis, portable bundles, deterministic replay and grounded-assistant validation |
-| Persistence | `storage.rs` | Versioned SQLite schema (v6), batched recordings, incidents/evidence and multi-resolution aggregates |
+| Persistence | `storage.rs` | Versioned SQLite schema (v7), batched recordings, incidents/evidence and continuously maintained plus explicitly rebuilt multi-resolution aggregates |
 | Output | `report.rs`, `benchmark.rs`, `cli.rs` | Sanitized reports, bounded workloads, headless commands including replay/evidence inspection |
 | Presentation | `app.rs`, `ui/*`, `ui_state.rs` | GPUI state and rendering; `ui/cpu_views.rs` and `ui/device_tree.rs` keep independent views out of the main page module; pure interface state |
 

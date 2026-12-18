@@ -24,7 +24,12 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
+
+/// Resolution maintained continuously by database triggers while recording.
+/// Exact p95 is available after an explicit rebuild because a percentile cannot
+/// be maintained exactly from min/max/mean alone.
+pub const CONTINUOUS_AGGREGATE_RESOLUTION_MS: u32 = 60_000;
 
 /// Largest timestamp representable by SQLite's signed INTEGER.
 pub const MAX_TIMESTAMP_MS: u64 = i64::MAX as u64;
@@ -559,6 +564,85 @@ impl Storage {
                      ON metric_aggregates (session_id, resolution_ms, bucket_start_ms);
                  PRAGMA user_version = 6;",
             )?;
+            transaction.commit()?;
+        }
+        if version < 7 {
+            // Continuously maintain one coarse aggregate resolution from the
+            // recording stream. Duplicate UPSERTs recompute their bucket so
+            // retries cannot double-count. Exact p95 remains a rebuild concern.
+            let resolution = CONTINUOUS_AGGREGATE_RESOLUTION_MS;
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(&format!(
+                r#"
+                CREATE TRIGGER IF NOT EXISTS samples_aggregate_insert
+                AFTER INSERT ON samples
+                WHEN NEW.metric_id NOT LIKE 'marker.%'
+                BEGIN
+                    INSERT INTO metric_aggregates (
+                        session_id, metric_id, resolution_ms, bucket_start_ms, bucket_end_ms,
+                        min_value, max_value, mean_value, p95_value, sample_count, missing_count
+                    ) VALUES (
+                        NEW.session_id, NEW.metric_id, {resolution},
+                        (NEW.timestamp_ms / {resolution}) * {resolution},
+                        ((NEW.timestamp_ms / {resolution}) * {resolution}) + {resolution} - 1,
+                        NEW.value, NEW.value, NEW.value, NULL,
+                        CASE WHEN NEW.value IS NULL THEN 0 ELSE 1 END,
+                        CASE WHEN NEW.value IS NULL THEN 1 ELSE 0 END
+                    )
+                    ON CONFLICT(session_id, metric_id, resolution_ms, bucket_start_ms)
+                    DO UPDATE SET
+                        bucket_end_ms = excluded.bucket_end_ms,
+                        min_value = CASE
+                            WHEN metric_aggregates.min_value IS NULL THEN excluded.min_value
+                            WHEN excluded.min_value IS NULL THEN metric_aggregates.min_value
+                            ELSE MIN(metric_aggregates.min_value, excluded.min_value)
+                        END,
+                        max_value = CASE
+                            WHEN metric_aggregates.max_value IS NULL THEN excluded.max_value
+                            WHEN excluded.max_value IS NULL THEN metric_aggregates.max_value
+                            ELSE MAX(metric_aggregates.max_value, excluded.max_value)
+                        END,
+                        mean_value = CASE
+                            WHEN metric_aggregates.sample_count + excluded.sample_count = 0
+                                THEN NULL
+                            WHEN metric_aggregates.mean_value IS NULL THEN excluded.mean_value
+                            WHEN excluded.mean_value IS NULL THEN metric_aggregates.mean_value
+                            ELSE (metric_aggregates.mean_value * metric_aggregates.sample_count
+                                  + excluded.mean_value * excluded.sample_count)
+                                 / (metric_aggregates.sample_count + excluded.sample_count)
+                        END,
+                        p95_value = NULL,
+                        sample_count = metric_aggregates.sample_count + excluded.sample_count,
+                        missing_count = metric_aggregates.missing_count + excluded.missing_count;
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS samples_aggregate_update
+                AFTER UPDATE OF value ON samples
+                WHEN NEW.metric_id NOT LIKE 'marker.%'
+                BEGIN
+                    DELETE FROM metric_aggregates
+                     WHERE session_id = NEW.session_id
+                       AND metric_id = NEW.metric_id
+                       AND resolution_ms = {resolution}
+                       AND bucket_start_ms = (NEW.timestamp_ms / {resolution}) * {resolution};
+                    INSERT INTO metric_aggregates (
+                        session_id, metric_id, resolution_ms, bucket_start_ms, bucket_end_ms,
+                        min_value, max_value, mean_value, p95_value, sample_count, missing_count
+                    )
+                    SELECT NEW.session_id, NEW.metric_id, {resolution},
+                           (NEW.timestamp_ms / {resolution}) * {resolution},
+                           ((NEW.timestamp_ms / {resolution}) * {resolution}) + {resolution} - 1,
+                           MIN(value), MAX(value), AVG(value), NULL,
+                           COUNT(value), SUM(value IS NULL)
+                      FROM samples
+                     WHERE session_id = NEW.session_id
+                       AND metric_id = NEW.metric_id
+                       AND timestamp_ms >= (NEW.timestamp_ms / {resolution}) * {resolution}
+                       AND timestamp_ms <= ((NEW.timestamp_ms / {resolution}) * {resolution}) + {resolution} - 1;
+                END;
+
+                PRAGMA user_version = 7;"#
+            ))?;
             transaction.commit()?;
         }
         Ok(())
@@ -2403,6 +2487,77 @@ mod tests {
     }
 
     #[test]
+    fn continuous_aggregates_follow_recording_writes() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage.start_session("continuous", 0, 1_000).unwrap();
+        storage
+            .insert_samples(
+                id,
+                &[
+                    sample("m", 0, Some(1.0)),
+                    sample("m", 1_000, Some(2.0)),
+                    sample("m", 2_000, None),
+                ],
+            )
+            .unwrap();
+        let buckets = storage
+            .query_aggregates(id, "m", CONTINUOUS_AGGREGATE_RESOLUTION_MS, 0, 59_999, 10)
+            .unwrap();
+        assert_eq!(buckets.len(), 1);
+        assert_eq!(buckets[0].samples, 2);
+        assert_eq!(buckets[0].missing, 1);
+        assert_eq!(buckets[0].min, Some(1.0));
+        assert_eq!(buckets[0].max, Some(2.0));
+        assert_eq!(buckets[0].mean, Some(1.5));
+        assert_eq!(buckets[0].p95, None, "p95 requires an explicit rebuild");
+
+        // A retry updates the raw value; the update trigger recomputes the
+        // bucket instead of double-counting the observation.
+        storage
+            .insert_samples(id, &[sample("m", 1_000, Some(5.0))])
+            .unwrap();
+        let buckets = storage
+            .query_aggregates(id, "m", CONTINUOUS_AGGREGATE_RESOLUTION_MS, 0, 59_999, 10)
+            .unwrap();
+        assert_eq!(buckets[0].samples, 2);
+        assert_eq!(buckets[0].missing, 1);
+        assert_eq!(buckets[0].min, Some(1.0));
+        assert_eq!(buckets[0].max, Some(5.0));
+        assert_eq!(buckets[0].mean, Some(3.0));
+
+        storage
+            .insert_samples(id, &[sample("m", 60_000, Some(7.0))])
+            .unwrap();
+        assert_eq!(
+            storage
+                .query_aggregates(id, "m", CONTINUOUS_AGGREGATE_RESOLUTION_MS, 0, 120_000, 10)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        storage
+            .rebuild_aggregates(id, CONTINUOUS_AGGREGATE_RESOLUTION_MS)
+            .unwrap();
+        let rebuilt = storage
+            .query_aggregates(id, "m", CONTINUOUS_AGGREGATE_RESOLUTION_MS, 0, 59_999, 10)
+            .unwrap();
+        assert_eq!(rebuilt[0].p95, Some(5.0));
+
+        storage
+            .finish_session(id, SessionStatus::Completed, 120_000)
+            .unwrap();
+        assert_eq!(storage.delete_session(id).unwrap(), DeleteOutcome::Deleted);
+        assert!(
+            storage
+                .query_aggregates(id, "m", CONTINUOUS_AGGREGATE_RESOLUTION_MS, 0, 120_000, 10)
+                .unwrap()
+                .is_empty(),
+            "aggregates cascade with their session"
+        );
+    }
+
+    #[test]
     fn schema_is_created_and_migration_is_idempotent() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.sqlite3");
@@ -3103,7 +3258,7 @@ mod tests {
     }
 
     #[test]
-    fn version_5_database_migrates_to_six_without_data_loss() {
+    fn version_5_database_migrates_to_current_without_data_loss() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("v5.sqlite3");
         {
@@ -3116,7 +3271,9 @@ mod tests {
             storage
                 .connection
                 .execute_batch(
-                    "DROP TABLE incident_events;
+                    "DROP TRIGGER IF EXISTS samples_aggregate_insert;
+                     DROP TRIGGER IF EXISTS samples_aggregate_update;
+                     DROP TABLE incident_events;
                      DROP TABLE incident_diagnoses;
                      DROP TABLE incidents;
                      DROP TABLE metric_aggregates;
