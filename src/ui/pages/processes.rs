@@ -491,6 +491,17 @@ impl HardwareScopeApp {
                     .h(px(540.0)),
                 ),
             )
+            .when(count == 0, |this| {
+                this.child(empty_state(
+                    theme,
+                    self.tr(
+                        match self.view.process_empty_kind(&self.snapshot.processes) {
+                            hardwarescope::ui_state::EmptyKind::NoMatches => "processes.no_matches",
+                            _ => "processes.no_processes",
+                        },
+                    ),
+                ))
+            })
     }
 
     fn process_details_panel(&self, theme: &Theme) -> impl IntoElement {

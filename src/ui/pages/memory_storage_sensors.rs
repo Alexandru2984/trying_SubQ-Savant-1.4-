@@ -1118,7 +1118,11 @@ impl HardwareScopeApp {
                 .child(div().w(px(50.0))),
         );
         if visible.is_empty() {
-            table = table.child(empty_state(theme, self.tr("sensors.no_sensors")));
+            let key = match self.view.sensor_empty_kind(&self.snapshot.sensors) {
+                hardwarescope::ui_state::EmptyKind::NoMatches => "sensors.no_matches",
+                _ => "sensors.no_sensors",
+            };
+            table = table.child(empty_state(theme, self.tr(key)));
         }
         let mut groups: Vec<(String, Vec<&SensorReading>)> = Vec::new();
         for sensor in visible.iter().take(400) {

@@ -607,6 +607,14 @@ pub enum ProcessSort {
 }
 
 /// Interface state that is not persisted.
+/// Why a list is empty, so the UI can distinguish missing data from filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyKind {
+    None,
+    NoData,
+    NoMatches,
+}
+
 #[derive(Debug, Clone)]
 pub struct ViewState {
     pub page: Page,
@@ -787,6 +795,26 @@ impl ViewState {
     }
 
     /// Sensors after search, hidden and favorite filters, then sorting.
+    pub fn sensor_empty_kind(&self, sensors: &[SensorReading]) -> EmptyKind {
+        if sensors.is_empty() {
+            EmptyKind::NoData
+        } else if self.visible_sensors(sensors).is_empty() {
+            EmptyKind::NoMatches
+        } else {
+            EmptyKind::None
+        }
+    }
+
+    pub fn process_empty_kind(&self, processes: &[ProcessSample]) -> EmptyKind {
+        if processes.is_empty() {
+            EmptyKind::NoData
+        } else if self.visible_processes(processes).is_empty() {
+            EmptyKind::NoMatches
+        } else {
+            EmptyKind::None
+        }
+    }
+
     pub fn visible_sensors<'a>(&self, sensors: &'a [SensorReading]) -> Vec<&'a SensorReading> {
         let mut visible: Vec<&SensorReading> = sensors
             .iter()
@@ -1077,6 +1105,23 @@ mod tests {
         assert_eq!(visible[0].chip, "coretemp");
         state.sensor_chip_filter = None;
         assert_eq!(state.visible_sensors(&sensors).len(), 2);
+    }
+
+    #[test]
+    fn empty_kinds_distinguish_no_data_from_no_matches() {
+        let mut state = ViewState::default();
+        assert_eq!(state.sensor_empty_kind(&[]), EmptyKind::NoData);
+        let sensors = vec![sensor("a", "coretemp", "Package", Some(40.0))];
+        assert_eq!(state.sensor_empty_kind(&sensors), EmptyKind::None);
+        state.search.set_text("zzz");
+        assert_eq!(state.sensor_empty_kind(&sensors), EmptyKind::NoMatches);
+
+        let processes = vec![process(1, "alpha", Some(1.0), Some(1))];
+        let mut state = ViewState::default();
+        assert_eq!(state.process_empty_kind(&[]), EmptyKind::NoData);
+        assert_eq!(state.process_empty_kind(&processes), EmptyKind::None);
+        state.search.set_text("zzz");
+        assert_eq!(state.process_empty_kind(&processes), EmptyKind::NoMatches);
     }
 
     #[test]
