@@ -1,6 +1,6 @@
 [package]
 name = "hardwarescope"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Native hardware monitoring, diagnostics, benchmarking and incident investigation for Linux"
@@ -16,15 +16,31 @@ path = "src/lib.rs"
 [[bin]]
 name = "hardwarescope"
 path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "hardwarescope-agent"
+path = "src/bin/hardwarescope-agent.rs"
+
+[[bin]]
+name = "hardwarescope-collector"
+path = "src/bin/hardwarescope-collector.rs"
 
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 csv = "1.4.0"
 directories = "6.0.0"
-gpui = "0.3.0"
-gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+getrandom = "0.3"
+gpui = { version = "0.3.0", optional = true }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"], optional = true }
+hmac = "0.13"
 libc = "0.2.191"
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+rustls-pemfile = "2"
+subtle = "2.6"
 nvml-wrapper = "0.13.0"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "backup"] }
 serde = { version = "1.0.230", features = ["derive"] }
@@ -38,7 +54,7 @@ zstd = "0.14.5"
 
 wgpu = { version = "31", optional = true, default-features = false, features = ["vulkan", "wgsl"] }
 pollster = { version = "0.2", optional = true }
-ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"], optional = true }
 
 [dev-dependencies]
 # Official GPUI test harness (TestAppContext, simulated input).
@@ -53,6 +69,9 @@ codegen-units = 4
 inherits = "release"
 
 [features]
-default = []
+default = ["desktop"]
+# GPUI desktop application. Headless agent and collector builds use
+# `--no-default-features` so no rendering stack is compiled for servers.
+desktop = ["dep:gpui", "dep:gpui_platform", "dep:ksni"]
 # Optional GPU compute correctness fixture (never enabled in mandatory CI).
 gpu-compute = ["dep:wgpu", "dep:pollster"]

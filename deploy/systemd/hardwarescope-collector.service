@@ -1,0 +1,28 @@
+[Unit]
+Description=HardwareScope telemetry collector
+Documentation=https://github.com/Alexandru2984/trying_SubQ-Savant-1.4-
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hardwarescope
+Group=hardwarescope
+ExecStart=/usr/local/bin/hardwarescope-collector run --config /var/lib/hardwarescope-collector/collector.json
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/hardwarescope-collector
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=1G
+TasksMax=512
+
+[Install]
+WantedBy=multi-user.target

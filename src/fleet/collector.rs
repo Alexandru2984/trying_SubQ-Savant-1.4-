@@ -1,0 +1,822 @@
+//! Optional self-hosted collector service.
+//!
+//! A single process with a bounded worker pool, one SQLite database and a
+//! loopback default. Agents connect outbound over TLS; the collector never
+//! initiates connections to monitored hosts and never sends them commands.
+
+use std::collections::HashMap;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use rustls::ServerConfig;
+
+use super::alerts::{AlertEngine, AlertOutcome};
+use super::config::{CollectorConfig, load_or_create_master_key};
+use super::crypto::{
+    constant_time_eq, derive_host_key, hmac_sha256_hex, sha256_hex, signing_context,
+};
+use super::protocol::{
+    Ack, ClientFrame, ClientMessage, ErrorCode, ResponseBody, ServerFrame, ServerResult,
+    decode_client, encode_server, now_ms, read_frame, write_frame,
+};
+use super::storage::{AgentAvailability, FleetStorage, HostStatus, IngestOutcome};
+use super::transport::{self, PkiPaths};
+
+/// How often an idle accept loop checks the stop flag.
+const ACCEPT_POLL: Duration = Duration::from_millis(10);
+/// Maximum requests served on one connection.
+const MAX_REQUESTS_PER_CONNECTION: u32 = 64;
+/// Maximum remembered nonces per host for replay protection.
+const MAX_NONCES_PER_HOST: usize = 4096;
+/// Maximum tracked rate-limit hosts.
+const MAX_RATE_HOSTS: usize = 4096;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CollectorError {
+    #[error("collector could not bind {0}: {1}")]
+    Bind(String, std::io::Error),
+    #[error(transparent)]
+    Transport(#[from] transport::TransportError),
+    #[error(transparent)]
+    Config(#[from] super::config::ConfigError),
+    #[error(transparent)]
+    Storage(#[from] super::storage::FleetStorageError),
+    #[error("collector worker panicked")]
+    Worker,
+}
+
+/// Counters exposed for self-observability.
+#[derive(Debug, Default)]
+pub struct CollectorCounters {
+    pub connections_total: AtomicU64,
+    pub connections_active: AtomicU64,
+    pub requests_total: AtomicU64,
+    pub batches_ingested: AtomicU64,
+    pub batches_duplicate: AtomicU64,
+    pub samples_ingested: AtomicU64,
+    pub auth_failures: AtomicU64,
+    pub rejected_requests: AtomicU64,
+    pub enrollments: AtomicU64,
+    pub rate_limited: AtomicU64,
+    pub alerts_fired: AtomicU64,
+    pub alerts_recovered: AtomicU64,
+    pub started_at_ms: AtomicU64,
+}
+
+/// Frozen counter snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CollectorMetrics {
+    pub connections_total: u64,
+    pub connections_active: u64,
+    pub requests_total: u64,
+    pub batches_ingested: u64,
+    pub batches_duplicate: u64,
+    pub samples_ingested: u64,
+    pub auth_failures: u64,
+    pub rejected_requests: u64,
+    pub enrollments: u64,
+    pub rate_limited: u64,
+    pub alerts_fired: u64,
+    pub alerts_recovered: u64,
+    pub uptime_s: u64,
+    pub hosts: u64,
+}
+
+struct ReplayCache {
+    seen: HashMap<String, Instant>,
+    window: Duration,
+}
+
+impl ReplayCache {
+    fn new(window: Duration) -> Self {
+        Self {
+            seen: HashMap::new(),
+            window,
+        }
+    }
+
+    /// Returns false when the nonce was already used inside the window.
+    fn check_and_insert(&mut self, host_id: &str, nonce: &str) -> bool {
+        let now = Instant::now();
+        self.seen
+            .retain(|_, at| now.duration_since(*at) <= self.window);
+        let key = format!("{host_id}\n{nonce}");
+        if self.seen.contains_key(&key) {
+            return false;
+        }
+        // Bounded even under a flood from many authenticated hosts.
+        if self.seen.len() >= MAX_NONCES_PER_HOST * 16
+            && let Some(oldest) = self.seen.keys().next().cloned()
+        {
+            self.seen.remove(&oldest);
+        }
+        self.seen.insert(key, now);
+        true
+    }
+}
+
+#[derive(Default)]
+struct RateState {
+    window_start: u64,
+    count: u32,
+}
+
+struct CollectorState {
+    config: CollectorConfig,
+    master_key: [u8; 32],
+    storage: Arc<FleetStorage>,
+    replay: Mutex<ReplayCache>,
+    rates: Mutex<HashMap<String, RateState>>,
+    alerts: Mutex<AlertEngine>,
+    counters: CollectorCounters,
+}
+
+/// Runnning collector.
+pub struct CollectorHandle {
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    state: Arc<CollectorState>,
+    accept_thread: Option<JoinHandle<()>>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl CollectorHandle {
+    /// Bound loopback address actually used (supports ephemeral test ports).
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub fn metrics(&self) -> CollectorMetrics {
+        metrics_of(&self.state)
+    }
+
+    pub fn storage(&self) -> Arc<FleetStorage> {
+        Arc::clone(&self.state.storage)
+    }
+
+    /// Ask the collector to stop and wait for a clean shutdown.
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.accept_thread.take() {
+            let _ = thread.join();
+        }
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for CollectorHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Bind and start a collector. `listen` may use port 0 in tests.
+pub fn start(
+    config: CollectorConfig,
+    storage: Arc<FleetStorage>,
+    master_key: [u8; 32],
+) -> Result<CollectorHandle, CollectorError> {
+    config.validate()?;
+    let server_name = config.effective_server_name();
+    let pki = PkiPaths::under(&config.data_dir);
+    transport::ensure_pki(&pki, &server_name)?;
+    let tls = transport::server_config(&pki)?;
+    start_with_listener(config, storage, master_key, tls, None)
+}
+
+/// Start using an explicitly bound listener (used after binding ephemeral port).
+fn start_with_listener(
+    config: CollectorConfig,
+    storage: Arc<FleetStorage>,
+    master_key: [u8; 32],
+    tls: Arc<ServerConfig>,
+    listener: Option<TcpListener>,
+) -> Result<CollectorHandle, CollectorError> {
+    let listener = match listener {
+        Some(listener) => listener,
+        None => TcpListener::bind(&config.listen)
+            .map_err(|error| CollectorError::Bind(config.listen.clone(), error))?,
+    };
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| CollectorError::Bind(config.listen.clone(), error))?;
+    let address = listener
+        .local_addr()
+        .map_err(|error| CollectorError::Bind(config.listen.clone(), error))?;
+
+    let alerts = AlertEngine::load(&storage)?;
+    let state = Arc::new(CollectorState {
+        config: config.clone(),
+        master_key,
+        storage,
+        replay: Mutex::new(ReplayCache::new(Duration::from_millis(
+            super::protocol::DEFAULT_CLOCK_SKEW_MS * 2,
+        ))),
+        rates: Mutex::new(HashMap::new()),
+        alerts: Mutex::new(alerts),
+        counters: CollectorCounters::default(),
+    });
+    state
+        .counters
+        .started_at_ms
+        .store(now_ms(), Ordering::Relaxed);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_count = config.max_connections.clamp(2, 16).min(8);
+    let (sender, receiver) = sync_channel::<(TcpStream, SocketAddr)>(config.max_connections);
+    let receiver = Arc::new(Mutex::new(receiver));
+
+    let mut workers = Vec::with_capacity(worker_count);
+    for _ in 0..worker_count {
+        let receiver = Arc::clone(&receiver);
+        let state = Arc::clone(&state);
+        let tls = Arc::clone(&tls);
+        workers.push(std::thread::spawn(move || {
+            loop {
+                let item = {
+                    let receiver = receiver.lock().unwrap_or_else(|poison| poison.into_inner());
+                    receiver.recv()
+                };
+                let Ok((stream, peer)) = item else {
+                    return;
+                };
+                state
+                    .counters
+                    .connections_active
+                    .fetch_add(1, Ordering::Relaxed);
+                serve_connection(&state, &tls, stream, peer);
+                state
+                    .counters
+                    .connections_active
+                    .fetch_sub(1, Ordering::Relaxed);
+            }
+        }));
+    }
+
+    let accept_stop = Arc::clone(&stop);
+    let accept_state = Arc::clone(&state);
+    let accept_thread = std::thread::spawn(move || {
+        accept_loop(listener, sender, accept_stop, accept_state);
+    });
+
+    Ok(CollectorHandle {
+        address,
+        stop,
+        state,
+        accept_thread: Some(accept_thread),
+        workers,
+    })
+}
+
+fn accept_loop(
+    listener: TcpListener,
+    sender: SyncSender<(TcpStream, SocketAddr)>,
+    stop: Arc<AtomicBool>,
+    state: Arc<CollectorState>,
+) {
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, peer)) => {
+                state
+                    .counters
+                    .connections_total
+                    .fetch_add(1, Ordering::Relaxed);
+                if let Err(std::sync::mpsc::TrySendError::Full((stream, _))) =
+                    sender.try_send((stream, peer))
+                {
+                    // Saturated: close immediately instead of growing a queue.
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(ACCEPT_POLL);
+            }
+            Err(_) => std::thread::sleep(ACCEPT_POLL),
+        }
+    }
+}
+
+fn serve_connection(
+    state: &Arc<CollectorState>,
+    tls: &Arc<ServerConfig>,
+    stream: TcpStream,
+    peer: SocketAddr,
+) {
+    let timeout = Duration::from_secs(15);
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let _ = stream.set_nodelay(true);
+    let mut tls = match transport::accept(stream, Arc::clone(tls)) {
+        Ok(tls) => tls,
+        Err(_) => return,
+    };
+    for _ in 0..MAX_REQUESTS_PER_CONNECTION {
+        let body = match read_frame(&mut tls) {
+            Ok(body) => body,
+            Err(_) => return,
+        };
+        let response = match decode_client(&body) {
+            Ok(frame) => handle_frame(state, frame, peer),
+            Err(error) => ServerFrame {
+                protocol: super::protocol::PROTOCOL_VERSION,
+                request_id: "unknown".into(),
+                server_time_ms: now_ms(),
+                result: ServerResult::Error {
+                    code: match error {
+                        super::protocol::ProtocolError::TooLarge(_) => ErrorCode::PayloadTooLarge,
+                        super::protocol::ProtocolError::UnsupportedVersion { .. } => {
+                            ErrorCode::UnsupportedVersion
+                        }
+                        _ => ErrorCode::BadRequest,
+                    },
+                    message: error.to_string(),
+                },
+            },
+        };
+        let encoded = match encode_server(&response) {
+            Ok(encoded) => encoded,
+            Err(_) => return,
+        };
+        if write_frame(&mut tls, &encoded).is_err() {
+            return;
+        }
+    }
+}
+
+fn error_frame(request_id: &str, code: ErrorCode, message: impl Into<String>) -> ServerFrame {
+    ServerFrame {
+        protocol: super::protocol::PROTOCOL_VERSION,
+        request_id: request_id.to_string(),
+        server_time_ms: now_ms(),
+        result: ServerResult::Error {
+            code,
+            message: message.into(),
+        },
+    }
+}
+
+fn ok_frame(request_id: &str, body: ResponseBody) -> ServerFrame {
+    ServerFrame {
+        protocol: super::protocol::PROTOCOL_VERSION,
+        request_id: request_id.to_string(),
+        server_time_ms: now_ms(),
+        result: ServerResult::Ok { body },
+    }
+}
+
+fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAddr) -> ServerFrame {
+    state
+        .counters
+        .requests_total
+        .fetch_add(1, Ordering::Relaxed);
+    let request_id = frame.request_id.clone();
+    let now = now_ms();
+
+    if let ClientMessage::Enroll(_) = frame.message {
+        // Enrollment is unauthenticated by design (it carries a single-use
+        // token) but is rate limited per peer address.
+        if !rate_limit(state, &format!("peer:{peer}"), now) {
+            state.counters.rate_limited.fetch_add(1, Ordering::Relaxed);
+            return error_frame(&request_id, ErrorCode::RateLimited, "too many requests");
+        }
+        return handle_enrollment(state, frame, &request_id);
+    }
+
+    let auth = match &frame.auth {
+        Some(auth) => auth.clone(),
+        None => {
+            state.counters.auth_failures.fetch_add(1, Ordering::Relaxed);
+            return error_frame(
+                &request_id,
+                ErrorCode::Unauthorized,
+                "authentication required",
+            );
+        }
+    };
+    if !rate_limit(state, &auth.host_id, now) {
+        state.counters.rate_limited.fetch_add(1, Ordering::Relaxed);
+        return error_frame(&request_id, ErrorCode::RateLimited, "too many requests");
+    }
+    if let Err(frame) = authenticate(state, &frame, &auth, now) {
+        state.counters.auth_failures.fetch_add(1, Ordering::Relaxed);
+        return frame;
+    }
+    state
+        .storage
+        .mark_seen(&auth.host_id, now)
+        .unwrap_or_default();
+
+    let host_id = auth.host_id.clone();
+    match frame.message {
+        ClientMessage::Inventory(inventory) => {
+            if inventory.host_id != host_id {
+                return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
+            }
+            match state.storage.record_inventory(&inventory, now) {
+                Ok(()) => ok_frame(
+                    &request_id,
+                    ResponseBody::Accepted {
+                        kind: "inventory".into(),
+                    },
+                ),
+                Err(_) => error_frame(
+                    &request_id,
+                    ErrorCode::Internal,
+                    "inventory could not be stored",
+                ),
+            }
+        }
+        ClientMessage::Telemetry(batch) => {
+            if batch.host_id != host_id {
+                return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
+            }
+            if !batch.boot_id.is_empty() {
+                let _ = state.storage.note_agent_instance(
+                    &host_id,
+                    &batch.agent_instance_id,
+                    &batch.boot_id,
+                );
+            }
+            let payload_hash = sha256_hex(&serde_json::to_vec(&batch).unwrap_or_default());
+            match state.storage.ingest_batch(&batch, &payload_hash, now) {
+                Ok(IngestOutcome::Accepted { samples }) => {
+                    state
+                        .counters
+                        .batches_ingested
+                        .fetch_add(1, Ordering::Relaxed);
+                    state
+                        .counters
+                        .samples_ingested
+                        .fetch_add(samples, Ordering::Relaxed);
+                    let outcomes = {
+                        let mut engine = state.alerts.lock().unwrap_or_else(|p| p.into_inner());
+                        engine
+                            .evaluate_batch(&state.storage, &batch, now)
+                            .unwrap_or_default()
+                    };
+                    for outcome in outcomes {
+                        match outcome {
+                            AlertOutcome::Fired => {
+                                state.counters.alerts_fired.fetch_add(1, Ordering::Relaxed);
+                            }
+                            AlertOutcome::Recovered => {
+                                state
+                                    .counters
+                                    .alerts_recovered
+                                    .fetch_add(1, Ordering::Relaxed);
+                            }
+                            AlertOutcome::Pending => {}
+                        }
+                    }
+                    ok_frame(
+                        &request_id,
+                        ResponseBody::Ack(Ack {
+                            batch_id: batch.batch_id,
+                            accepted_samples: samples,
+                            duplicate: false,
+                            server_time_ms: now,
+                        }),
+                    )
+                }
+                Ok(IngestOutcome::Duplicate) => {
+                    state
+                        .counters
+                        .batches_duplicate
+                        .fetch_add(1, Ordering::Relaxed);
+                    ok_frame(
+                        &request_id,
+                        ResponseBody::Ack(Ack {
+                            batch_id: batch.batch_id,
+                            accepted_samples: 0,
+                            duplicate: true,
+                            server_time_ms: now,
+                        }),
+                    )
+                }
+                Err(_) => error_frame(&request_id, ErrorCode::Forbidden, "batch was not accepted"),
+            }
+        }
+        ClientMessage::Heartbeat(heartbeat) => {
+            if heartbeat.host_id != host_id {
+                return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
+            }
+            if !heartbeat.boot_id.is_empty() {
+                let _ = state.storage.note_agent_instance(
+                    &host_id,
+                    &heartbeat.agent_instance_id,
+                    &heartbeat.boot_id,
+                );
+            }
+            let _ = state.storage.record_heartbeat(
+                &host_id,
+                &heartbeat.agent_instance_id,
+                &heartbeat.session_id,
+                heartbeat.sent_at_ms,
+                now,
+                heartbeat.spool_batches,
+                heartbeat.spool_bytes,
+                heartbeat.dropped_batches,
+            );
+            ok_frame(
+                &request_id,
+                ResponseBody::Pong {
+                    server_time_ms: now,
+                },
+            )
+        }
+        ClientMessage::Status(status) => {
+            if status.host_id != host_id {
+                return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
+            }
+            let _ = state.storage.record_agent_status(&status, now);
+            ok_frame(
+                &request_id,
+                ResponseBody::Accepted {
+                    kind: "status".into(),
+                },
+            )
+        }
+        ClientMessage::Enroll(_) => unreachable!("handled above"),
+    }
+}
+
+fn handle_enrollment(
+    state: &Arc<CollectorState>,
+    frame: ClientFrame,
+    request_id: &str,
+) -> ServerFrame {
+    let ClientMessage::Enroll(enroll) = frame.message else {
+        unreachable!();
+    };
+    let now = now_ms();
+    let token_hash = sha256_hex(enroll.token.as_bytes());
+    // Host identity comes from the request in enrollment; it is bound to the
+    // token when the token is consumed.
+    let host_id = enroll.host_id.clone();
+    let consumed = match state
+        .storage
+        .consume_enrollment_token(&token_hash, &host_id, now)
+    {
+        Ok(consumed) => consumed,
+        Err(_) => return error_frame(request_id, ErrorCode::Internal, "enrollment failed"),
+    };
+    if !consumed {
+        return error_frame(
+            request_id,
+            ErrorCode::Unauthorized,
+            "enrollment token is invalid, expired or already used",
+        );
+    }
+    let existing = match state.storage.host(&host_id) {
+        Ok(host) => host,
+        Err(_) => return error_frame(request_id, ErrorCode::Internal, "enrollment failed"),
+    };
+    let generation = match &existing {
+        Some(host) if host.status == HostStatus::Revoked => {
+            return error_frame(request_id, ErrorCode::Forbidden, "host is revoked");
+        }
+        Some(host) => host.key_generation.saturating_add(1),
+        None => 1,
+    };
+    let host = match state
+        .storage
+        .upsert_host(&enroll.host, &host_id, generation, now)
+    {
+        Ok(host) => host,
+        Err(_) => return error_frame(request_id, ErrorCode::Internal, "enrollment failed"),
+    };
+    let key = match derive_host_key(&state.master_key, &host_id, generation) {
+        Ok(key) => key,
+        Err(_) => return error_frame(request_id, ErrorCode::Internal, "enrollment failed"),
+    };
+    state.counters.enrollments.fetch_add(1, Ordering::Relaxed);
+    let _ = state.storage.prune_enrollment_tokens(now);
+    ok_frame(
+        request_id,
+        ResponseBody::Enrolled(super::protocol::EnrollResponse {
+            host_id: host.host_id,
+            display_name: host.display_name,
+            key_generation: generation,
+            host_key: super::crypto::hex_encode(&key),
+            server_time_ms: now,
+            collector_version: crate::VERSION.to_string(),
+            protocol: super::protocol::PROTOCOL_VERSION,
+            expected_interval_ms: state.config.expected_interval_ms,
+        }),
+    )
+}
+
+#[allow(clippy::result_large_err)] // The error is the protocol frame returned to the client.
+fn authenticate(
+    state: &Arc<CollectorState>,
+    frame: &ClientFrame,
+    auth: &super::protocol::RequestAuth,
+    now: u64,
+) -> Result<(), ServerFrame> {
+    let request_id = &frame.request_id;
+    let host = state
+        .storage
+        .host(&auth.host_id)
+        .map_err(|_| error_frame(request_id, ErrorCode::Internal, "authentication failed"))?
+        .ok_or_else(|| error_frame(request_id, ErrorCode::Unauthorized, "unknown host"))?;
+    if host.status == HostStatus::Revoked {
+        return Err(error_frame(
+            request_id,
+            ErrorCode::Forbidden,
+            "host is revoked",
+        ));
+    }
+    if host.status == HostStatus::Disabled {
+        return Err(error_frame(
+            request_id,
+            ErrorCode::Forbidden,
+            "host is disabled",
+        ));
+    }
+    if auth.key_generation != host.key_generation {
+        return Err(error_frame(
+            request_id,
+            ErrorCode::Unauthorized,
+            "credential generation is no longer valid",
+        ));
+    }
+    if now.abs_diff(frame.sent_at_ms) > super::protocol::DEFAULT_CLOCK_SKEW_MS {
+        return Err(error_frame(
+            request_id,
+            ErrorCode::Unauthorized,
+            "request timestamp is outside the accepted window",
+        ));
+    }
+    let body = serde_json::to_vec(&frame.message).unwrap_or_default();
+    let body_hash = sha256_hex(&body);
+    if !constant_time_eq(auth.body_sha256.as_bytes(), body_hash.as_bytes()) {
+        return Err(error_frame(
+            request_id,
+            ErrorCode::Unauthorized,
+            "body hash mismatch",
+        ));
+    }
+    let key = derive_host_key(&state.master_key, &auth.host_id, auth.key_generation)
+        .map_err(|_| error_frame(request_id, ErrorCode::Internal, "authentication failed"))?;
+    let context = signing_context(
+        &auth.host_id,
+        auth.key_generation,
+        &auth.nonce,
+        frame.sent_at_ms,
+        &auth.body_sha256,
+    );
+    let expected = hmac_sha256_hex(&key, context.as_bytes());
+    if !constant_time_eq(auth.mac.as_bytes(), expected.as_bytes()) {
+        return Err(error_frame(
+            request_id,
+            ErrorCode::Unauthorized,
+            "invalid request MAC",
+        ));
+    }
+    let fresh = {
+        let mut replay = state.replay.lock().unwrap_or_else(|p| p.into_inner());
+        replay.check_and_insert(&auth.host_id, &auth.nonce)
+    };
+    if !fresh {
+        return Err(error_frame(
+            request_id,
+            ErrorCode::Conflict,
+            "replayed request",
+        ));
+    }
+    Ok(())
+}
+
+fn rate_limit(state: &Arc<CollectorState>, key: &str, now: u64) -> bool {
+    let mut rates = state.rates.lock().unwrap_or_else(|p| p.into_inner());
+    if rates.len() > MAX_RATE_HOSTS && !rates.contains_key(key) {
+        return false;
+    }
+    let entry = rates.entry(key.to_string()).or_default();
+    if now.saturating_sub(entry.window_start) >= 60_000 {
+        entry.window_start = now;
+        entry.count = 0;
+    }
+    entry.count = entry.count.saturating_add(1);
+    entry.count <= state.config.requests_per_minute
+}
+
+fn metrics_of(state: &CollectorState) -> CollectorMetrics {
+    let counters = &state.counters;
+    let started = counters.started_at_ms.load(Ordering::Relaxed);
+    CollectorMetrics {
+        connections_total: counters.connections_total.load(Ordering::Relaxed),
+        connections_active: counters.connections_active.load(Ordering::Relaxed),
+        requests_total: counters.requests_total.load(Ordering::Relaxed),
+        batches_ingested: counters.batches_ingested.load(Ordering::Relaxed),
+        batches_duplicate: counters.batches_duplicate.load(Ordering::Relaxed),
+        samples_ingested: counters.samples_ingested.load(Ordering::Relaxed),
+        auth_failures: counters.auth_failures.load(Ordering::Relaxed),
+        rejected_requests: counters.rejected_requests.load(Ordering::Relaxed),
+        enrollments: counters.enrollments.load(Ordering::Relaxed),
+        rate_limited: counters.rate_limited.load(Ordering::Relaxed),
+        alerts_fired: counters.alerts_fired.load(Ordering::Relaxed),
+        alerts_recovered: counters.alerts_recovered.load(Ordering::Relaxed),
+        uptime_s: if started == 0 {
+            0
+        } else {
+            now_ms().saturating_sub(started) / 1000
+        },
+        hosts: state
+            .storage
+            .hosts(10_000, None)
+            .map(|rows| rows.len() as u64)
+            .unwrap_or(0),
+    }
+}
+
+/// Create a collector with an ephemeral loopback port for tests and local
+/// simulation. Returns the handle and the CA path needed by agents.
+pub fn start_for_test(
+    data_directory: &std::path::Path,
+    storage: Arc<FleetStorage>,
+) -> Result<(CollectorHandle, std::path::PathBuf, [u8; 32]), CollectorError> {
+    let config = CollectorConfig {
+        data_dir: data_directory.to_path_buf(),
+        listen: "127.0.0.1:0".into(),
+        availability_delayed_ms: 100,
+        availability_offline_ms: 300,
+        ..Default::default()
+    };
+    let master = load_or_create_master_key(&config.master_key_path())?;
+    let pki = PkiPaths::under(&config.data_dir);
+    transport::ensure_pki(&pki, "localhost")?;
+    let tls = transport::server_config(&pki)?;
+    let listener = TcpListener::bind(&config.listen)
+        .map_err(|error| CollectorError::Bind(config.listen.clone(), error))?;
+    let handle = start_with_listener(config, storage, master, tls, Some(listener))?;
+    Ok((handle, pki.ca_certificate, master))
+}
+
+/// Create a short-lived, single-use enrollment token. The plaintext is
+/// returned once; only its SHA-256 hash is stored.
+pub fn create_enrollment_token(
+    storage: &FleetStorage,
+    label: &str,
+    ttl_ms: u64,
+    now: u64,
+) -> Result<String, CollectorError> {
+    let ttl = ttl_ms.clamp(1_000, 24 * 60 * 60 * 1000);
+    let random = super::crypto::random_bytes(24).map_err(|error| {
+        CollectorError::Config(super::config::ConfigError::Invalid(error.to_string()))
+    })?;
+    let token = format!("hs_enroll_{}", super::crypto::hex_encode(&random));
+    storage.create_enrollment_token(
+        &sha256_hex(token.as_bytes()),
+        label,
+        now,
+        now.saturating_add(ttl),
+    )?;
+    Ok(token)
+}
+
+/// Read-only health view used by the CLI and the desktop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CollectorHealthReport {
+    pub hosts: u64,
+    pub online: u64,
+    pub disconnected: u64,
+    pub revoked: u64,
+    pub database_bytes: u64,
+    pub schema_version: u32,
+}
+
+/// Compute a health report from a collector database.
+pub fn health_report(
+    storage: &FleetStorage,
+    now: u64,
+    delayed_ms: u64,
+    offline_ms: u64,
+) -> Result<CollectorHealthReport, CollectorError> {
+    let summaries = storage.host_summaries(now, delayed_ms, offline_ms)?;
+    let mut report = CollectorHealthReport {
+        hosts: summaries.len() as u64,
+        online: 0,
+        disconnected: 0,
+        revoked: 0,
+        database_bytes: storage.usage_bytes(),
+        schema_version: storage.schema_version(),
+    };
+    for summary in summaries {
+        match summary.availability {
+            AgentAvailability::Online => report.online += 1,
+            AgentAvailability::Revoked => report.revoked += 1,
+            AgentAvailability::Unreachable
+            | AgentAvailability::TemporarilyDisconnected
+            | AgentAvailability::Delayed => report.disconnected += 1,
+            _ => {}
+        }
+    }
+    Ok(report)
+}

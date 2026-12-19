@@ -56,8 +56,10 @@ use hardwarescope::ui_state::{Page, ViewState};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
+mod fleet;
 mod shell;
 
+use fleet::FleetUi;
 use shell::state_key;
 
 /// Metrics retained in live history; the per-metric ring is bounded anyway.
@@ -463,6 +465,7 @@ pub struct HardwareScopeApp {
     /// Profile directory used by backup/restore and the active-profile guard.
     pub(crate) profile_path: PathBuf,
     pub(crate) report: ReportUi,
+    pub(crate) fleet: FleetUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
     pub(crate) focus_handle: FocusHandle,
@@ -574,6 +577,7 @@ impl HardwareScopeApp {
             t(settings.language, "history.profile_busy").to_string()
         };
         let topology = hardwarescope::topology::build(&inventory, &Snapshot::default());
+        let fleet = FleetUi::new(settings.fleet_database_path.clone());
         let mut app = Self {
             view: ViewState::from_settings(&settings),
             settings,
@@ -639,6 +643,7 @@ impl HardwareScopeApp {
             database_path: database_path(),
             profile_path: hardwarescope::config::profile_dir(),
             report: ReportUi::new(),
+            fleet,
             theme,
             system_prefers_dark,
             focus_handle: cx.focus_handle(),
@@ -2412,6 +2417,9 @@ impl HardwareScopeApp {
     pub(crate) fn navigate(&mut self, page: Page) {
         self.view.page = page;
         self.view.search_focused = false;
+        if page == Page::Fleet {
+            self.fleet.reload();
+        }
     }
 
     pub(crate) fn toggle_pause(&mut self) {

@@ -18,11 +18,21 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.8.0
+## Implemented in 0.9.0
 
 | Area | What is implemented |
 | --- | --- |
-| Workspace | One native GPUI window, collapsible sidebar, 15 sections, dark/light/system theme, English/Romanian localization, configurable overview cards with pinning/reordering/density/chart window, multi-GPU selection with remembered choice |
+| Workspace | One native GPUI window, collapsible sidebar, 19 sections, dark/light/system theme, English/Romanian localization, configurable overview cards with pinning/reordering/density/chart window, multi-GPU selection with remembered choice |
+| Distributed monitoring (optional) | Headless `hardwarescope-agent`, self-hosted `hardwarescope-collector` and a read-only GPUI Infrastructure workspace. Standalone use needs no collector. One SQLite collector database, no broker, no Kubernetes and no external database |
+| Agent | Reuses the same collectors as the desktop; CPU/memory/swap/pressure, storage, filesystems, network, sensors, GPU, battery, power, load, uptime and inventory; explicit collector enable/disable; interval and spool limits; no GPUI in headless builds |
+| Collector transport | TLS via rustls with a collector-generated CA and strict server verification; per-host HMAC-SHA256 request authentication, key generations, anti-replay nonces, bounded frames, timeouts and per-host rate limits |
+| Enrollment and identity | Stable `h_…` identity independent of IP/hostname/serial, short-lived single-use tokens hashed at rest, explicit host metadata/groups/tags, credential rotation, revocation, disable and confirmed removal, cloned-instance conflict detection |
+| Multi-host storage | Versioned SQLite fleet schema with per-host isolation, duplicate `batch_id` suppression, source and ingestion timestamps, heartbeats, agent status, containers, services, service checks, alert rules/events, maintenance windows and retention |
+| Offline delivery | Bounded persistent spool (count/bytes/age), atomic writes, explicit loss records, exponential backoff with jitter and duplicate-safe retries |
+| Server diagnostics | Read-only Docker API monitoring (no env/mounts/logs/control), opt-in read-only systemd unit metadata with bounded subprocess calls, and explicit HTTP/HTTPS/TCP service health checks with no redirects or discovery |
+| Fleet operations | Availability states (online/delayed/disconnected/unreachable/unknown/disabled/revoked), deterministic alerting with duration/hysteresis/cooldown/dedup/ack/silence/maintenance, cross-host evidence-based correlation, capacity reports and multi-host evidence bundles |
+| CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` for standalone use; full agent and collector administration workflows with machine-readable output |
+| Tests | 716 automated tests (615 library + 88 binary + 13 integration), including a real-TLS multi-host simulation covering enrollment, rejection, isolation, duplicates, revocation, restart recovery, bounded offline spooling and alert firing/recovery |
 | CPU diagnostics | Topology view (packages, cores, siblings, NUMA, offline CPUs), idle-state residency, thermal-throttle counters, kernel vulnerability-mitigation status, reported thermal trip points |
 | Device explorers | Hierarchical PCI and USB trees with drivers, classes, link speeds, topology and declared power |
 | Metric inspector | Per-sensor detail with source, unit, availability, age, session statistics, history chart, favorite/hide, reset, clipboard copy and sound alert creation |
@@ -52,14 +62,42 @@ and privacy-conscious diagnostic reports.
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
 | Tests | 612 automated tests (524 library + 83 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCIe AER/link changes and USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels and keyboard incident-card activation, benchmark telemetry window charts, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison, hwmon and cooling-device limits, battery chemistry and charge-state events, EDAC ECC counters, swap-area inventory, SMBIOS memory-module inventory, CPU frequency capability parsing, GPU engine utilization, throttle reasons, power/thermal limits and ECC counters, NUMA distance/CPU topology, filesystem byte/inode capacity, network utilization and USB/filesystem state-change events, local inference validation and investigation workflows |
 
-> **0.8.0 status:** this is a diagnostics-and-benchmarking milestone on Linux. The completion
-> matrix in [docs/milestone-checklist.md](docs/milestone-checklist.md) records every gate with
-> its evidence. Statistical anomalies are relative to configured baselines, not hardware safety
-> limits; correlations are temporal, not causal; health states are evidence summaries, not
-> failure predictions. No language-model runtime is bundled: the local assistant is
-> deterministic and evidence-grounded. Screen-reader output, real input-method-engine behavior
-> and the `MinimizeToTray` window call remain documented platform blockers, not claimed as
-> completed verification.
+> **0.9.0 status:** this is a distributed-infrastructure-monitoring milestone on Linux. The
+> completion matrix in [docs/milestone-checklist.md](docs/milestone-checklist.md) records every
+> gate with its evidence. Distributed monitoring is optional: the standalone desktop
+> application remains fully usable without a collector. Statistical anomalies are relative to
+> configured baselines, not hardware safety limits; correlations are temporal, not causal;
+> health states are evidence summaries, not failure predictions. No language-model runtime is
+> bundled: the local assistant is deterministic and evidence-grounded. Screen-reader output,
+> real input-method-engine behavior and the `MinimizeToTray` window call remain documented
+> platform blockers, not claimed as completed verification.
+
+## Distributed monitoring (optional)
+
+HardwareScope can collect telemetry from multiple authorized Linux machines without a cloud
+service:
+
+```bash
+# Collector
+hardwarescope-collector init --data-dir collector-data
+hardwarescope-collector enrollment create --config collector-data/collector.json
+hardwarescope-collector run --config collector-data/collector.json
+
+# Agent on each monitored host
+hardwarescope-agent enroll --config agent.json --token 'hs_enroll_…' --name web-1
+hardwarescope-agent run --config agent.json
+```
+
+The desktop Infrastructure workspace opens the collector database read-only. Agents are
+headless, read-only and connect outbound; the collector never sends them commands. See
+[docs/distributed-monitoring.md](docs/distributed-monitoring.md),
+[docs/telemetry-protocol.md](docs/telemetry-protocol.md),
+[docs/agent-collector-security.md](docs/agent-collector-security.md),
+[docs/agent-deployment.md](docs/agent-deployment.md),
+[docs/docker-systemd-monitoring.md](docs/docker-systemd-monitoring.md),
+[docs/service-health-monitoring.md](docs/service-health-monitoring.md),
+[docs/fleet-alerting.md](docs/fleet-alerting.md) and
+[docs/infrastructure-evidence.md](docs/infrastructure-evidence.md).
 
 ## Not implemented / explicitly deferred
 

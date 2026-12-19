@@ -2,162 +2,111 @@
 
 ## Milestone
 
-- Target: **HardwareScope 0.8.0** — native hardware diagnostics and benchmarking suite.
-- Baseline: verified 0.7.0 at `16b9671`.
-- Current tree: committed 0.8.0 implementation on `main` at `b0f6f94`.
-- Previous good commit: `16b9671` (0.7.0).
+- Target: **HardwareScope 0.9.0** — Distributed Infrastructure Monitoring.
+- Baseline: verified 0.8.0 at `76c00a2` (612 tests).
+- Current tree: 0.9.0 implementation on `main`, uncommitted at the time of writing.
 
-## Implemented for 0.8.0
+## Implemented for 0.9.0
 
-- Unified topology graph and capability matrix (`src/topology.rs`) from kernel-reported
-  CPU/NUMA/cache/PCI/USB/GPU/storage/network/battery/sensor relationships.
-- Dedicated GPUI Topology workspace with search, filters, expandable tree,
-  details, capability matrix, JSON export and health panel.
-- Evidence-based health profiles (`src/health.rs`) with explicit provenance,
-  missing measurements, limitations and no composite score or failure prediction.
-- hwmon temperature max/critical limits, optional battery chemistry and NVML
-  availability surfaced in Topology capability/details and Health evidence.
-- Optional user-supplied local inference command adapter behind the grounded
-  draft validator, with bounded request/output, timeout, cancellation,
-  process-group cleanup and explicit configuration in the Investigation UI.
-- Keyboard-focusable Topology tree rows with button roles, labels and
-  Enter/Space activation.
-- EDAC memory-controller/DIMM ECC counters with capability, metric, Topology and
-  Health integration; overlapping domains are reported separately.
-- CPU energy-performance preference/choices and distinct advertised,
-  configured, base and available frequency limits, with Topology capabilities
-  and Health evidence.
-- GPU encoder/decoder engine utilization when NVML reports it, explicit
-  unsupported/not-sampled states otherwise, and Topology/Health/Metrics
-  integration.
-- Network interface appearance/disappearance, link-state, speed and MTU change
-  events from inventory refreshes, integrated into the incident timeline and
-  Network health evidence.
-- NVML GPU throttle reasons with explicit unsupported states, unknown-bit
-  preservation and Topology/Health/Metrics integration.
-- Deterministic USB appearance/disappearance, speed and driver-change events
-  from inventory refreshes, with a USB health component.
-- Filesystem byte/inode capacity and mount-state health, deterministic
-  mount/type/capacity events, path redaction and Topology nodes under their
-  block devices.
-- NUMA distance matrix and CPU-list parsing from sysfs, Topology links and
-  Health evidence; node meminfo parsing now accepts `Node N MemTotal`.
-- Deterministic battery charge/discharge, AC-transition and presence events,
-  with AC context marked as correlation rather than cause.
-- NVML GPU power limits and thermal thresholds with explicit unsupported states,
-  metrics, health evidence and Topology capabilities.
-- Negotiated-speed network utilization in metrics, Health and Topology, using
-  the busiest direction and keeping missing speed unsupported.
-- SMBIOS memory-module bank locator and part number in Topology and Health
-  module-availability evidence; serial numbers and asset tags remain unretained.
-- PCIe AER counter parsing, Topology details/capability and a non-predictive
-  PCIe Health component with explicit unsupported/permission states.
-- PCIe link width/speed change events and degraded-link evidence, with dynamic
-  link changes explicitly treated as possible power management.
-- Per-swap-area inventory/usage from `/proc/swaps`, with Topology nodes,
-  `memory.swap` capability and Health evidence; device rows are not conflated
-  with aggregate swap counters.
-- NVML GPU ECC mode and volatile/aggregate corrected/uncorrected counters with
-  pending-retired-page evidence, explicit unsupported states and
-  Metrics/Health/Topology integration.
-- Read-only thermal cooling-device state with Topology nodes/capability, CPU
-  Health evidence and bounded utilization metrics; no fan or policy writes.
-- Keyboard-focusable Investigation incident cards with accessible labels and
-  Enter/Space activation, verified by a GPUI interaction test.
-- Benchmark before/during/after telemetry windows rendered in Investigation
-  with exact statistics and three synchronized charts, opened from a benchmark
-  result's telemetry link and verified by a GPUI test.
-- SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
-  recordings, incidents and aggregates remain compatible.
-- Benchmark environment capture, full-run boundaries and structured telemetry links.
-- Comparative performance reports (`src/perf.rs`) with compatibility checks,
-  environment differences, exact telemetry-window statistics and text/CSV/HTML/JSON.
-- Benchmark results link into the Investigation workspace when telemetry exists.
-- Evidence bundle v2 with domain-separated section hashes, manifest digest,
-  canonicalization id and legacy v1 import.
-- Exact per-bucket nearest-rank percentile queries from retained raw samples.
-- Anomaly events, diagnostics, correlations, power/thermal context changes,
-  collector failures and hotplug now feed the incident timeline.
+- `src/fleet/` shared distributed core: versioned protocol, host identity,
+  HMAC authentication, TLS transport, agent, collector, multi-host storage,
+  bounded spool, alerting, correlation, capacity reports and evidence bundles.
+- Headless binaries `hardwarescope-agent` and `hardwarescope-collector`; GPUI is
+  an optional default `desktop` feature so server builds compile no GUI stack.
+- Docker (read-only GET only), systemd (opt-in bounded `systemctl show`) and
+  explicit service health checks (HTTP/HTTPS/TCP, no redirects or scanning).
+- GPUI Infrastructure workspace (`Page::Fleet`) reading the collector database
+  read-only, with host totals, availability, alerts, events, containers,
+  services and checks; explicit error state when no database is configured.
+- `deploy/` example agent/collector configuration and least-privilege systemd
+  units.
+- Documentation: `distributed-monitoring.md`, `telemetry-protocol.md`,
+  `agent-collector-security.md`, `agent-deployment.md`,
+  `docker-systemd-monitoring.md`, `service-health-monitoring.md`,
+  `fleet-alerting.md`, `infrastructure-evidence.md`.
 
 ## Active development task
 
-Final 0.8.0 verification and release preparation:
+Final 0.9.0 verification and packaging:
 
-1. Run full formatting, check, Clippy, tests, GPU-feature check, docs, release build
-   and package verification.
-2. Commit and push, then verify the GitHub Actions result.
-3. Record final test counts, CI run and package hash in the checkpoint/milestone.
-4. Generate the local release archive; do not publish it.
+1. Full fmt/check/clippy/test run, including the headless no-default-features build.
+2. Release build of all three binaries and a verified `dist/` archive.
+3. Commit and (if a remote is available) verify CI against the final commit.
+4. Record final counts, package hash and CI status here.
 
 ## Key files
 
-- `src/topology.rs`, `src/health.rs`, `src/perf.rs`
-- `src/anomaly.rs`, `src/baseline.rs`, `src/incident.rs`, `src/investigation.rs`
-- `src/evidence.rs`, `src/replay.rs`, `src/assistant.rs`, `src/storage.rs`
-- `src/app.rs`, `src/app/gpui_tests.rs`, `src/cli.rs`
-- `src/ui/pages/topology.rs`, `src/ui/pages/investigation.rs`,
-  `src/ui/pages/benchmarks.rs`, `src/ui/pages/analysis.rs`
-- `src/ui_state.rs`, `src/ui/assets.rs`, `src/ui/pages.rs`
-- `locales/en.json`, `locales/ro.json`
-- `docs/topology.md`, `docs/hardware-health.md`, `docs/performance-reports.md`
+- `src/fleet/{protocol,identity,crypto,config,transport,storage,spool,agent,collector}.rs`
+- `src/fleet/{alerts,correlate,report,evidence,docker,systemd,service_health}.rs`
+- `src/bin/hardwarescope-agent.rs`, `src/bin/hardwarescope-collector.rs`
+- `src/app/fleet.rs`, `src/ui/pages/fleet.rs`
+- `tests/fleet_integration.rs`, `tests/fleet_cli.rs`
+- `deploy/`, `docs/distributed-monitoring.md`, `docs/telemetry-protocol.md`
 
 ## Architectural decisions
 
-- Topology is a bounded graph of existing inventory/snapshot data; the UI never reads sysfs.
-- Missing parent or channel relationships are omitted, never inferred from counts.
-- Health states are ordered evidence summaries, not a score. Overall state is the maximum
-  component state; `Attention` is not a failure claim.
-- SMART-derived fields stay hardware-reported; battery health stays estimated.
-- Health payloads are validated before persistence and on load.
-- Benchmark comparisons reuse `bench_suite::compare_runs`; environment differences are
-  reported separately and never silently normalized.
-- Telemetry links are structured rows, not free-text notes.
-- Evidence v2 uses established SHA-256 with domain separation and explicit section names;
-  this is integrity, not authentication.
-- Continuous aggregates maintain 60 s min/max/mean/counts; exact p95 remains a rebuild or
-  raw-sample query.
-- No ML or language-model runtime was added.
+- One Cargo package: the collectors are already one library, so extra
+  binaries reuse it instead of duplicating hardware code or inventing crates.
+- One collector process and one SQLite database for homelab/small-VPS scale;
+  no broker, Kubernetes or external database.
+- Agents only initiate outbound TLS connections. The protocol has no command
+  variant, so remote administration is structurally absent.
+- TLS is rustls with a collector CA; request authentication is HMAC-SHA256
+  over a canonical context plus body hash and anti-replay nonce. Host keys are
+  derived from a 0600 master key and never stored in the database.
+- Telemetry is stored per host with source and ingestion timestamps; missing
+  sensor values remain explicit availability states, never zero.
+- Availability "unreachable" means no recent agent contact, not a powered-off
+  host.
+- Alerts are deterministic and evidence-bearing; correlation never claims
+  causation from coincidence.
+- The desktop only reads `fleet.db`; it never migrates or writes collector
+  data. Imported evidence is untrusted data.
+
+## Protocol and schema versions
+
+- Telemetry protocol: 1 (`PROTOCOL_VERSION`).
+- Collector fleet database schema: 1 (`FLEET_SCHEMA_VERSION`).
+- Desktop local history schema: unchanged at 8.
+- Application version: 0.9.0.
 
 ## Verified results
 
 ```text
+cargo fmt --all -- --check                         passed
+cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     524 passed, 0 failed
-  binary:       83 passed, 0 failed
-  integration:   5 passed, 0 failed
-  total:       612 passed, 0 failed
-
-cargo clippy --locked --all-targets -- -D warnings   passed
-GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
+  library:     615 passed, 0 failed
+  binary:       88 passed, 0 failed
+  integration:  13 passed, 0 failed
+  total:       716 passed, 0 failed
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 104 tests.
+The 0.8.0 baseline had 612 tests. This tree adds 104.
 
-## Outstanding issues
+The multi-host integration test uses a real TLS collector and agents on
+loopback with temporary databases: enrollment, unauthorized rejection, host
+isolation, duplicate suppression, revocation, collector restart, bounded
+offline spooling and reconnection, invalid payload rejection, and alert
+fire/recovery.
 
-- Final 0.8.0 release archive and package hash are generated after this checkpoint commit.
-- Continuous p95 is unavailable; exact p95 is per-bucket or rebuild-based.
-- Memory-channel mapping and some vendor telemetry remain unavailable because the kernel
-  does not expose them through current collectors.
-- Evidence hashes are not signatures.
-- A bundled local model runtime is blocked pending an owner decision on model, weights,
-  license, runtime and distribution; `assistant.local_runtime` is explicitly `Unsupported`.
-- Screen-reader output, real IME behavior and `MinimizeToTray` remain platform blockers.
-- Licensing remains an owner decision; no public release is authorized.
+## Known blockers and limitations
+
+- No CI run has been performed for this commit in the current session; a push
+  requires repository access and is reported honestly when available.
+- One collector instance, no HA/replication.
+- Clock quality is not yet negotiated; correlation reports it as unknown.
+- The desktop Infrastructure page is read-only; remote replay and a full
+  remote benchmark workflow are not implemented.
+- Notification outbox schema exists, but no external delivery channel is
+  implemented.
+- Docker restart counts need inspect (which exposes environment data) and are
+  therefore absent.
+- Statistical anomaly events are stored but are not yet alert-rule metrics.
+- The local assistant runtime remains owner-blocked and unchanged.
 
 ## Next concrete steps
 
-1. `cargo fmt --all -- --check`
-2. `cargo clippy --locked --all-targets -- -D warnings`
-3. `cargo test --locked`
-4. `cargo check --locked --features gpu-compute --all-targets`
-5. `cargo test --locked --features gpu-compute --lib gpu_compute`
-6. `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps`
-7. `cargo build --release --locked && cargo package --locked`
-8. Commit, push, verify CI, package the local archive.
-
-## Acceptance criteria still open
-
-- Remote CI for the 0.8.0 commit.
-- Final package/archive verification and recorded hashes.
-- Final documentation consistency pass after CI.
+1. Run the full verification command list.
+2. Build release binaries and the distribution archive; record SHA-256.
+3. Commit and verify CI.

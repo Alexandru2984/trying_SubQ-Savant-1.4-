@@ -1,0 +1,51 @@
+{
+  "collector": {
+    "address": "127.0.0.1:8787",
+    "server_name": "localhost",
+    "ca_certificate": "/etc/hardwarescope/ca.pem"
+  },
+  "identity_file": "/var/lib/hardwarescope-agent/identity.json",
+  "credential_file": "/var/lib/hardwarescope-agent/credential.json",
+  "spool_dir": "/var/lib/hardwarescope-agent/spool",
+  "host_name": "server-1",
+  "host_description": "Example monitored host",
+  "host_group": "homelab",
+  "host_environment": "production",
+  "host_role": "server",
+  "host_tags": [],
+  "interval_ms": 1000,
+  "batch_max_samples": 512,
+  "spool_max_batches": 2000,
+  "spool_max_bytes": 67108864,
+  "spool_max_age_ms": 86400000,
+  "retry": {
+    "initial_ms": 500,
+    "max_ms": 60000,
+    "max_retries": 0
+  },
+  "collectors": {
+    "cpu": true,
+    "memory": true,
+    "storage": true,
+    "network": true,
+    "filesystems": true,
+    "sensors": true,
+    "battery": true,
+    "gpu": false,
+    "processes": false,
+    "docker": false,
+    "systemd": false,
+    "service_checks": true
+  },
+  "docker": {
+    "enabled": false,
+    "socket": "/var/run/docker.sock",
+    "max_containers": 64
+  },
+  "systemd": {
+    "enabled": false,
+    "units": []
+  },
+  "service_checks": [],
+  "connect_timeout_ms": 10000
+}

@@ -468,6 +468,9 @@ pub struct Settings {
     pub sidebar_collapsed: bool,
     /// Desktop notifications are opt-in.
     pub notifications_enabled: bool,
+    /// Optional path to a self-hosted collector database, opened read-only.
+    #[serde(default)]
+    pub fleet_database_path: Option<std::path::PathBuf>,
 }
 
 impl Default for Settings {
@@ -510,6 +513,7 @@ impl Default for Settings {
             report_redact: true,
             sidebar_collapsed: false,
             notifications_enabled: false,
+            fleet_database_path: None,
         };
         settings.validate();
         settings

@@ -10,6 +10,7 @@ pub struct Assets;
 const ICON_FILES: &[&str] = &[
     "benchmarks.svg",
     "diagnostics.svg",
+    "fleet.svg",
     "graphics.svg",
     "history.svg",
     "investigation.svg",
@@ -33,6 +34,7 @@ impl AssetSource for Assets {
         let bytes: Option<&'static [u8]> = match path {
             "icons/benchmarks.svg" => Some(include_bytes!("../../assets/icons/benchmarks.svg")),
             "icons/diagnostics.svg" => Some(include_bytes!("../../assets/icons/diagnostics.svg")),
+            "icons/fleet.svg" => Some(include_bytes!("../../assets/icons/fleet.svg")),
             "icons/graphics.svg" => Some(include_bytes!("../../assets/icons/graphics.svg")),
             "icons/history.svg" => Some(include_bytes!("../../assets/icons/history.svg")),
             "icons/investigation.svg" => {

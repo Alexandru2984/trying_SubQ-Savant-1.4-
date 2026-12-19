@@ -54,6 +54,7 @@ fn test_app_with_inventory(
     theme.ui_font = ui_font.clone();
     theme.mono_font = mono_font.clone();
     let topology = hardwarescope::topology::build(&inventory, &snapshot);
+    let fleet = super::fleet::FleetUi::new(settings.fleet_database_path.clone());
     HardwareScopeApp {
         view: ViewState::from_settings(&settings),
         settings,
@@ -118,6 +119,7 @@ fn test_app_with_inventory(
         database_path: std::env::temp_dir().join("hardwarescope-gpui-test.sqlite3"),
         profile_path: std::env::temp_dir().join("hardwarescope-gpui-test-profile"),
         report: ReportUi::new(),
+        fleet,
         theme,
         system_prefers_dark: true,
         focus_handle: cx.focus_handle(),
@@ -155,6 +157,18 @@ async fn navigation_click_changes_page(cx: &mut TestAppContext) {
     assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Storage);
     click(cx, "nav-SET");
     assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Settings);
+}
+
+#[gpui::test]
+async fn fleet_navigation_opens_fleet_workspace(cx: &mut TestAppContext) {
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-FLT");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Fleet);
+    // With no collector database configured the page reports this
+    // explicitly instead of showing fabricated hosts.
+    assert!(app.read_with(cx, |app, _| app.fleet.error.is_some()));
+    assert!(app.read_with(cx, |app, _| app.fleet.hosts.is_empty()));
 }
 
 #[gpui::test]

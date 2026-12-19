@@ -17,6 +17,7 @@ pub mod diagnostics;
 pub mod evidence;
 pub mod export;
 pub mod filesystem_state;
+pub mod fleet;
 #[cfg(feature = "gpu-compute")]
 pub mod gpu_compute;
 pub mod health;
@@ -40,6 +41,7 @@ pub mod snapshot;
 pub mod storage;
 pub mod text;
 pub mod topology;
+#[cfg(feature = "desktop")]
 pub mod tray;
 pub mod ui_state;
 pub mod usb_state;

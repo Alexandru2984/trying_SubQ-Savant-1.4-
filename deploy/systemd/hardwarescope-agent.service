@@ -1,0 +1,31 @@
+[Unit]
+Description=HardwareScope telemetry agent
+Documentation=https://github.com/Alexandru2984/trying_SubQ-Savant-1.4-
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hardwarescope-agent
+Group=hardwarescope-agent
+ExecStart=/usr/local/bin/hardwarescope-agent run --config /etc/hardwarescope/agent.json
+Restart=on-failure
+RestartSec=5
+# Least privilege: the agent only reads kernel interfaces and writes its own
+# spool/credential directory.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=false
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/hardwarescope-agent
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=512M
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

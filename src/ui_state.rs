@@ -312,6 +312,7 @@ pub enum Page {
     Processes,
     System,
     Diagnostics,
+    Fleet,
     Investigation,
     Benchmarks,
     History,
@@ -320,7 +321,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 18] = [
+    pub const ALL: [Page; 19] = [
         Page::Overview,
         Page::Processor,
         Page::Graphics,
@@ -334,6 +335,7 @@ impl Page {
         Page::Processes,
         Page::System,
         Page::Diagnostics,
+        Page::Fleet,
         Page::Investigation,
         Page::Benchmarks,
         Page::History,
@@ -356,6 +358,7 @@ impl Page {
             Self::Processes => "nav.processes",
             Self::System => "nav.system",
             Self::Diagnostics => "nav.diagnostics",
+            Self::Fleet => "nav.fleet",
             Self::Investigation => "nav.investigation",
             Self::Benchmarks => "nav.benchmarks",
             Self::History => "nav.history",
@@ -381,6 +384,7 @@ impl Page {
             Self::Processes => "icons/processes.svg",
             Self::System => "icons/system.svg",
             Self::Diagnostics => "icons/diagnostics.svg",
+            Self::Fleet => "icons/fleet.svg",
             Self::Investigation => "icons/investigation.svg",
             Self::Benchmarks => "icons/benchmarks.svg",
             Self::History => "icons/history.svg",
@@ -404,6 +408,7 @@ impl Page {
             Self::Processes => "PS",
             Self::System => "OS",
             Self::Diagnostics => "DIA",
+            Self::Fleet => "FLT",
             Self::Investigation => "INV",
             Self::Benchmarks => "BEN",
             Self::History => "HIS",
@@ -1014,7 +1019,7 @@ mod tests {
     fn navigation_wraps_both_ways() {
         assert_eq!(Page::Settings.next(), Page::Overview);
         assert_eq!(Page::Overview.previous(), Page::Settings);
-        assert_eq!(Page::ALL.len(), 18);
+        assert_eq!(Page::ALL.len(), 19);
     }
 
     #[test]

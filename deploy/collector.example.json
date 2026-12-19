@@ -1,0 +1,13 @@
+{
+  "listen": "127.0.0.1:8787",
+  "data_dir": "/var/lib/hardwarescope-collector",
+  "server_name": "localhost",
+  "expected_interval_ms": 1000,
+  "max_connections": 64,
+  "requests_per_minute": 600,
+  "retention_days": 30,
+  "max_storage_bytes": 10737418240,
+  "availability_delayed_ms": 15000,
+  "availability_offline_ms": 60000,
+  "enrollment_token_ttl_ms": 900000
+}

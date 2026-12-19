@@ -4,6 +4,64 @@ All notable changes to HardwareScope are documented here. The project follows
 semantic versioning for its own application releases while the persisted
 database uses an independent schema version.
 
+## 0.9.0
+
+### Added
+
+- Optional distributed infrastructure monitoring: a headless `hardwarescope-agent`,
+  a self-hosted `hardwarescope-collector` and a read-only GPUI Infrastructure workspace.
+  Standalone desktop use remains the default.
+- Stable agent-generated host identity independent of IP address, hostname and hardware
+  serial number, with short-lived single-use enrollment tokens hashed at rest, key
+  generations, credential rotation, revocation, disable and confirmed host removal.
+- TLS transport using rustls with a collector-generated CA and strict server certificate
+  verification, plus per-host HMAC-SHA256 request authentication, anti-replay nonces,
+  bounded frames, timeouts and per-host rate limiting. No plaintext fallback exists.
+- Versioned telemetry protocol (version 1) for enrollment, inventory, metric batches,
+  hardware events, anomalies, collector health, heartbeats and agent status, with
+  deterministic field validation and duplicate suppression by batch id.
+- Bounded persistent offline spool with atomic writes, count/byte/age limits, explicit loss
+  records, exponential backoff with jitter and duplicate-safe retries.
+- Multi-host SQLite collector storage (fleet schema 1) with strict per-host isolation,
+  source and ingestion timestamps, heartbeats, agent self-observability, containers,
+  services, service checks, alert rules/events, maintenance windows and retention.
+  It is a separate database from the desktop's local history.
+- Explicit host availability states (online, delayed, temporarily disconnected,
+  unreachable, unknown, disabled, revoked) that never equate an unreachable agent with a
+  powered-off machine.
+- Read-only Docker container monitoring through documented GET endpoints only, with no
+  environment, mount, secret or log access and no container control.
+- Opt-in read-only systemd unit monitoring for explicitly selected units, with bounded
+  output, timeouts and no service management operations.
+- Explicitly configured HTTP/HTTPS/TCP service health checks with no scanning, no
+  redirects, bounded responses and no stored response bodies.
+- Deterministic fleet alerting with host/group/all scopes, minimum duration, hysteresis,
+  cooldown, deduplication, acknowledgment, silencing and maintenance windows. Each alert
+  records the evidence that fired it.
+- Evidence-based cross-host correlation that labels direct observation, same-host
+  correlation, cross-host temporal correlation, user-defined dependency, supported
+  hypothesis and insufficient evidence, and keeps supporting and contradictory
+  observations separate.
+- Capacity reports for sustained saturation, growing filesystems, repeated memory
+  pressure, highly variable workloads, underutilization and recurring instability, with
+  explicit limitations for short or missing history.
+- Portable multi-host evidence bundles with section hashes, a manifest digest, explicit
+  missing intervals and an integrity-is-not-authentication statement; imports are
+  validated as untrusted data.
+- Collector and agent CLI workflows for initialization, validation, enrollment, running,
+  host administration, health, storage integrity, queries, alert administration, evidence
+  export/verification and capacity reports, with JSON output where useful.
+- Example agent/collector configurations and least-privilege systemd units under `deploy/`.
+- Documentation for distributed architecture, the telemetry protocol, the threat model,
+  deployment, Docker/systemd monitoring, service health, alerting and evidence bundles.
+
+### Changed
+
+- GPUI and gpui_platform are optional behind the default `desktop` feature so headless
+  agent and collector builds compile no rendering stack.
+- Added rustls, rustls-native-certs, rcgen, hmac and subtle for established TLS and
+  authentication primitives.
+
 ## 0.8.0
 
 ### Added
