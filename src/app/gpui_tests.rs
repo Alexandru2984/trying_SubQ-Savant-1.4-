@@ -67,7 +67,7 @@ fn test_app_with_inventory(
         anomaly_monitor: hardwarescope::anomaly::AnomalyMonitor::new(8),
         context_tracker: hardwarescope::baseline::ContextTracker::new(),
         incident_store: hardwarescope::incident::IncidentStore::new(8),
-        investigation: InvestigationUi::new(),
+        investigation: InvestigationUi::new(cx.focus_handle()),
         topology,
         topology_at_ms: 0,
         health_profile: None,
@@ -2471,6 +2471,37 @@ async fn local_inference_result_is_validated_in_the_workspace(cx: &mut TestAppCo
         .read_with(cx, |app, _| app.investigation.local_result.clone())
         .expect("local result");
     assert_eq!(result.unwrap().statements.len(), 1);
+}
+
+#[gpui::test]
+async fn investigation_incident_card_activates_from_keyboard(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-INV");
+    app.update(cx, |app, cx| {
+        let change = app.incident_store.ingest(
+            hardwarescope::incident::IncidentEvent::new(
+                1_000,
+                hardwarescope::incident::EventCategory::Thermal,
+                hardwarescope::incident::IncidentSeverity::Warning,
+                "investigation.event.thermal",
+                hardwarescope::incident::Provenance::live("test"),
+            )
+            .with_component("cpu0"),
+        );
+        app.select_incident(&change.incident_id);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let focus = app.read_with(cx, |app, _| app.investigation.incident_focus.clone());
+    cx.update(|window, cx| {
+        window.focus(&focus, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    assert!(app.read_with(cx, |app, _| app.investigation.message.is_some()));
 }
 
 #[gpui::test]

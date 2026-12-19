@@ -74,6 +74,9 @@ database uses an independent schema version.
 - Read-only thermal cooling-device state (`type`, `max_state`, `cur_state`) with
   bounded utilization metrics, Topology nodes/capability and CPU Health
   evidence. No fan curve or thermal policy is written.
+- Investigation incident cards are keyboard-focusable with button roles,
+  accessible labels and Enter/Space activation; a GPUI interaction test drives
+  activation through the card focus handle.
 - Per-swap-area inventory from `/proc/swaps` (partition, file, zram, size, used,
   priority) with Topology nodes, a `memory.swap` capability and Health evidence.
   Device rows are kept separate from aggregate swap counters; paths are redacted

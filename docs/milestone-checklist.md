@@ -15,7 +15,7 @@ Superseded 0.7.0 details remain in Git history.
 | Toolchain | Rust 1.100.0, edition 2024 |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
 | Platform | Linux (Wayland/X11) |
-| Local suite | 610 tests: 524 library, 81 binary, 5 integration; zero failures |
+| Local suite | 611 tests: 524 library, 82 binary, 5 integration; zero failures |
 | Lints | `cargo clippy --all-targets -D warnings` passed |
 | CI | GitHub Actions run `50388942639` passed on `b0f6f94` (Linux build and tests, 5m00s) |
 
@@ -39,7 +39,7 @@ Superseded 0.7.0 details remain in Git history.
 | Percentile semantics | Done | Exact nearest-rank `bucket_percentile` from raw samples; bounded rebuild p95; continuous p95 explicitly unavailable | Raw samples must be retained |
 | Evidence bundle integrity | Done | Version 2 domain-separated per-section SHA-256, manifest digest, canonicalization id, legacy v1 import, tampering tests | Integrity is not authentication |
 | Hardware health profiles | Done | `src/health.rs`, schema v8 persistence, component evidence/provenance/missing/limits, conservative profile comparison, Topology health panel | No failure prediction or composite score |
-| GPUI compatibility | Done with documented limit | Existing GPUI 0.3.0 architecture preserved; new Topology page and GPUI interaction test; platform blockers remain classified in the 0.7.0 matrix history | Screen reader, real IME and `MinimizeToTray` cannot be verified here |
+| GPUI compatibility | Done with documented limit | Existing GPUI 0.3.0 architecture preserved; new Topology page; keyboard-accessible Investigation incident cards with GPUI interaction tests; platform blockers remain classified in the 0.7.0 matrix history | Screen reader, real IME and `MinimizeToTray` cannot be verified here |
 | Local AI diagnostics | Blocked on owner decision | Deterministic evidence-grounded assistant, draft validator and optional command adapter; `assistant.local_runtime` is explicitly `Unsupported` | Bundled model/runtime, weights, license and distribution require owner approval; no weights are downloaded |
 | GUI integration | Done | Topology workspace, health panel, benchmark telemetry links, comparative HTML/text exports, Investigation preservation | Some deep diagnostics remain on their existing pages |
 | Documentation/version | Done | Version 0.8.0, README, CHANGELOG, architecture, topology, health, performance, storage, evidence, replay and local-AI docs | Final package hash recorded after packaging |

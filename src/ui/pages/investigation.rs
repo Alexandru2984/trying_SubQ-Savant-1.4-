@@ -44,8 +44,14 @@ impl HardwareScopeApp {
         for incident in incidents {
             let id = incident.id.clone();
             let id_for_select = id.clone();
+            let id_for_key = id.clone();
             let element_id = format!("inv-incident-{id}");
             let is_selected = selected.as_deref() == Some(id.as_str());
+            let accessible_label = format!(
+                "{} {}",
+                self.tr("investigation.timeline"),
+                self.tr_dynamic(&incident.title_key)
+            );
             let color = match incident.severity {
                 IncidentSeverity::Critical => theme.danger,
                 IncidentSeverity::Warning => theme.warning,
@@ -58,12 +64,26 @@ impl HardwareScopeApp {
                     .flex_col()
                     .gap_2()
                     .cursor_pointer()
-                    .when(is_selected, |this| this.border_color(theme.accent))
                     .id(SharedString::from(element_id.clone()))
+                    .focusable()
+                    .tab_stop(true)
+                    .role(gpui::Role::Button)
+                    .aria_label(accessible_label)
+                    .when(is_selected, |this| {
+                        this.border_color(theme.accent)
+                            .track_focus(&self.investigation.incident_focus)
+                    })
                     .debug_selector(move || element_id)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.select_incident(&id_for_select);
                         cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |app, event: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            app.select_incident(&id_for_key);
+                            app.investigate_selected_incident();
+                            cx.notify();
+                        }
                     }))
                     .child(
                         div()

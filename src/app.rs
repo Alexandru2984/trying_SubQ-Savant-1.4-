@@ -313,6 +313,7 @@ impl ReportUi {
 }
 
 pub(crate) struct InvestigationUi {
+    pub incident_focus: FocusHandle,
     pub selected_incident: Option<String>,
     pub selected_evidence: Option<String>,
     pub status_filter: Option<hardwarescope::incident::ResolutionStatus>,
@@ -330,8 +331,9 @@ pub(crate) struct InvestigationUi {
 }
 
 impl InvestigationUi {
-    fn new() -> Self {
+    fn new(incident_focus: FocusHandle) -> Self {
         Self {
+            incident_focus,
             selected_incident: None,
             selected_evidence: None,
             status_filter: None,
@@ -572,7 +574,7 @@ impl HardwareScopeApp {
             anomaly_monitor: hardwarescope::anomaly::AnomalyMonitor::new(MAX_TRACKED_METRICS),
             context_tracker: hardwarescope::baseline::ContextTracker::new(),
             incident_store: hardwarescope::incident::IncidentStore::new(200),
-            investigation: InvestigationUi::new(),
+            investigation: InvestigationUi::new(cx.focus_handle()),
             topology,
             topology_at_ms: 0,
             health_profile: None,
