@@ -16,6 +16,7 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | Platform | Linux (desktop and headless) |
 | Local suite | 716 tests: 615 library, 88 binary, 13 integration; zero failures |
 | Lints | `cargo clippy --locked --all-targets -- -D warnings` passed |
+| CI | GitHub Actions run `50476673719` passed (Linux build and tests) |
 
 ## 0.9.0 gates
 
@@ -46,7 +47,7 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | Secure configuration/credentials | Done | 0600 key files, placeholder examples, validation | Token can appear in a process list during enrollment |
 | Deployment artifacts | Done | `deploy/agent.example.json`, `deploy/collector.example.json`, systemd units, deployment docs | Not installed on any production host |
 | Documentation and versioning | Done | README, CHANGELOG, distributed/protocol/security/deployment docs | English only |
-| Packaging | Pending | Release build and `dist/` archive planned in this milestone | No public release authorized |
+| Packaging | Done | `dist/hardwarescope-0.9.0-linux-x86_64.tar.gz` plus SHA-256 file; `cargo package --locked --allow-dirty` verified | No public release authorized |
 
 ## Safety invariants
 

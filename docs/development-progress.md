@@ -27,12 +27,17 @@
 
 ## Active development task
 
-Final 0.9.0 verification and packaging:
+0.9.0 implementation and verification are complete. Remaining work is owner
+decisions (licensing, public release, production deployment authorization) and
+the documented limitations below.
 
-1. Full fmt/check/clippy/test run, including the headless no-default-features build.
-2. Release build of all three binaries and a verified `dist/` archive.
-3. Commit and (if a remote is available) verify CI against the final commit.
-4. Record final counts, package hash and CI status here.
+## Next concrete steps
+
+1. Owner review of the distributed design and the deployment artifacts.
+2. Owner decision on licensing before any public release.
+3. Optional follow-ups: collector HA, clock-quality negotiation, remote
+   replay/benchmark workspace, notification delivery, and alerting on
+   statistical anomaly events.
 
 ## Key files
 
@@ -80,6 +85,7 @@ cargo test --locked
   binary:       88 passed, 0 failed
   integration:  13 passed, 0 failed
   total:       716 passed, 0 failed
+GitHub Actions CI                                 passed (run 50476673719, commit 4796873)
 ```
 
 The 0.8.0 baseline had 612 tests. This tree adds 104.
@@ -92,8 +98,6 @@ fire/recovery.
 
 ## Known blockers and limitations
 
-- No CI run has been performed for this commit in the current session; a push
-  requires repository access and is reported honestly when available.
 - One collector instance, no HA/replication.
 - Clock quality is not yet negotiated; correlation reports it as unknown.
 - The desktop Infrastructure page is read-only; remote replay and a full
@@ -104,9 +108,3 @@ fire/recovery.
   therefore absent.
 - Statistical anomaly events are stored but are not yet alert-rule metrics.
 - The local assistant runtime remains owner-blocked and unchanged.
-
-## Next concrete steps
-
-1. Run the full verification command list.
-2. Build release binaries and the distribution archive; record SHA-256.
-3. Commit and verify CI.
