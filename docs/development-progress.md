@@ -101,26 +101,26 @@ Final 0.8.0 verification and release preparation:
 
 ```text
 cargo test --locked
-  library:     506 passed, 0 failed
+  library:     507 passed, 0 failed
   binary:       81 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       592 passed, 0 failed
+  total:       593 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 84 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 85 tests.
 
 ## Outstanding issues
 
 - Final 0.8.0 release archive and package hash are generated after this checkpoint commit.
 - Continuous p95 is unavailable; exact p95 is per-bucket or rebuild-based.
-- ECC counters, GPU engine-specific utilization, memory channel mapping and some vendor
-  telemetry remain unavailable because the kernel does not expose them through current
-  collectors.
+- Memory-channel mapping and some vendor telemetry remain unavailable because the kernel
+  does not expose them through current collectors.
 - Evidence hashes are not signatures.
-- No local language-model runtime is bundled.
+- A bundled local model runtime is blocked pending an owner decision on model, weights,
+  license, runtime and distribution; `assistant.local_runtime` is explicitly `Unsupported`.
 - Screen-reader output, real IME behavior and `MinimizeToTray` remain platform blockers.
 - Licensing remains an owner decision; no public release is authorized.
 

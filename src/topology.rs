@@ -1857,6 +1857,13 @@ impl<'a> Builder<'a> {
             "Anomaly, incident, correlation, replay and evidence workflows",
             "src/investigation.rs",
         );
+        self.add_capability(
+            "assistant.local_runtime",
+            "Assistant",
+            CapabilityState::Unsupported,
+            "No local model runtime or weights are bundled; an owner model/distribution decision is required",
+            "src/assistant.rs",
+        );
     }
 }
 
@@ -2382,6 +2389,18 @@ mod tests {
                 .iter()
                 .any(|(key, value)| key == "reported limits" && value.contains("critical"))
         );
+    }
+
+    #[test]
+    fn local_ai_runtime_is_an_explicit_capability() {
+        let topology = build(&inventory(), &snapshot());
+        let capability = topology
+            .capabilities
+            .iter()
+            .find(|capability| capability.id == "assistant.local_runtime")
+            .expect("local assistant capability");
+        assert_eq!(capability.state, CapabilityState::Unsupported);
+        assert!(capability.detail.contains("owner"));
     }
 
     #[test]

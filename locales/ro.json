@@ -682,6 +682,7 @@
   "assistant.not_configured": "niciun executabil local",
   "assistant.run": "Rulează local",
   "assistant.running": "rulează",
+  "assistant.runtime_unavailable": "Nu există runtime de model inclus: configurează un executabil local sau furnizează un runtime aprobat de proprietar.",
   "investigation.replay": "Redare",
   "investigation.replay.pause": "Pauză",
   "investigation.replay.resume": "Reia",

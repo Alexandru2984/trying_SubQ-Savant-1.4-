@@ -280,6 +280,12 @@ impl HardwareScopeApp {
                         this.child(badge(theme, self.tr("assistant.running"), theme.accent))
                     }),
             )
+            .child(
+                div()
+                    .text_size(px(9.0))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("assistant.runtime_unavailable")),
+            )
             .when_some(answer, |this, answer| this.child(answer))
             .when_some(local_output, |this, output| this.child(output))
     }

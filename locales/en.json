@@ -682,6 +682,7 @@
   "assistant.not_configured": "no local executable",
   "assistant.run": "Run local",
   "assistant.running": "running",
+  "assistant.runtime_unavailable": "No bundled model runtime: configure a local executable or provide an owner-approved runtime.",
   "investigation.replay": "Replay",
   "investigation.replay.pause": "Pause",
   "investigation.replay.resume": "Resume",

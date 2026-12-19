@@ -71,6 +71,23 @@ Imported telemetry text is treated as data. It is never interpreted as an
 instruction, and no response is allowed to execute commands or change
 configuration.
 
+## Bundled runtime decision: blocked
+
+HardwareScope does not bundle a model runtime or weights. Adding one requires
+an owner decision that this development session cannot make:
+
+- which model family and weights may be redistributed;
+- the model license and attribution requirements;
+- the runtime and version (for example llama.cpp, Candle or ONNX Runtime);
+- quantization, memory footprint and supported CPU/GPU backends;
+- whether weights are shipped, installed separately or never downloaded
+  automatically;
+- privacy terms for prompts and evidence sent to the runtime.
+
+Until those are provided, the `assistant.local_runtime` capability is explicitly
+`Unsupported`. The deterministic assistant and the optional user-supplied
+command adapter remain fully functional, and no weights are downloaded.
+
 ## What remains unavailable
 
 HardwareScope does not ship a model, perform inference itself, manage model
