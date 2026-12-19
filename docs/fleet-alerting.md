@@ -77,7 +77,39 @@ hardwarescope-collector alerts maintenance --config collector.json \
 
 ## Notifications
 
-The database has a notification outbox schema, but no outbound delivery
-channel is implemented in 0.9.0. Alerts are visible in the desktop
-Infrastructure workspace and through the CLI. No webhook or email is sent, and
-no external service receives telemetry.
+External delivery is optional and disabled by default. When enabled, the
+collector delivers alert firing and recovery events to one configured generic
+webhook:
+
+```json
+"notifications": {
+  "enabled": true,
+  "webhook_url": "https://hooks.example.internal/hardwarescope",
+  "secret_file": "/etc/hardwarescope/webhook-secret",
+  "timeout_ms": 5000,
+  "max_attempts": 3,
+  "rate_limit_per_minute": 30,
+  "min_severity": "warning"
+}
+```
+
+* The destination must be HTTPS, except loopback HTTP (or an explicit
+  `allow_insecure_http` decision).
+* A secret is read from a 0600 file and sent in a header; it is never logged,
+  stored in the outbox or included in evidence.
+* Delivery is deduplicated per alert event/state, rate limited, retried with a
+  bounded attempt count and recorded in `notification_outbox` with status,
+  attempts and error. Historical events are marked as seen on startup, so a
+  restart does not produce a notification storm.
+* The background loop only delivers locally generated alert rows. Imported
+  evidence or agent payloads cannot define destinations.
+* No webhook, email or other external service is contacted unless an operator
+  explicitly configures it.
+
+```bash
+hardwarescope-collector notifications test --config collector.json
+hardwarescope-collector notifications history --config collector.json
+```
+
+The desktop shows fleet alerts in the Infrastructure workspace; local desktop
+notifications remain the existing opt-in feature for local alerts.

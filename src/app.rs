@@ -56,7 +56,7 @@ use hardwarescope::ui_state::{Page, ViewState};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
-mod fleet;
+pub(crate) mod fleet;
 mod shell;
 
 use fleet::FleetUi;

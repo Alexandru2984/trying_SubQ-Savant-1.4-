@@ -4,13 +4,16 @@
 //! migrates, writes or deletes collector data, and the whole application stays
 //! usable when no collector is configured.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hardwarescope::fleet::alerts::AlertEventRow;
+use hardwarescope::fleet::evidence::{ExportOptions, InfrastructureEvidence};
 use hardwarescope::fleet::protocol::now_ms;
+use hardwarescope::fleet::report;
 use hardwarescope::fleet::storage::{
-    ContainerRow, FleetStorage, HostSummary, ServiceCheckRow, ServiceRow, StoredEvent,
+    AnomalyRow, ContainerRow, FleetStorage, HostSummary, ServiceCheckRow, ServiceRow, StoredEvent,
 };
+use hardwarescope::history::SeriesPoint;
 
 /// Aggregated counters shown at the top of the fleet workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -36,6 +39,103 @@ pub struct FleetUi {
     pub checks: Vec<ServiceCheckRow>,
     pub error: Option<String>,
     pub loaded_at_ms: u64,
+    /// Remote investigation for the selected host, when opened.
+    pub investigation: Option<RemoteInvestigation>,
+}
+
+/// Selectable investigation ranges.
+pub const RANGE_CHOICES: [(u64, &str); 4] = [
+    (15 * 60 * 1000, "15m"),
+    (60 * 60 * 1000, "1h"),
+    (6 * 60 * 60 * 1000, "6h"),
+    (24 * 60 * 60 * 1000, "24h"),
+];
+
+/// Exact statistics for one comparison window.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WindowStats {
+    pub count: u64,
+    pub mean: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
+
+/// Before/during/after comparison around an anchor time.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RemoteComparison {
+    pub anchor_ms: u64,
+    pub window_ms: u64,
+    pub before: WindowStats,
+    pub during: WindowStats,
+    pub after: WindowStats,
+}
+
+/// State of one remote investigation.
+#[derive(Debug, Clone, Default)]
+pub struct RemoteInvestigation {
+    pub host_id: String,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    pub range_ms: u64,
+    pub metrics: Vec<String>,
+    pub metric: Option<String>,
+    pub series: Vec<SeriesPoint>,
+    pub anomalies: Vec<AnomalyRow>,
+    pub alerts: Vec<AlertEventRow>,
+    pub events: Vec<StoredEvent>,
+    pub comparison: Option<RemoteComparison>,
+    /// Index into `series` for step replay.
+    pub replay_position: Option<usize>,
+    pub message: Option<String>,
+}
+
+impl RemoteInvestigation {
+    /// Current replay sample.
+    pub fn replay_sample(&self) -> Option<&SeriesPoint> {
+        self.series.get(self.replay_position?)
+    }
+
+    pub fn chart_points(&self) -> Vec<SeriesPoint> {
+        self.series.clone()
+    }
+}
+
+/// Exact statistics over `[start, end)`.
+pub fn window_stats(series: &[SeriesPoint], start: u64, end: u64) -> WindowStats {
+    let mut stats = WindowStats::default();
+    let mut sum = 0.0;
+    for point in series {
+        if point.at_ms < start || point.at_ms >= end {
+            continue;
+        }
+        let Some(value) = point.value.filter(|value| value.is_finite()) else {
+            continue;
+        };
+        stats.count += 1;
+        sum += value;
+        stats.min = Some(stats.min.map_or(value, |min| min.min(value)));
+        stats.max = Some(stats.max.map_or(value, |max| max.max(value)));
+    }
+    if stats.count > 0 {
+        stats.mean = Some(sum / stats.count as f64);
+    }
+    stats
+}
+
+/// Build a before/during/after comparison around `anchor`.
+pub fn compare_windows(series: &[SeriesPoint], anchor: u64, window: u64) -> RemoteComparison {
+    let window = window.max(1);
+    RemoteComparison {
+        anchor_ms: anchor,
+        window_ms: window,
+        before: window_stats(series, anchor.saturating_sub(window), anchor),
+        during: window_stats(series, anchor, anchor.saturating_add(window)),
+        after: window_stats(
+            series,
+            anchor.saturating_add(window),
+            anchor.saturating_add(window * 2),
+        ),
+    }
 }
 
 impl FleetUi {
@@ -90,6 +190,18 @@ impl FleetUi {
             self.selected = self.hosts.first().map(|host| host.host.host_id.clone());
         }
         self.reload_details(&storage);
+        if self.investigation.is_some() {
+            let still_exists = self.investigation.as_ref().is_some_and(|investigation| {
+                self.hosts
+                    .iter()
+                    .any(|host| host.host.host_id == investigation.host_id)
+            });
+            if still_exists {
+                self.reload_investigation();
+            } else {
+                self.investigation = None;
+            }
+        }
     }
 
     fn reload_details(&mut self, storage: &FleetStorage) {
@@ -103,8 +215,227 @@ impl FleetUi {
         self.checks = storage.service_checks(&selected).unwrap_or_default();
     }
 
-    /// Select one host and reload its details.
+    /// Open the remote investigation for the selected host with a one-hour
+    /// default range. Reuses the same stored telemetry as the host details.
+    pub fn open_investigation(&mut self) {
+        let Some(host) = self.selected.clone() else {
+            return;
+        };
+        let now = if self.loaded_at_ms > 0 {
+            self.loaded_at_ms
+        } else {
+            now_ms()
+        };
+        let range = RANGE_CHOICES[1].0;
+        self.investigation = Some(RemoteInvestigation {
+            host_id: host,
+            from_ms: now.saturating_sub(range),
+            to_ms: now,
+            range_ms: range,
+            ..RemoteInvestigation::default()
+        });
+        self.reload_investigation();
+    }
+
+    /// Close the remote investigation.
+    pub fn close_investigation(&mut self) {
+        self.investigation = None;
+    }
+
+    /// Change the investigation time range.
+    pub fn set_investigation_range(&mut self, range_ms: u64) {
+        let Some(investigation) = &mut self.investigation else {
+            return;
+        };
+        let now = investigation.to_ms.max(now_ms());
+        investigation.range_ms = range_ms;
+        investigation.from_ms = now.saturating_sub(range_ms);
+        investigation.to_ms = now;
+        self.reload_investigation();
+    }
+
+    /// Select a metric and reload its series.
+    pub fn select_investigation_metric(&mut self, metric: &str) {
+        if let Some(investigation) = &mut self.investigation {
+            investigation.metric = Some(metric.to_string());
+            investigation.replay_position = None;
+        }
+        self.reload_investigation();
+    }
+
+    /// Reload investigation data from the collector database.
+    pub fn reload_investigation(&mut self) {
+        let Some(path) = self.database_path.clone() else {
+            return;
+        };
+        let storage = match FleetStorage::open_read_only(&path) {
+            Ok(storage) => storage,
+            Err(error) => {
+                if let Some(investigation) = &mut self.investigation {
+                    investigation.message =
+                        Some(format!("Collector database could not be opened: {error}"));
+                }
+                return;
+            }
+        };
+        let Some(investigation) = &mut self.investigation else {
+            return;
+        };
+        investigation.metrics = storage
+            .metric_names(&investigation.host_id)
+            .unwrap_or_default();
+        if investigation
+            .metric
+            .as_ref()
+            .is_none_or(|metric| !investigation.metrics.contains(metric))
+        {
+            investigation.metric = investigation
+                .metrics
+                .iter()
+                .find(|metric| metric.as_str() == report::metrics::CPU_UTILIZATION)
+                .cloned()
+                .or_else(|| investigation.metrics.first().cloned());
+        }
+        investigation.series = match &investigation.metric {
+            Some(metric) => storage
+                .query_samples(&hardwarescope::fleet::storage::SampleQuery {
+                    host_id: investigation.host_id.clone(),
+                    metric: Some(metric.clone()),
+                    from_ms: Some(investigation.from_ms),
+                    to_ms: Some(investigation.to_ms),
+                    limit: hardwarescope::fleet::storage::MAX_QUERY_SAMPLES,
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|sample| SeriesPoint {
+                    at_ms: sample.timestamp_ms,
+                    value: sample.value,
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        investigation.anomalies = storage
+            .anomalies(
+                &investigation.host_id,
+                investigation.from_ms,
+                investigation.to_ms,
+                500,
+            )
+            .unwrap_or_default();
+        investigation.alerts = storage
+            .alert_history(&investigation.host_id, 500)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|alert| alert.started_at_ms <= investigation.to_ms)
+            .collect();
+        investigation.events = storage
+            .events(&investigation.host_id, Some(investigation.from_ms), 500)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| event.timestamp_ms <= investigation.to_ms)
+            .collect();
+        if let Some(position) = investigation.replay_position {
+            investigation.replay_position = if investigation.series.is_empty() {
+                None
+            } else {
+                Some(position.min(investigation.series.len() - 1))
+            };
+        }
+        if let Some(comparison) = &investigation.comparison {
+            investigation.comparison = Some(compare_windows(
+                &investigation.series,
+                comparison.anchor_ms,
+                comparison.window_ms,
+            ));
+        }
+    }
+
+    /// Anchor a before/during/after comparison on a timestamp.
+    pub fn set_investigation_anchor(&mut self, anchor_ms: u64) {
+        if let Some(investigation) = &mut self.investigation {
+            investigation.comparison = Some(compare_windows(
+                &investigation.series,
+                anchor_ms,
+                investigation.range_ms / 12,
+            ));
+        }
+    }
+
+    /// Step the replay cursor.
+    pub fn replay_step(&mut self, forward: bool) {
+        let Some(investigation) = &mut self.investigation else {
+            return;
+        };
+        if investigation.series.is_empty() {
+            return;
+        }
+        let next = match investigation.replay_position {
+            None => {
+                if forward {
+                    0
+                } else {
+                    investigation.series.len() - 1
+                }
+            }
+            Some(position) => {
+                if forward {
+                    (position + 1).min(investigation.series.len() - 1)
+                } else {
+                    position.saturating_sub(1)
+                }
+            }
+        };
+        investigation.replay_position = Some(next);
+    }
+
+    /// Export the current investigation as an infrastructure evidence bundle.
+    pub fn export_investigation_evidence(
+        &mut self,
+        directory: Option<&Path>,
+    ) -> Result<PathBuf, String> {
+        let directory =
+            directory.ok_or_else(|| "No export directory is configured.".to_string())?;
+        let Some(investigation) = &self.investigation else {
+            return Err("No remote investigation is open.".into());
+        };
+        let path = self
+            .database_path
+            .clone()
+            .ok_or_else(|| "No collector database is configured.".to_string())?;
+        let storage = FleetStorage::open_read_only(&path).map_err(|error| error.to_string())?;
+        let bundle = InfrastructureEvidence::export(
+            &storage,
+            &ExportOptions {
+                hosts: vec![investigation.host_id.clone()],
+                from_ms: investigation.from_ms,
+                to_ms: investigation.to_ms,
+                max_samples_per_host: 10_000,
+            },
+            now_ms(),
+        )
+        .map_err(|error| error.to_string())?;
+        let output = directory.join(format!(
+            "fleet-evidence-{}-{}-{}.json",
+            investigation.host_id, investigation.from_ms, investigation.to_ms
+        ));
+        bundle.save(&output).map_err(|error| error.to_string())?;
+        bundle.verify().map_err(|error| error.to_string())?;
+        if let Some(investigation) = &mut self.investigation {
+            investigation.message = Some(format!(
+                "Exported {} (integrity sha256 {})",
+                output.display(),
+                bundle.integrity.manifest_sha256
+            ));
+        }
+        Ok(output)
+    }
+
+    /// Select one host and reload its details. A different host closes any
+    /// open investigation so evidence cannot be associated with the wrong host.
     pub fn select(&mut self, host_id: &str) {
+        if self.selected.as_deref() != Some(host_id) {
+            self.investigation = None;
+        }
         self.selected = Some(host_id.to_string());
         if let Some(path) = &self.database_path
             && let Ok(storage) = FleetStorage::open_read_only(path)
@@ -150,10 +481,12 @@ mod tests {
     use tempfile::TempDir;
 
     const HOST: &str = "h_12121212121212121212121212121212";
+    const HOST_B: &str = "h_34343434343434343434343434343434";
 
     fn database(directory: &TempDir) -> PathBuf {
         let path = directory.path().join("fleet.db");
         let storage = FleetStorage::open(&path).unwrap();
+        let now = now_ms();
         storage
             .upsert_host(
                 &HostRegistration {
@@ -163,40 +496,73 @@ mod tests {
                 },
                 HOST,
                 1,
-                1_000,
+                now.saturating_sub(100_000),
             )
             .unwrap();
         storage
-            .ingest_batch(
-                &TelemetryBatch {
-                    batch_id: "b_1".into(),
-                    host_id: HOST.into(),
-                    agent_instance_id: "i_1".into(),
-                    session_id: "s_1".into(),
-                    boot_id: "boot-1".into(),
-                    sequence: 1,
-                    collected_at_ms: 1_000,
-                    samples: vec![MetricSample {
-                        metric: "cpu.utilization".into(),
-                        device: None,
-                        labels: BTreeMap::new(),
-                        unit: "percent".into(),
-                        value: Some(12.0),
-                        availability: Availability::Available,
-                        source: "test".into(),
-                        timestamp_ms: 1_000,
-                    }],
-                    events: Vec::new(),
-                    anomalies: Vec::new(),
-                    collector_health: Vec::new(),
-                    containers: Vec::new(),
-                    services: Vec::new(),
-                    service_checks: Vec::new(),
+            .upsert_host(
+                &HostRegistration {
+                    display_name: "edge-2".into(),
+                    group: "prod".into(),
+                    ..Default::default()
                 },
-                "hash",
-                1_100,
+                HOST_B,
+                1,
+                now.saturating_sub(100_000),
             )
             .unwrap();
+        for index in 0..5u64 {
+            let timestamp = now.saturating_sub(5_000).saturating_add(index * 1_000);
+            storage
+                .ingest_batch(
+                    &TelemetryBatch {
+                        batch_id: format!("b_{index}"),
+                        host_id: HOST.into(),
+                        agent_instance_id: "i_1".into(),
+                        session_id: "s_1".into(),
+                        boot_id: "boot-1".into(),
+                        sequence: index + 1,
+                        collected_at_ms: timestamp,
+                        samples: vec![MetricSample {
+                            metric: "cpu.utilization".into(),
+                            device: None,
+                            labels: BTreeMap::new(),
+                            unit: "percent".into(),
+                            value: Some(10.0 + index as f64 * 10.0),
+                            availability: Availability::Available,
+                            source: "test".into(),
+                            timestamp_ms: timestamp,
+                        }],
+                        events: vec![hardwarescope::fleet::protocol::HostEvent {
+                            kind: "test_event".into(),
+                            severity: hardwarescope::fleet::protocol::EventSeverity::Info,
+                            timestamp_ms: timestamp,
+                            device: None,
+                            message: format!("event {index}"),
+                            details: BTreeMap::new(),
+                        }],
+                        anomalies: if index == 2 {
+                            vec![hardwarescope::fleet::protocol::AnomalyObservation {
+                                metric: "cpu.utilization".into(),
+                                timestamp_ms: timestamp,
+                                value: 30.0,
+                                expected: 10.0,
+                                deviation: 3.0,
+                                method: "z_score".into(),
+                            }]
+                        } else {
+                            Vec::new()
+                        },
+                        collector_health: Vec::new(),
+                        containers: Vec::new(),
+                        services: Vec::new(),
+                        service_checks: Vec::new(),
+                    },
+                    "hash",
+                    timestamp + 100,
+                )
+                .unwrap();
+        }
         path
     }
 
@@ -207,10 +573,10 @@ mod tests {
         let mut fleet = FleetUi::new(Some(path));
         fleet.reload();
         assert_eq!(fleet.error, None);
-        assert_eq!(fleet.hosts.len(), 1);
+        assert_eq!(fleet.hosts.len(), 2);
         assert_eq!(fleet.selected.as_deref(), Some(HOST));
-        assert_eq!(fleet.totals().hosts, 1);
-        assert_eq!(fleet.selected_summary().unwrap().samples, 1);
+        assert_eq!(fleet.totals().hosts, 2);
+        assert_eq!(fleet.selected_summary().unwrap().samples, 5);
     }
 
     #[test]
@@ -243,6 +609,111 @@ mod tests {
         fleet.reload();
         fleet.select(HOST);
         assert_eq!(fleet.selected.as_deref(), Some(HOST));
-        assert!(fleet.events.is_empty());
+        assert_eq!(fleet.events.len(), 5);
+        fleet.open_investigation();
+        assert!(fleet.investigation.is_some());
+        // Switching host closes the investigation instead of mixing evidence.
+        fleet.select(HOST_B);
+        assert!(fleet.investigation.is_none());
+    }
+
+    #[test]
+    fn window_comparison_is_exact() {
+        let series: Vec<SeriesPoint> = (0..10)
+            .map(|index| SeriesPoint {
+                at_ms: index * 1_000,
+                value: Some(index as f64),
+            })
+            .collect();
+        let comparison = compare_windows(&series, 5_000, 2_000);
+        assert_eq!(comparison.before.count, 2);
+        assert_eq!(comparison.before.mean, Some(3.5));
+        assert_eq!(comparison.during.count, 2);
+        assert_eq!(comparison.during.mean, Some(5.5));
+        assert_eq!(comparison.after.count, 2);
+        assert_eq!(comparison.after.mean, Some(7.5));
+        // Missing values are not counted as zero.
+        let with_gap = vec![
+            SeriesPoint {
+                at_ms: 0,
+                value: Some(1.0),
+            },
+            SeriesPoint {
+                at_ms: 1_000,
+                value: None,
+            },
+            SeriesPoint {
+                at_ms: 2_000,
+                value: Some(3.0),
+            },
+        ];
+        let stats = window_stats(&with_gap, 0, 3_000);
+        assert_eq!(stats.count, 2);
+        assert_eq!(stats.mean, Some(2.0));
+        assert_eq!(stats.min, Some(1.0));
+        assert_eq!(stats.max, Some(3.0));
+    }
+
+    #[test]
+    fn remote_investigation_loads_series_anomalies_events_and_replay() {
+        let directory = TempDir::new().unwrap();
+        let path = database(&directory);
+        let mut fleet = FleetUi::new(Some(path));
+        fleet.reload();
+        fleet.open_investigation();
+        let investigation = fleet.investigation.as_ref().unwrap();
+        assert_eq!(investigation.host_id, HOST);
+        assert_eq!(investigation.metric.as_deref(), Some("cpu.utilization"));
+        assert_eq!(investigation.metrics, vec!["cpu.utilization".to_string()]);
+        assert_eq!(investigation.series.len(), 5);
+        assert_eq!(investigation.anomalies.len(), 1);
+        assert_eq!(investigation.events.len(), 5);
+
+        let anchor = investigation.series[2].at_ms;
+        fleet.set_investigation_anchor(anchor);
+        let comparison = fleet
+            .investigation
+            .as_ref()
+            .unwrap()
+            .comparison
+            .clone()
+            .unwrap();
+        assert_eq!(comparison.anchor_ms, anchor);
+        assert!(comparison.during.count >= 1);
+
+        fleet.replay_step(true);
+        fleet.replay_step(true);
+        fleet.replay_step(false);
+        assert_eq!(
+            fleet.investigation.as_ref().unwrap().replay_position,
+            Some(0)
+        );
+        for _ in 0..10 {
+            fleet.replay_step(true);
+        }
+        assert_eq!(
+            fleet.investigation.as_ref().unwrap().replay_position,
+            Some(4)
+        );
+
+        fleet.set_investigation_range(15 * 60 * 1000);
+        assert_eq!(fleet.investigation.as_ref().unwrap().range_ms, 900_000);
+    }
+
+    #[test]
+    fn investigation_evidence_export_is_verified_and_requires_a_directory() {
+        let directory = TempDir::new().unwrap();
+        let path = database(&directory);
+        let mut fleet = FleetUi::new(Some(path));
+        fleet.reload();
+        fleet.open_investigation();
+        assert!(fleet.export_investigation_evidence(None).is_err());
+        let output = fleet
+            .export_investigation_evidence(Some(directory.path()))
+            .unwrap();
+        assert!(output.exists());
+        let bundle = InfrastructureEvidence::load(&output).unwrap();
+        assert_eq!(bundle.hosts.len(), 1);
+        assert_eq!(bundle.hosts[0].host_id, HOST);
     }
 }

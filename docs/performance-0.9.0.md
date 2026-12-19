@@ -29,9 +29,25 @@ linearly in this range. The test asserts only generous bounds (ingestion under
 120 s, query under 5 s) so it is a regression guard rather than a flaky
 performance gate.
 
+## Agent collection cost
+
+`tests/agent_scale.rs` runs 20 bounded real collection cycles with the default
+collector selection on this machine:
+
+| Measurement | Observed |
+| --- | --- |
+| Samples per cycle | 65 |
+| Wall time per cycle | 14–59 ms across runs (system load dependent) |
+| RSS before/after 20 cycles | +8–16 KiB |
+
+These are single-machine observations, not a claim about other hardware. The
+test asserts only that a cycle stays under 10 s and RSS growth under 512 MiB.
+The agent also counts transmitted bytes (`AgentMetrics::bytes_sent`), asserted
+in the multi-host integration test; per-sample network overhead has not been
+benchmarked precisely.
+
 ## Not yet measured
 
-* Agent idle/collection CPU, RSS and network bytes.
 * Real network round-trip overhead between separate machines.
 * Desktop fleet rendering with a large host list.
 * Long-running database growth under retention.

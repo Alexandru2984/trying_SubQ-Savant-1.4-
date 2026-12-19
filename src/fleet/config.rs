@@ -401,6 +401,8 @@ pub struct CollectorConfig {
     pub availability_offline_ms: u64,
     #[serde(default)]
     pub enrollment_token_ttl_ms: Option<u64>,
+    #[serde(default)]
+    pub notifications: super::notify::NotificationConfig,
 }
 
 fn default_listen() -> String {
@@ -439,6 +441,7 @@ impl Default for CollectorConfig {
             availability_delayed_ms: default_availability_delayed(),
             availability_offline_ms: default_availability_offline(),
             enrollment_token_ttl_ms: None,
+            notifications: super::notify::NotificationConfig::default(),
         }
     }
 }
@@ -522,6 +525,9 @@ impl CollectorConfig {
                 "enrollment_token_ttl_ms must be 1 ms..=24 hours".into(),
             ));
         }
+        self.notifications
+            .validate()
+            .map_err(ConfigError::Invalid)?;
         Ok(())
     }
 }

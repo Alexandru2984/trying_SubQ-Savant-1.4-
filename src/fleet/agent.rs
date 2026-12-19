@@ -66,6 +66,7 @@ pub struct AgentCounters {
     pub retried_batches: AtomicU64,
     pub dropped_batches: AtomicU64,
     pub delivered_samples: AtomicU64,
+    pub bytes_sent: AtomicU64,
 }
 
 /// Snapshot of agent counters.
@@ -75,6 +76,7 @@ pub struct AgentMetrics {
     pub retried_batches: u64,
     pub dropped_batches: u64,
     pub delivered_samples: u64,
+    pub bytes_sent: u64,
     pub spool_batches: u64,
     pub spool_bytes: u64,
 }
@@ -508,7 +510,7 @@ impl Agent {
             agent_version: crate::VERSION.to_string(),
             uptime_s: self.started.elapsed().as_secs(),
             cpu_percent: None,
-            rss_bytes: rss_bytes(),
+            rss_bytes: process_rss_bytes(),
             spool_batches: stats.batches,
             spool_bytes: stats.bytes,
             sent_batches: self.counters.sent_batches.load(Ordering::Relaxed),
@@ -630,6 +632,9 @@ impl Agent {
         )?;
         let body = encode_client(frame)?;
         write_frame(&mut stream, &body)?;
+        self.counters
+            .bytes_sent
+            .fetch_add(body.len() as u64 + 4, Ordering::Relaxed);
         let response = read_frame(&mut stream)?;
         decode_server(&response).map_err(AgentError::from)
     }
@@ -647,6 +652,7 @@ impl Agent {
             retried_batches: self.counters.retried_batches.load(Ordering::Relaxed),
             dropped_batches: self.counters.dropped_batches.load(Ordering::Relaxed),
             delivered_samples: self.counters.delivered_samples.load(Ordering::Relaxed),
+            bytes_sent: self.counters.bytes_sent.load(Ordering::Relaxed),
             spool_batches: stats.batches,
             spool_bytes: stats.bytes,
         }
@@ -1262,7 +1268,8 @@ fn events_from_snapshot(snapshot: &Snapshot) -> Vec<HostEvent> {
         .collect()
 }
 
-fn rss_bytes() -> Option<u64> {
+/// Resident set size of this process, when the platform exposes it.
+pub fn process_rss_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     for line in status.lines() {
         if let Some(value) = line.strip_prefix("VmRSS:") {

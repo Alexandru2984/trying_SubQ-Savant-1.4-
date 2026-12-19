@@ -265,6 +265,15 @@ fn start_with_listener(
         accept_loop(listener, sender, accept_stop, accept_state);
     });
 
+    if config.notifications.enabled {
+        let storage = Arc::clone(&state.storage);
+        let notifications = config.notifications.clone();
+        let notification_stop = Arc::clone(&stop);
+        workers.push(std::thread::spawn(move || {
+            super::notify::notification_loop(storage, notifications, notification_stop);
+        }));
+    }
+
     Ok(CollectorHandle {
         address,
         stop,

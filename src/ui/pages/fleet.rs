@@ -6,6 +6,7 @@ use hardwarescope::fleet::storage::AgentAvailability;
 use hardwarescope::model::Availability;
 
 use crate::app::HardwareScopeApp;
+use crate::app::fleet::{RANGE_CHOICES, WindowStats};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
@@ -99,7 +100,7 @@ impl HardwareScopeApp {
         }
 
         let mut host_list = div().flex().flex_col().gap_1();
-        for host in &self.fleet.hosts {
+        for (index, host) in self.fleet.hosts.iter().enumerate() {
             let selected = self.fleet.selected.as_deref() == Some(host.host.host_id.as_str());
             let host_id = host.host.host_id.clone();
             let host_id_for_click = host_id.clone();
@@ -116,10 +117,7 @@ impl HardwareScopeApp {
             host_list = host_list.child(
                 div()
                     .id(SharedString::from(format!("fleet-host-{host_id}")))
-                    .debug_selector({
-                        let host_id = host_id.clone();
-                        move || format!("fleet-host-{host_id}")
-                    })
+                    .debug_selector(move || format!("fleet-host-{index}"))
                     .role(gpui::Role::Button)
                     .aria_label(SharedString::from(format!(
                         "{name}, {}, {group}",
@@ -370,6 +368,18 @@ impl HardwareScopeApp {
                     .flex_col()
                     .gap_3()
                     .child(card_header(theme, self.tr("fleet.details"), None))
+                    .when(self.fleet.investigation.is_none(), |this| {
+                        this.child(tagged_chip(
+                            theme,
+                            self.tr("fleet.investigate"),
+                            "fleet-investigate",
+                            false,
+                            cx.listener(|app, _, _, cx| {
+                                app.fleet.open_investigation();
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .child(grid)
                     .child(section_title(theme, self.tr("fleet.events")))
                     .child(div().flex().flex_col().gap_1().children(events))
@@ -384,6 +394,418 @@ impl HardwareScopeApp {
             );
         }
 
+        if self.fleet.investigation.is_some() {
+            content = content.child(self.fleet_investigation(theme, cx));
+        }
+
         content
+    }
+
+    fn export_fleet_evidence(&mut self) {
+        let directory = self.settings.export_directory.clone();
+        match self
+            .fleet
+            .export_investigation_evidence(directory.as_deref())
+        {
+            Ok(path) => self.status_message = format!("Exported {}", path.display()),
+            Err(error) => self.status_message = error,
+        }
+    }
+
+    /// Remote investigation for one collector host. It reuses the same
+    /// chart, timeline and evidence architecture as the local Investigation
+    /// workspace, with the source host id kept explicit everywhere.
+    fn fleet_investigation(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        use hardwarescope::ui_state::ChartViewState;
+
+        use crate::ui::charts::{ChartEvent, ChartSeries, interactive_chart};
+
+        let investigation = self
+            .fleet
+            .investigation
+            .as_ref()
+            .expect("checked by caller");
+        let host_id = investigation.host_id.clone();
+        let metric = investigation
+            .metric
+            .clone()
+            .unwrap_or_else(|| "no metric".into());
+
+        let mut range_row = div().flex().items_center().gap_2();
+        for (range_ms, label) in RANGE_CHOICES {
+            range_row = range_row.child(tagged_chip(
+                theme,
+                label,
+                match label {
+                    "15m" => "fleet-range-15m",
+                    "1h" => "fleet-range-1h",
+                    "6h" => "fleet-range-6h",
+                    _ => "fleet-range-24h",
+                },
+                investigation.range_ms == range_ms,
+                cx.listener(move |app, _, _, cx| {
+                    app.fleet.set_investigation_range(range_ms);
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let mut metric_row = div().flex().items_center().gap_2().flex_wrap();
+        for (index, name) in investigation.metrics.iter().take(16).enumerate() {
+            let selected = investigation.metric.as_deref() == Some(name.as_str());
+            let name = name.clone();
+            metric_row = metric_row.child(tagged_chip(
+                theme,
+                name.clone(),
+                metric_chip_selector(index),
+                selected,
+                cx.listener(move |app, _, _, cx| {
+                    app.fleet.select_investigation_metric(&name);
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let points = investigation.chart_points();
+        let chart_state = self.view.chart_state("fleet-investigation");
+        let entity = cx.entity();
+        let on_event = move |event: ChartEvent, _window: &mut gpui::Window, cx: &mut gpui::App| {
+            entity.update(cx, |app, cx| {
+                app.handle_chart_event("fleet-investigation", event);
+                cx.notify();
+            });
+        };
+        let chart = interactive_chart(
+            theme,
+            "fleet-investigation-chart",
+            vec![ChartSeries::new(
+                metric.clone(),
+                points,
+                theme.accent,
+                fleet_unit(&metric),
+            )],
+            160.0,
+            ChartViewState {
+                hover: chart_state.hover,
+                zoom: chart_state.zoom,
+                frozen: chart_state.frozen,
+            },
+            on_event,
+        );
+
+        let replay = investigation.replay_sample().map(|point| {
+            format!(
+                "{} @ {} ms ({})",
+                point.at_ms,
+                point
+                    .value
+                    .map(|value| format!("{value:.3}"))
+                    .unwrap_or_else(|| "no value".into()),
+                metric
+            )
+        });
+
+        let comparison = investigation.comparison.as_ref().map(|comparison| {
+            let row = |label: &'static str, stats: &WindowStats| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text)
+                            .child(format!(
+                                "n={} mean={} min={} max={}",
+                                stats.count,
+                                stats
+                                    .mean
+                                    .map(|value| format!("{value:.3}"))
+                                    .unwrap_or_else(|| "-".into()),
+                                stats
+                                    .min
+                                    .map(|value| format!("{value:.3}"))
+                                    .unwrap_or_else(|| "-".into()),
+                                stats
+                                    .max
+                                    .map(|value| format!("{value:.3}"))
+                                    .unwrap_or_else(|| "-".into()),
+                            )),
+                    )
+            };
+            div()
+                .flex()
+                .gap_2()
+                .child(row("before", &comparison.before))
+                .child(row("during", &comparison.during))
+                .child(row("after", &comparison.after))
+        });
+
+        let mut event_rows = div().flex().flex_col().gap_1();
+        for (index, event) in investigation.events.iter().take(20).enumerate() {
+            let timestamp = event.timestamp_ms;
+            event_rows = event_rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(format!(
+                                "{} {} {}",
+                                event.timestamp_ms, event.severity, event.kind
+                            ))),
+                    )
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("fleet.anchor"),
+                        anchor_selector(index),
+                        false,
+                        cx.listener(move |app, _, _, cx| {
+                            app.fleet.set_investigation_anchor(timestamp);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+
+        let anomalies = investigation
+            .anomalies
+            .iter()
+            .take(20)
+            .map(|anomaly| {
+                div()
+                    .text_size(px(10.5))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.warning)
+                    .child(SharedString::from(format!(
+                        "{} {} value={:.3} expected={:.3} deviation={:.3} {}",
+                        anomaly.timestamp_ms,
+                        anomaly.metric,
+                        anomaly.value,
+                        anomaly.expected,
+                        anomaly.deviation,
+                        anomaly.method
+                    )))
+            })
+            .collect::<Vec<_>>();
+
+        let alerts = investigation
+            .alerts
+            .iter()
+            .take(20)
+            .map(|alert| {
+                div()
+                    .text_size(px(10.5))
+                    .text_color(if alert.ended_at_ms.is_some() {
+                        theme.text_muted
+                    } else {
+                        theme.danger
+                    })
+                    .child(SharedString::from(format!(
+                        "{} {} {} {}",
+                        alert.started_at_ms, alert.severity, alert.rule_id, alert.message
+                    )))
+            })
+            .collect::<Vec<_>>();
+
+        panel(theme)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(card_header(
+                        theme,
+                        self.tr("fleet.investigation"),
+                        Some(host_id.clone()),
+                    ))
+                    .child(div().flex_1())
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("fleet.close"),
+                        "fleet-close-investigation",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.fleet.close_investigation();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(range_row)
+            .child(metric_row)
+            .child(
+                panel(theme)
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(chart)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(tagged_chip(
+                                theme,
+                                self.tr("fleet.replay_previous"),
+                                "fleet-replay-previous",
+                                false,
+                                cx.listener(|app, _, _, cx| {
+                                    app.fleet.replay_step(false);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(tagged_chip(
+                                theme,
+                                self.tr("fleet.replay_next"),
+                                "fleet-replay-next",
+                                false,
+                                cx.listener(|app, _, _, cx| {
+                                    app.fleet.replay_step(true);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(theme.mono_font.clone())
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(replay.unwrap_or_else(|| {
+                                        self.tr("fleet.replay_idle").to_string()
+                                    }))),
+                            ),
+                    ),
+            )
+            .when_some(comparison, |this, comparison| this.child(comparison))
+            .child(section_title(theme, self.tr("fleet.anomalies")))
+            .child(div().flex().flex_col().gap_1().children(anomalies))
+            .child(section_title(theme, self.tr("fleet.alerts")))
+            .child(div().flex().flex_col().gap_1().children(alerts))
+            .child(section_title(theme, self.tr("fleet.timeline")))
+            .child(event_rows)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("fleet.export_evidence"),
+                        "fleet-export-evidence",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.export_fleet_evidence();
+                            cx.notify();
+                        }),
+                    ))
+                    .when_some(investigation.message.clone(), |this, message| {
+                        this.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(message)),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+fn metric_chip_selector(index: usize) -> &'static str {
+    const SELECTORS: [&str; 16] = [
+        "fleet-metric-0",
+        "fleet-metric-1",
+        "fleet-metric-2",
+        "fleet-metric-3",
+        "fleet-metric-4",
+        "fleet-metric-5",
+        "fleet-metric-6",
+        "fleet-metric-7",
+        "fleet-metric-8",
+        "fleet-metric-9",
+        "fleet-metric-10",
+        "fleet-metric-11",
+        "fleet-metric-12",
+        "fleet-metric-13",
+        "fleet-metric-14",
+        "fleet-metric-15",
+    ];
+    SELECTORS
+        .get(index)
+        .copied()
+        .unwrap_or("fleet-metric-other")
+}
+
+fn anchor_selector(index: usize) -> &'static str {
+    const SELECTORS: [&str; 20] = [
+        "fleet-anchor-0",
+        "fleet-anchor-1",
+        "fleet-anchor-2",
+        "fleet-anchor-3",
+        "fleet-anchor-4",
+        "fleet-anchor-5",
+        "fleet-anchor-6",
+        "fleet-anchor-7",
+        "fleet-anchor-8",
+        "fleet-anchor-9",
+        "fleet-anchor-10",
+        "fleet-anchor-11",
+        "fleet-anchor-12",
+        "fleet-anchor-13",
+        "fleet-anchor-14",
+        "fleet-anchor-15",
+        "fleet-anchor-16",
+        "fleet-anchor-17",
+        "fleet-anchor-18",
+        "fleet-anchor-19",
+    ];
+    SELECTORS
+        .get(index)
+        .copied()
+        .unwrap_or("fleet-anchor-other")
+}
+
+fn fleet_unit(metric: &str) -> hardwarescope::model::Unit {
+    use hardwarescope::model::Unit;
+    let id = metric.to_ascii_lowercase();
+    if id.contains("temp") || id.contains("thermal") {
+        Unit::Celsius
+    } else if id.contains("freq") {
+        Unit::Hertz
+    } else if id.contains("power") || id.contains("watt") {
+        Unit::Watts
+    } else if id.contains("latency") || id.contains("await") {
+        Unit::Seconds
+    } else if id.contains("network") || id.contains("throughput") || id.contains("bytes_per_sec") {
+        Unit::BytesPerSecond
+    } else if id.contains("util")
+        || id.contains("percent")
+        || id.contains("pressure")
+        || id.contains("used_percent")
+    {
+        Unit::Percent
+    } else if id.contains("bytes") {
+        Unit::Bytes
+    } else {
+        Unit::Count
     }
 }

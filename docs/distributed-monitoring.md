@@ -180,8 +180,10 @@ Collector: `init`, `config validate`, `run`, `host list|show|revoke|disable|enab
   multi-collector design.
 * Clock quality is not yet negotiated between agent and collector; correlation
   reports it as unknown rather than assuming synchronized clocks.
-* The desktop Infrastructure workspace is read-only and does not yet host a
-  full remote replay/benchmark workflow.
+* The desktop Infrastructure workspace is read-only and now includes a per-host
+  remote investigation (metric chart, anomaly list, timeline anchoring,
+  before/during/after comparison, step replay and verified evidence export).
+  Timed playback and remote benchmark execution are not implemented.
 * Docker and systemd monitoring require explicit opt-in and, for Docker,
   access to the Docker socket. Unavailable access is reported as unsupported
   instead of broadening privileges.

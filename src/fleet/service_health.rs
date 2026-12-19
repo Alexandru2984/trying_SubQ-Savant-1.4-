@@ -258,7 +258,7 @@ fn http_check(
 }
 
 #[allow(deprecated)] // See transport::server_config.
-fn system_tls_config(host: &str) -> Result<Arc<rustls::ClientConfig>, HealthCheckError> {
+pub(crate) fn system_tls_config(host: &str) -> Result<Arc<rustls::ClientConfig>, HealthCheckError> {
     let mut roots = rustls::RootCertStore::empty();
     let result = rustls_native_certs::load_native_certs();
     if result.certs.is_empty() {

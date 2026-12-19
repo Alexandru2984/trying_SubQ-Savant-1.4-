@@ -184,6 +184,10 @@ fn multi_host_enrollment_isolation_duplicates_revocation_and_restart() {
         .unwrap();
     assert_eq!(agent_a.deliver_pending().unwrap().delivered, 1);
     assert_eq!(agent_b.deliver_pending().unwrap().delivered, 1);
+    assert!(
+        agent_b.metrics().bytes_sent > 0,
+        "network byte accounting must be populated"
+    );
 
     let samples_a = harness
         .storage

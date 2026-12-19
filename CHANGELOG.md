@@ -54,6 +54,15 @@ database uses an independent schema version.
 - Example agent/collector configurations and least-privilege systemd units under `deploy/`.
 - Documentation for distributed architecture, the telemetry protocol, the threat model,
   deployment, Docker/systemd monitoring, service health, alerting and evidence bundles.
+- Per-host remote investigation in the Infrastructure workspace: metric selection, interactive
+  chart, anomaly list, alert/event timeline with comparison anchoring, exact
+  before/during/after statistics, bounded step replay and verified evidence export, always
+  labelled with the source host id.
+- Optional bounded webhook notification delivery with explicit opt-in configuration, HTTPS
+  (or loopback HTTP) enforcement, 0600 secret files, deduplication, rate limiting, bounded
+  retries, recorded delivery status and a test command. Disabled by default.
+- Agent self-measurement test for collection time and RSS, and a transmitted-byte counter
+  asserted in the multi-host integration test.
 
 ### Changed
 

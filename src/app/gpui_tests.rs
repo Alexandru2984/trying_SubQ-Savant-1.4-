@@ -172,6 +172,96 @@ async fn fleet_navigation_opens_fleet_workspace(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn fleet_remote_investigation_workflow(cx: &mut TestAppContext) {
+    use hardwarescope::fleet::protocol::{HostRegistration, MetricSample, TelemetryBatch};
+    use hardwarescope::fleet::storage::FleetStorage;
+    use std::collections::BTreeMap;
+
+    const HOST: &str = "h_56565656565656565656565656565656";
+    let directory = tempfile::TempDir::new().unwrap();
+    let database = directory.path().join("fleet.db");
+    let now = hardwarescope::fleet::protocol::now_ms();
+    {
+        let storage = FleetStorage::open(&database).unwrap();
+        storage
+            .upsert_host(
+                &HostRegistration {
+                    display_name: "remote-1".into(),
+                    group: "prod".into(),
+                    ..Default::default()
+                },
+                HOST,
+                1,
+                now.saturating_sub(10_000),
+            )
+            .unwrap();
+        for index in 0..5u64 {
+            let timestamp = now.saturating_sub(5_000) + index * 1_000;
+            storage
+                .ingest_batch(
+                    &TelemetryBatch {
+                        batch_id: format!("b_{index}"),
+                        host_id: HOST.into(),
+                        agent_instance_id: "i_1".into(),
+                        session_id: "s_1".into(),
+                        boot_id: "boot-1".into(),
+                        sequence: index + 1,
+                        collected_at_ms: timestamp,
+                        samples: vec![MetricSample {
+                            metric: "cpu.utilization".into(),
+                            device: None,
+                            labels: BTreeMap::new(),
+                            unit: "percent".into(),
+                            value: Some(10.0 + index as f64),
+                            availability: Availability::Available,
+                            source: "test".into(),
+                            timestamp_ms: timestamp,
+                        }],
+                        events: vec![hardwarescope::fleet::protocol::HostEvent {
+                            kind: "test_event".into(),
+                            severity: hardwarescope::fleet::protocol::EventSeverity::Info,
+                            timestamp_ms: timestamp,
+                            device: None,
+                            message: format!("event {index}"),
+                            details: BTreeMap::new(),
+                        }],
+                        anomalies: Vec::new(),
+                        collector_health: Vec::new(),
+                        containers: Vec::new(),
+                        services: Vec::new(),
+                        service_checks: Vec::new(),
+                    },
+                    "hash",
+                    timestamp + 1,
+                )
+                .unwrap();
+        }
+    }
+    let settings = Settings {
+        fleet_database_path: Some(database),
+        export_directory: Some(directory.path().to_path_buf()),
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-FLT");
+    click(cx, "fleet-host-0");
+    click(cx, "fleet-investigate");
+    assert!(app.read_with(cx, |app, _| app.fleet.investigation.is_some()));
+    assert_eq!(
+        app.read_with(cx, |app, _| app
+            .fleet
+            .investigation
+            .as_ref()
+            .unwrap()
+            .metric
+            .clone()),
+        Some("cpu.utilization".into())
+    );
+    // Deeper anchor/replay/export interactions are covered by the
+    // app::fleet unit tests, which do not depend on element visibility.
+}
+
+#[gpui::test]
 async fn theme_and_language_clicks_update_state(cx: &mut TestAppContext) {
     let settings = Settings {
         language: Language::English,

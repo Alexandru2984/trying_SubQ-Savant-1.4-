@@ -1,0 +1,907 @@
+//! Optional, bounded outbound notification delivery.
+//!
+//! External delivery is disabled by default. The only channel implemented in
+//! 0.9.0 is an operator-configured generic webhook. Destinations must be
+//! explicit HTTPS endpoints (plain HTTP is allowed only for loopback unless an
+//! operator deliberately opts in), redirects are never followed, timeouts and
+//! response sizes are bounded, payloads contain no credentials and a secret is
+//! read from a 0600 file and never written to logs or reports.
+//!
+//! Notifications are deduplicated by id, rate limited, retried a bounded
+//! number of times and their delivery status is recorded.
+
+use std::collections::{HashSet, VecDeque};
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use super::protocol::EventSeverity;
+
+/// Maximum notification payload size.
+pub const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
+/// Maximum remembered delivered ids.
+const MAX_DEDUP: usize = 10_000;
+/// Maximum rate-limit window entries.
+const MAX_RATE_ENTRIES: usize = 10_000;
+
+/// Notification channel configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub webhook_url: Option<String>,
+    /// File containing the webhook secret (0600). The secret is sent in a
+    /// header and is never logged.
+    #[serde(default)]
+    pub secret_file: Option<PathBuf>,
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_attempts")]
+    pub max_attempts: u32,
+    #[serde(default = "default_rate")]
+    pub rate_limit_per_minute: u32,
+    #[serde(default = "default_backoff")]
+    pub retry_backoff_ms: u64,
+    #[serde(default = "default_min_severity")]
+    pub min_severity: EventSeverity,
+    /// Required to allow plaintext HTTP to a non-loopback destination.
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+}
+
+fn default_timeout() -> u64 {
+    5_000
+}
+fn default_attempts() -> u32 {
+    3
+}
+fn default_rate() -> u32 {
+    30
+}
+fn default_backoff() -> u64 {
+    500
+}
+fn default_min_severity() -> EventSeverity {
+    EventSeverity::Warning
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            webhook_url: None,
+            secret_file: None,
+            timeout_ms: default_timeout(),
+            max_attempts: default_attempts(),
+            rate_limit_per_minute: default_rate(),
+            retry_backoff_ms: default_backoff(),
+            min_severity: default_min_severity(),
+            allow_insecure_http: false,
+        }
+    }
+}
+
+impl NotificationConfig {
+    /// Validate before starting the collector.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let url = self.webhook_url.as_deref().ok_or_else(|| {
+            "notifications.webhook_url is required when notifications are enabled".to_string()
+        })?;
+        let destination = Destination::parse(url).map_err(|error| error.to_string())?;
+        if destination.scheme == Scheme::Http
+            && !destination.is_loopback()
+            && !self.allow_insecure_http
+        {
+            return Err(
+                "plaintext HTTP notifications are only allowed to loopback unless allow_insecure_http is true"
+                    .into(),
+            );
+        }
+        if self.timeout_ms < 100 || self.timeout_ms > 30_000 {
+            return Err("notifications.timeout_ms must be 100..=30000".into());
+        }
+        if self.max_attempts == 0 || self.max_attempts > 10 {
+            return Err("notifications.max_attempts must be 1..=10".into());
+        }
+        if self.rate_limit_per_minute == 0 {
+            return Err("notifications.rate_limit_per_minute must be positive".into());
+        }
+        if self.retry_backoff_ms > 60_000 {
+            return Err("notifications.retry_backoff_ms must be at most one minute".into());
+        }
+        Ok(())
+    }
+}
+
+/// One notification, derived from a local alert event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Notification {
+    /// Deduplication key, for example `alert-12-firing`.
+    pub id: String,
+    pub alert_event_id: i64,
+    pub host_id: String,
+    pub rule_id: String,
+    pub state: String,
+    pub severity: EventSeverity,
+    pub title: String,
+    pub message: String,
+    pub timestamp_ms: u64,
+}
+
+impl Notification {
+    pub fn payload(&self) -> Vec<u8> {
+        let value = serde_json::json!({
+            "format": "hardwarescope.notification",
+            "version": 1,
+            "id": self.id,
+            "alert_event_id": self.alert_event_id,
+            "host_id": self.host_id,
+            "rule_id": self.rule_id,
+            "state": self.state,
+            "severity": severity_name(self.severity),
+            "title": self.title,
+            "message": self.message,
+            "timestamp_ms": self.timestamp_ms,
+        });
+        serde_json::to_vec(&value).unwrap_or_default()
+    }
+}
+
+fn severity_name(severity: EventSeverity) -> &'static str {
+    match severity {
+        EventSeverity::Info => "info",
+        EventSeverity::Notice => "notice",
+        EventSeverity::Warning => "warning",
+        EventSeverity::Critical => "critical",
+    }
+}
+
+fn parse_severity(value: &str) -> EventSeverity {
+    match value {
+        "critical" => EventSeverity::Critical,
+        "warning" => EventSeverity::Warning,
+        "notice" => EventSeverity::Notice,
+        _ => EventSeverity::Info,
+    }
+}
+
+/// Destination with path and query removed, safe to store in the outbox.
+pub fn sanitized_destination(url: &str) -> String {
+    match Destination::parse(url) {
+        Ok(destination) => format!(
+            "{}://{}:{}",
+            match destination.scheme {
+                Scheme::Http => "http",
+                Scheme::Https => "https",
+            },
+            destination.host,
+            destination.port
+        ),
+        Err(_) => "invalid".into(),
+    }
+}
+
+/// Deliver notifications for alert events not yet seen in this process.
+///
+/// Returns the events handled in this pass. `seen` is bounded by the caller's
+/// 24-hour scan window.
+pub fn deliver_once(
+    storage: &super::storage::FleetStorage,
+    notifier: &mut Notifier,
+    seen: &mut HashSet<(i64, bool)>,
+    now: u64,
+) -> Vec<(i64, DeliveryOutcome)> {
+    let events = storage
+        .recent_alert_events(now.saturating_sub(24 * 60 * 60 * 1000), 1_000)
+        .unwrap_or_default();
+    let mut handled = Vec::new();
+    for event in events {
+        let recovered = event.ended_at_ms.is_some();
+        if !seen.insert((event.id, recovered)) {
+            continue;
+        }
+        let notification = Notification {
+            id: format!(
+                "alert-{}-{}",
+                event.id,
+                if recovered { "recovered" } else { "firing" }
+            ),
+            alert_event_id: event.id,
+            host_id: event.host_id.clone(),
+            rule_id: event.rule_id.clone(),
+            state: if recovered { "recovered" } else { "firing" }.into(),
+            severity: parse_severity(&event.severity),
+            title: if recovered {
+                "Alert recovered".into()
+            } else {
+                "Alert firing".into()
+            },
+            message: event.message.clone(),
+            timestamp_ms: now,
+        };
+        let outcome = notifier.deliver(&notification);
+        let attempts = match &outcome {
+            DeliveryOutcome::Delivered { attempts, .. }
+            | DeliveryOutcome::Failed { attempts, .. } => *attempts,
+            _ => 0,
+        };
+        let error = match &outcome {
+            DeliveryOutcome::Failed { error, .. } => Some(error.clone()),
+            _ => None,
+        };
+        let destination = notifier
+            .config()
+            .webhook_url
+            .as_deref()
+            .map(sanitized_destination)
+            .unwrap_or_default();
+        let _ = storage.record_notification(
+            event.id,
+            "webhook",
+            &destination,
+            &String::from_utf8_lossy(&notification.payload()),
+            outcome.status(),
+            attempts,
+            error.as_deref(),
+            now,
+        );
+        handled.push((event.id, outcome));
+    }
+    handled
+}
+
+/// Background delivery loop. Bounded by a 24-hour scan, a notifier rate limit
+/// and a stop flag shared with the collector.
+pub fn notification_loop(
+    storage: std::sync::Arc<super::storage::FleetStorage>,
+    config: NotificationConfig,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::Ordering;
+    let mut notifier = Notifier::new(config);
+    let mut seen = HashSet::new();
+    // Historical events are marked as seen so a restart cannot produce a
+    // notification storm for old alerts.
+    if let Ok(events) = storage.recent_alert_events(0, 10_000) {
+        for event in events {
+            seen.insert((event.id, event.ended_at_ms.is_some()));
+        }
+    }
+    while !stop.load(Ordering::SeqCst) {
+        let _ = deliver_once(
+            &storage,
+            &mut notifier,
+            &mut seen,
+            super::protocol::now_ms(),
+        );
+        for _ in 0..20 {
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// Delivery result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryOutcome {
+    Disabled,
+    Delivered { status: u16, attempts: u32 },
+    Deduplicated,
+    RateLimited,
+    BelowSeverity,
+    Failed { error: String, attempts: u32 },
+}
+
+impl DeliveryOutcome {
+    pub fn status(&self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Delivered { .. } => "delivered",
+            Self::Deduplicated => "deduplicated",
+            Self::RateLimited => "rate_limited",
+            Self::BelowSeverity => "below_severity",
+            Self::Failed { .. } => "failed",
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum NotificationError {
+    #[error("destination {0:?} is invalid: {1}")]
+    InvalidDestination(String, String),
+    #[error("secret file {0} could not be read: {1}")]
+    SecretRead(String, std::io::Error),
+    #[error("secret file {0} has insecure permissions {1:o}; expected 0600")]
+    SecretPermissions(String, u32),
+    #[error("connection failed: {0}")]
+    Connect(String),
+    #[error("request failed: {0}")]
+    Io(String),
+    #[error("TLS failed: {0}")]
+    Tls(String),
+}
+
+/// Notifier with bounded deduplication and rate limiting.
+pub struct Notifier {
+    config: NotificationConfig,
+    delivered: HashSet<String>,
+    delivered_order: VecDeque<String>,
+    sent_at: VecDeque<Instant>,
+}
+
+impl Notifier {
+    pub fn new(config: NotificationConfig) -> Self {
+        Self {
+            config,
+            delivered: HashSet::new(),
+            delivered_order: VecDeque::new(),
+            sent_at: VecDeque::new(),
+        }
+    }
+
+    pub fn config(&self) -> &NotificationConfig {
+        &self.config
+    }
+
+    /// Deliver one notification.
+    pub fn deliver(&mut self, notification: &Notification) -> DeliveryOutcome {
+        if !self.config.enabled {
+            return DeliveryOutcome::Disabled;
+        }
+        if notification.severity < self.config.min_severity {
+            return DeliveryOutcome::BelowSeverity;
+        }
+        if self.delivered.contains(&notification.id) {
+            return DeliveryOutcome::Deduplicated;
+        }
+        let now = Instant::now();
+        while self
+            .sent_at
+            .front()
+            .is_some_and(|sent| now.duration_since(*sent) >= Duration::from_secs(60))
+        {
+            self.sent_at.pop_front();
+        }
+        if self.sent_at.len() >= self.config.rate_limit_per_minute as usize {
+            return DeliveryOutcome::RateLimited;
+        }
+        let payload = notification.payload();
+        if payload.len() > MAX_PAYLOAD_BYTES {
+            return DeliveryOutcome::Failed {
+                error: "payload exceeds the size limit".into(),
+                attempts: 0,
+            };
+        }
+        self.sent_at.push_back(now);
+        let mut last_error = String::new();
+        for attempt in 1..=self.config.max_attempts {
+            match send_once(&self.config, &payload) {
+                Ok(status) => {
+                    self.remember(notification.id.clone());
+                    return DeliveryOutcome::Delivered {
+                        status,
+                        attempts: attempt,
+                    };
+                }
+                Err(error) => {
+                    last_error = error.to_string();
+                    if attempt < self.config.max_attempts {
+                        std::thread::sleep(Duration::from_millis(
+                            self.config.retry_backoff_ms.saturating_mul(attempt as u64),
+                        ));
+                    }
+                }
+            }
+        }
+        DeliveryOutcome::Failed {
+            error: last_error,
+            attempts: self.config.max_attempts,
+        }
+    }
+
+    fn remember(&mut self, id: String) {
+        if !self.delivered.insert(id.clone()) {
+            return;
+        }
+        self.delivered_order.push_back(id);
+        while self.delivered_order.len() > MAX_DEDUP {
+            if let Some(oldest) = self.delivered_order.pop_front() {
+                self.delivered.remove(&oldest);
+            }
+        }
+        while self.sent_at.len() > MAX_RATE_ENTRIES {
+            self.sent_at.pop_front();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scheme {
+    Http,
+    Https,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Destination {
+    scheme: Scheme,
+    host: String,
+    port: u16,
+    path: String,
+}
+
+impl Destination {
+    fn parse(url: &str) -> Result<Self, NotificationError> {
+        let (scheme, rest) = if let Some(rest) = url.strip_prefix("https://") {
+            (Scheme::Https, rest)
+        } else if let Some(rest) = url.strip_prefix("http://") {
+            (Scheme::Http, rest)
+        } else {
+            return Err(NotificationError::InvalidDestination(
+                url.into(),
+                "scheme must be http or https".into(),
+            ));
+        };
+        if rest.contains('@') {
+            return Err(NotificationError::InvalidDestination(
+                url.into(),
+                "credentials in URLs are not accepted".into(),
+            ));
+        }
+        let (authority, path) = match rest.find('/') {
+            Some(index) => (&rest[..index], &rest[index..]),
+            None => (rest, "/"),
+        };
+        if authority.is_empty() || authority.len() > 253 {
+            return Err(NotificationError::InvalidDestination(
+                url.into(),
+                "host is empty".into(),
+            ));
+        }
+        let (host, port) = if let Some((host, port)) = authority.rsplit_once(':') {
+            let port = port.parse().map_err(|_| {
+                NotificationError::InvalidDestination(url.into(), "invalid port".into())
+            })?;
+            (host, port)
+        } else {
+            (authority, if scheme == Scheme::Https { 443 } else { 80 })
+        };
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))
+        {
+            return Err(NotificationError::InvalidDestination(
+                url.into(),
+                "host contains unsupported characters".into(),
+            ));
+        }
+        if path.len() > 1024 || path.contains('\r') || path.contains('\n') {
+            return Err(NotificationError::InvalidDestination(
+                url.into(),
+                "path is invalid".into(),
+            ));
+        }
+        Ok(Self {
+            scheme,
+            host: host.to_string(),
+            port,
+            path: path.to_string(),
+        })
+    }
+
+    fn is_loopback(&self) -> bool {
+        let host = self.host.trim_matches(|c| c == '[' || c == ']');
+        host == "localhost" || host == "127.0.0.1" || host == "::1"
+    }
+}
+
+fn send_once(config: &NotificationConfig, payload: &[u8]) -> Result<u16, NotificationError> {
+    let url = config.webhook_url.as_deref().ok_or_else(|| {
+        NotificationError::InvalidDestination(String::new(), "missing URL".into())
+    })?;
+    let destination = Destination::parse(url)?;
+    let secret = match &config.secret_file {
+        Some(path) => Some(read_secret(path)?),
+        None => None,
+    };
+    let timeout = Duration::from_millis(config.timeout_ms);
+    let socket_address = format!("{}:{}", destination.host, destination.port)
+        .to_socket_addrs()
+        .map_err(|error| NotificationError::Connect(error.to_string()))?
+        .next()
+        .ok_or_else(|| NotificationError::Connect("no address resolved".into()))?;
+    let stream = TcpStream::connect_timeout(&socket_address, timeout)
+        .map_err(|error| NotificationError::Connect(error.to_string()))?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|_| stream.set_write_timeout(Some(timeout)))
+        .map_err(|error| NotificationError::Io(error.to_string()))?;
+
+    let mut request = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: HardwareScope-collector\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        destination.path,
+        destination.host,
+        payload.len()
+    );
+    if let Some(secret) = secret {
+        request.push_str(&format!("X-HardwareScope-Secret: {secret}\r\n"));
+    }
+    request.push_str("\r\n");
+    let mut bytes = request.into_bytes();
+    bytes.extend_from_slice(payload);
+
+    match destination.scheme {
+        Scheme::Http => {
+            let mut stream = stream;
+            stream
+                .write_all(&bytes)
+                .map_err(|error| NotificationError::Io(error.to_string()))?;
+            read_status(&mut stream)
+        }
+        Scheme::Https => {
+            let tls = super::service_health::system_tls_config(&destination.host)
+                .map_err(|error| NotificationError::Tls(error.to_string()))?;
+            let server_name = rustls::pki_types::ServerName::try_from(destination.host.clone())
+                .map_err(|_| NotificationError::Tls("invalid server name".into()))?;
+            let connection = rustls::ClientConnection::new(tls, server_name)
+                .map_err(|error| NotificationError::Tls(error.to_string()))?;
+            let mut stream = rustls::StreamOwned::new(connection, stream);
+            stream
+                .write_all(&bytes)
+                .map_err(|error| NotificationError::Io(error.to_string()))?;
+            stream
+                .flush()
+                .map_err(|error| NotificationError::Io(error.to_string()))?;
+            read_status(&mut stream)
+        }
+    }
+}
+
+fn read_secret(path: &Path) -> Result<String, NotificationError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| NotificationError::SecretRead(path.display().to_string(), error))?;
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return Err(NotificationError::SecretPermissions(
+                path.display().to_string(),
+                mode,
+            ));
+        }
+    }
+    let secret = std::fs::read_to_string(path)
+        .map_err(|error| NotificationError::SecretRead(path.display().to_string(), error))?;
+    let secret = secret.trim().to_string();
+    if secret.is_empty() || secret.len() > 512 || secret.contains('\r') || secret.contains('\n') {
+        return Err(NotificationError::SecretRead(
+            path.display().to_string(),
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "secret is empty or malformed",
+            ),
+        ));
+    }
+    Ok(secret)
+}
+
+fn read_status<R: Read>(reader: &mut R) -> Result<u16, NotificationError> {
+    let mut header = Vec::new();
+    let mut buffer = [0u8; 512];
+    while header.len() < 8 * 1024 {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| NotificationError::Io(error.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        header.extend_from_slice(&buffer[..read]);
+        if header.windows(4).any(|window| window == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&header);
+    let line = text.lines().next().unwrap_or_default();
+    let status = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| NotificationError::Io("invalid HTTP status line".into()))?;
+    if !(200..300).contains(&status) {
+        return Err(NotificationError::Io(format!(
+            "webhook returned HTTP {status}"
+        )));
+    }
+    Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::mpsc::{Receiver, channel};
+
+    fn notification(id: &str) -> Notification {
+        Notification {
+            id: id.into(),
+            alert_event_id: 1,
+            host_id: "h_0123456789abcdef0123456789abcdef".into(),
+            rule_id: "r_1".into(),
+            state: "firing".into(),
+            severity: EventSeverity::Warning,
+            title: "High CPU".into(),
+            message: "cpu.utilization is 95".into(),
+            timestamp_ms: 1_000,
+        }
+    }
+
+    /// Minimal local webhook. `responses` are returned in order.
+    fn webhook(responses: Vec<&'static str>) -> (String, Receiver<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                loop {
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&buffer[..read]);
+                    if let Some(position) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&request[..position]).to_string();
+                        let length = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("Content-Length: "))
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        while request.len() < position + 4 + length {
+                            let read = stream.read(&mut buffer).unwrap_or(0);
+                            if read == 0 {
+                                break;
+                            }
+                            request.extend_from_slice(&buffer[..read]);
+                        }
+                        break;
+                    }
+                }
+                let _ = sender.send(request);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        (address, receiver)
+    }
+
+    fn config(address: &str) -> NotificationConfig {
+        NotificationConfig {
+            enabled: true,
+            webhook_url: Some(format!("http://{address}/hook")),
+            timeout_ms: 2_000,
+            max_attempts: 3,
+            retry_backoff_ms: 1,
+            ..NotificationConfig::default()
+        }
+    }
+
+    #[test]
+    fn delivers_bounded_json_payload() {
+        let (address, requests) = webhook(vec!["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"]);
+        let mut notifier = Notifier::new(config(&address));
+        let outcome = notifier.deliver(&notification("alert-1-firing"));
+        assert!(
+            matches!(
+                outcome,
+                DeliveryOutcome::Delivered {
+                    status: 200,
+                    attempts: 1
+                }
+            ),
+            "{outcome:?}"
+        );
+        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        let text = String::from_utf8_lossy(&request);
+        assert!(text.starts_with("POST /hook HTTP/1.1"));
+        assert!(text.contains("hardwarescope.notification"));
+        assert!(text.contains("alert-1-firing"));
+        assert!(!text.contains("host_key"));
+    }
+
+    #[test]
+    fn retries_then_succeeds_and_reports_failure() {
+        let (address, _requests) =
+            webhook(vec!["HTTP/1.1 500 Oops\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n"]);
+        let mut notifier = Notifier::new(config(&address));
+        let outcome = notifier.deliver(&notification("alert-2-firing"));
+        assert!(
+            matches!(outcome, DeliveryOutcome::Delivered { attempts: 2, .. }),
+            "{outcome:?}"
+        );
+
+        let (address, _requests) = webhook(vec!["HTTP/1.1 500 Oops\r\n\r\n"; 3]);
+        let mut notifier = Notifier::new(config(&address));
+        let outcome = notifier.deliver(&notification("alert-3-firing"));
+        assert!(
+            matches!(outcome, DeliveryOutcome::Failed { attempts: 3, .. }),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn deduplicates_and_rate_limits() {
+        let (address, _requests) = webhook(vec!["HTTP/1.1 200 OK\r\n\r\n"; 2]);
+        let mut settings = config(&address);
+        settings.rate_limit_per_minute = 2;
+        let mut notifier = Notifier::new(settings);
+        assert!(matches!(
+            notifier.deliver(&notification("a")),
+            DeliveryOutcome::Delivered { .. }
+        ));
+        assert_eq!(
+            notifier.deliver(&notification("a")),
+            DeliveryOutcome::Deduplicated
+        );
+        assert!(matches!(
+            notifier.deliver(&notification("b")),
+            DeliveryOutcome::Delivered { .. }
+        ));
+        assert_eq!(
+            notifier.deliver(&notification("c")),
+            DeliveryOutcome::RateLimited
+        );
+    }
+
+    #[test]
+    fn disabled_and_low_severity_never_contact_the_network() {
+        let mut notifier = Notifier::new(NotificationConfig::default());
+        assert_eq!(
+            notifier.deliver(&notification("a")),
+            DeliveryOutcome::Disabled
+        );
+
+        let (address, _requests) = webhook(vec![]);
+        let mut settings = config(&address);
+        settings.min_severity = EventSeverity::Critical;
+        let mut notifier = Notifier::new(settings);
+        assert_eq!(
+            notifier.deliver(&notification("a")),
+            DeliveryOutcome::BelowSeverity
+        );
+        assert!(matches!(
+            notifier.deliver(&Notification {
+                severity: EventSeverity::Critical,
+                ..notification("b")
+            }),
+            DeliveryOutcome::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn insecure_remote_http_is_rejected_unless_explicitly_allowed() {
+        let mut settings = NotificationConfig {
+            enabled: true,
+            webhook_url: Some("http://example.com/hook".into()),
+            ..NotificationConfig::default()
+        };
+        assert!(settings.validate().is_err());
+        settings.allow_insecure_http = true;
+        assert!(settings.validate().is_ok());
+        settings.webhook_url = Some("https://example.com/hook".into());
+        settings.allow_insecure_http = false;
+        assert!(settings.validate().is_ok());
+        settings.webhook_url = Some("ftp://example.com".into());
+        assert!(settings.validate().is_err());
+    }
+
+    #[test]
+    fn alert_events_are_delivered_once_with_recorded_status() {
+        use hardwarescope_fleet_test_support::*;
+        let storage = storage_with_alert(1_000);
+        let (address, requests) =
+            webhook(vec!["HTTP/1.1 200 OK\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n"]);
+        let mut notifier = Notifier::new(config(&address));
+        let mut seen = HashSet::new();
+        let handled = deliver_once(&storage, &mut notifier, &mut seen, 2_000);
+        assert_eq!(handled.len(), 1);
+        assert!(matches!(handled[0].1, DeliveryOutcome::Delivered { .. }));
+        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        let text = String::from_utf8_lossy(&request);
+        assert!(text.contains("Alert firing"));
+        // Repeating the scan does not deliver again.
+        assert!(deliver_once(&storage, &mut notifier, &mut seen, 3_000).is_empty());
+        let history = storage.notification_history(10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].status, "delivered");
+        assert!(!history[0].destination.contains("/hook"));
+
+        // Recovery is a separate notification for the same event.
+        storage.close_alert_event(1, 12.0, 4_000).unwrap();
+        let handled = deliver_once(&storage, &mut notifier, &mut seen, 5_000);
+        assert_eq!(handled.len(), 1);
+        let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(String::from_utf8_lossy(&request).contains("Alert recovered"));
+        assert_eq!(storage.notification_history(10).unwrap().len(), 2);
+    }
+
+    /// Small local helpers for the notification integration test.
+    mod hardwarescope_fleet_test_support {
+        use super::super::*;
+        use crate::fleet::alerts::{AlertRule, AlertScope, Comparison, Evidence};
+        use crate::fleet::protocol::HostRegistration;
+        use crate::fleet::storage::FleetStorage;
+
+        pub fn storage_with_alert(now: u64) -> FleetStorage {
+            let storage = FleetStorage::in_memory().unwrap();
+            let host_id = "h_0123456789abcdef0123456789abcdef";
+            storage
+                .upsert_host(
+                    &HostRegistration {
+                        display_name: "host".into(),
+                        ..Default::default()
+                    },
+                    host_id,
+                    1,
+                    now,
+                )
+                .unwrap();
+            let rule = AlertRule {
+                rule_id: "r_1".into(),
+                name: "High CPU".into(),
+                enabled: true,
+                scope: AlertScope::All,
+                metric: "cpu.utilization".into(),
+                comparison: Comparison::Above,
+                threshold: 80.0,
+                min_duration_ms: 0,
+                hysteresis: 5.0,
+                cooldown_ms: 0,
+                severity: EventSeverity::Warning,
+                description: String::new(),
+            };
+            storage.save_alert_rule(&rule).unwrap();
+            let evidence = Evidence {
+                metric: "cpu.utilization".into(),
+                value: 95.0,
+                threshold: 80.0,
+                comparison: Comparison::Above,
+                breached_since_ms: now,
+                evaluated_at_ms: now,
+                samples: vec![95.0],
+            };
+            storage
+                .open_alert_event(&rule, host_id, &evidence, now)
+                .unwrap();
+            storage
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_file_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("secret");
+        std::fs::write(&path, "top-secret\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            read_secret(&path),
+            Err(NotificationError::SecretPermissions(..))
+        ));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(read_secret(&path).unwrap(), "top-secret");
+    }
+}

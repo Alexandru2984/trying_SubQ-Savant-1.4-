@@ -9,5 +9,16 @@
   "max_storage_bytes": 10737418240,
   "availability_delayed_ms": 15000,
   "availability_offline_ms": 60000,
-  "enrollment_token_ttl_ms": 900000
+  "enrollment_token_ttl_ms": 900000,
+  "notifications": {
+    "enabled": false,
+    "webhook_url": null,
+    "secret_file": null,
+    "timeout_ms": 5000,
+    "max_attempts": 3,
+    "rate_limit_per_minute": 30,
+    "retry_backoff_ms": 500,
+    "min_severity": "warning",
+    "allow_insecure_http": false
+  }
 }

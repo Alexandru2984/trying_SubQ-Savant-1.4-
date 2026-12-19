@@ -23,6 +23,7 @@ pub mod crypto;
 pub mod docker;
 pub mod evidence;
 pub mod identity;
+pub mod notify;
 pub mod protocol;
 pub mod report;
 pub mod service_health;

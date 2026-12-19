@@ -18,6 +18,11 @@
 - GPUI Infrastructure workspace (`Page::Fleet`) reading the collector database
   read-only, with host totals, availability, alerts, events, containers,
   services and checks; explicit error state when no database is configured.
+- Per-host remote investigation in the Infrastructure workspace: metric
+  selection, interactive chart, anomaly list, timeline anchoring,
+  before/during/after statistics, step replay and verified evidence export.
+- Optional bounded webhook notifications for fleet alerts, disabled by
+  default, with dedup, rate limiting, retries, recorded status and test CLI.
 - `deploy/` example agent/collector configuration and least-privilege systemd
   units.
 - Documentation: `distributed-monitoring.md`, `telemetry-protocol.md`,
@@ -81,14 +86,14 @@ the documented limitations below.
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     615 passed, 0 failed
-  binary:       88 passed, 0 failed
-  integration:  13 passed, 0 failed
-  total:       716 passed, 0 failed
+  library:     622 passed, 0 failed
+  binary:       92 passed, 0 failed
+  integration:  14 passed, 0 failed
+  total:       728 passed, 0 failed
 GitHub Actions CI                                 passed (run 50476673719, commit 4796873)
 ```
 
-The 0.8.0 baseline had 612 tests. This tree adds 104.
+The 0.8.0 baseline had 612 tests. This tree adds 116.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host
@@ -100,9 +105,11 @@ fire/recovery.
 
 - One collector instance, no HA/replication.
 - Clock quality is not yet negotiated; correlation reports it as unknown.
-- The desktop Infrastructure page is read-only; remote replay and a full
-  remote benchmark workflow are not implemented.
-- Notification outbox schema exists, but no external delivery channel is
+- The desktop Infrastructure page is read-only. It now supports per-host remote
+  investigation with metric charts, anomalies, timeline anchoring,
+  before/during/after comparison, step replay and evidence export; timed
+  playback and remote benchmark execution are not implemented.
+- Notification delivery is optional and webhook-only; no email channel is
   implemented.
 - Docker restart counts need inspect (which exposes environment data) and are
   therefore absent.

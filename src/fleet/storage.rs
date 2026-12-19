@@ -1001,6 +1001,53 @@ impl FleetStorage {
             .map_err(FleetStorageError::from)
     }
 
+    /// Distinct metric names stored for one host.
+    pub fn metric_names(&self, host_id: &str) -> Result<Vec<String>, FleetStorageError> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT metric FROM samples WHERE host_id = ?1 ORDER BY metric LIMIT 4096",
+        )?;
+        let rows = statement.query_map(params![host_id], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(FleetStorageError::from)
+    }
+
+    /// Stored anomaly observations for one host in a range.
+    pub fn anomalies(
+        &self,
+        host_id: &str,
+        from_ms: u64,
+        to_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<AnomalyRow>, FleetStorageError> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT metric, timestamp_ms, value, expected, deviation, method
+             FROM anomalies WHERE host_id = ?1 AND timestamp_ms BETWEEN ?2 AND ?3
+             ORDER BY timestamp_ms DESC LIMIT ?4",
+        )?;
+        let rows = statement.query_map(
+            params![
+                host_id,
+                from_ms as i64,
+                to_ms as i64,
+                limit.clamp(1, 10_000)
+            ],
+            |row| {
+                Ok(AnomalyRow {
+                    metric: row.get(0)?,
+                    timestamp_ms: row.get::<_, i64>(1)? as u64,
+                    value: row.get(2)?,
+                    expected: row.get(3)?,
+                    deviation: row.get(4)?,
+                    method: row.get(5)?,
+                })
+            },
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(FleetStorageError::from)
+    }
+
     /// Recent events for one host.
     pub fn events(
         &self,
@@ -1500,6 +1547,88 @@ impl FleetStorage {
             .map_err(FleetStorageError::from)
     }
 
+    /// Recent alert events across all hosts (for notification delivery).
+    pub fn recent_alert_events(
+        &self,
+        since_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<super::alerts::AlertEventRow>, FleetStorageError> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT id, rule_id, host_id, severity, started_at_ms, ended_at_ms, value,
+                    threshold, message, acknowledged_at_ms, silenced_until_ms
+             FROM alert_events WHERE started_at_ms >= ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(
+            params![since_ms as i64, limit.clamp(1, 10_000)],
+            read_alert_event,
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(FleetStorageError::from)
+    }
+
+    /// Record one notification delivery attempt.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_notification(
+        &self,
+        alert_event_id: i64,
+        channel: &str,
+        destination: &str,
+        payload: &str,
+        status: &str,
+        attempts: u32,
+        error: Option<&str>,
+        now: u64,
+    ) -> Result<i64, FleetStorageError> {
+        let connection = self.connection();
+        connection.execute(
+            "INSERT INTO notification_outbox
+                (alert_event_id, channel, destination, payload, status, attempts,
+                 created_at_ms, last_attempt_ms, error)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8)",
+            params![
+                alert_event_id,
+                channel,
+                destination,
+                payload,
+                status,
+                attempts as i64,
+                now as i64,
+                error
+            ],
+        )?;
+        Ok(connection.last_insert_rowid())
+    }
+
+    /// Bounded notification history.
+    pub fn notification_history(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<NotificationRow>, FleetStorageError> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT id, alert_event_id, channel, destination, status, attempts,
+                    created_at_ms, last_attempt_ms, error
+             FROM notification_outbox ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit.clamp(1, 10_000)], |row| {
+            Ok(NotificationRow {
+                id: row.get(0)?,
+                alert_event_id: row.get(1)?,
+                channel: row.get(2)?,
+                destination: row.get(3)?,
+                status: row.get(4)?,
+                attempts: row.get::<_, i64>(5)? as u32,
+                created_at_ms: row.get::<_, i64>(6)? as u64,
+                last_attempt_ms: row.get::<_, Option<i64>>(7)?.map(|value| value as u64),
+                error: row.get(8)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(FleetStorageError::from)
+    }
+
     /// Count alert events for one host inside a time range.
     pub fn alert_count_range(
         &self,
@@ -1573,6 +1702,31 @@ pub struct MetricSummaryRow {
     pub mean: Option<f64>,
     pub min: Option<f64>,
     pub max: Option<f64>,
+}
+
+/// Stored notification delivery attempt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotificationRow {
+    pub id: i64,
+    pub alert_event_id: i64,
+    pub channel: String,
+    pub destination: String,
+    pub status: String,
+    pub attempts: u32,
+    pub created_at_ms: u64,
+    pub last_attempt_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// Stored anomaly observation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnomalyRow {
+    pub metric: String,
+    pub timestamp_ms: u64,
+    pub value: f64,
+    pub expected: f64,
+    pub deviation: f64,
+    pub method: String,
 }
 
 /// Stored container state.

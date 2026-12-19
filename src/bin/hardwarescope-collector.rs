@@ -77,6 +77,31 @@ enum Command {
         #[command(subcommand)]
         command: ReportCommand,
     },
+    /// Notification delivery diagnostics.
+    Notifications {
+        #[command(subcommand)]
+        command: NotificationsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum NotificationsCommand {
+    /// Send one test notification through the configured webhook.
+    Test {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
+        #[arg(long, default_value = "HardwareScope test notification")]
+        message: String,
+    },
+    /// Show recorded delivery attempts.
+    History {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -795,6 +820,67 @@ fn run(arguments: Arguments) -> Result<(), String> {
                     println!("{}", report.to_json());
                 } else {
                     print!("{}", report.to_text());
+                }
+            }
+        },
+        Command::Notifications { command } => match command {
+            NotificationsCommand::Test { config, message } => {
+                let loaded = load_config(&config)?;
+                if !loaded.notifications.enabled {
+                    return Err("notifications are disabled in this configuration".into());
+                }
+                let mut notifier =
+                    hardwarescope::fleet::notify::Notifier::new(loaded.notifications);
+                let notification = hardwarescope::fleet::notify::Notification {
+                    id: format!("test-{}", now_ms()),
+                    alert_event_id: 0,
+                    host_id: "test".into(),
+                    rule_id: "test".into(),
+                    state: "test".into(),
+                    severity: EventSeverity::Warning,
+                    title: "HardwareScope test notification".into(),
+                    message,
+                    timestamp_ms: now_ms(),
+                };
+                let outcome = notifier.deliver(&notification);
+                println!("{outcome:?}");
+                if matches!(
+                    outcome,
+                    hardwarescope::fleet::notify::DeliveryOutcome::Failed { .. }
+                ) {
+                    return Err("test notification could not be delivered".into());
+                }
+            }
+            NotificationsCommand::History {
+                config,
+                limit,
+                json,
+            } => {
+                let loaded = load_config(&config)?;
+                let storage = open_storage(&loaded)?;
+                let history = storage
+                    .notification_history(limit)
+                    .map_err(|error| error.to_string())?;
+                if json {
+                    let rows: Vec<_> = history
+                        .iter()
+                        .map(|row| {
+                            serde_json::json!({
+                                "id": row.id, "alert_event_id": row.alert_event_id,
+                                "channel": row.channel, "destination": row.destination,
+                                "status": row.status, "attempts": row.attempts,
+                                "created_at_ms": row.created_at_ms, "error": row.error,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&rows).unwrap());
+                } else {
+                    for row in history {
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}",
+                            row.id, row.status, row.channel, row.destination, row.attempts
+                        );
+                    }
                 }
             }
         },

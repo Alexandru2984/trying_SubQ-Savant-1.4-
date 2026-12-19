@@ -14,7 +14,7 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | Toolchain | Rust 1.100.0, edition 2024 |
 | GUI | GPUI 0.3.0 behind the default `desktop` feature |
 | Platform | Linux (desktop and headless) |
-| Local suite | 716 tests: 615 library, 88 binary, 13 integration; zero failures |
+| Local suite | 728 tests: 622 library, 92 binary, 14 integration; zero failures |
 | Lints | `cargo clippy --locked --all-targets -- -D warnings` passed |
 | CI | GitHub Actions run `50476673719` passed (Linux build and tests) |
 
@@ -37,9 +37,10 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | systemd monitoring (read-only) | Done | Opt-in selected units, bounded `systemctl show`, no shell | Uses a subprocess |
 | Service health checks | Done | HTTP/HTTPS/TCP, no redirects, bounded body | No arbitrary URL fetching |
 | Fleet GPUI workspace | Done | `Page::Fleet`, read-only `fleet.db`, GPUI navigation test | Read-only; no remote replay |
-| Remote investigation | Partial | Events, alerts, services, containers, checks visible per host | Full remote replay/benchmark workspace not implemented |
+| Remote investigation | Done with documented limit | `Page::Fleet` per-host investigation: metric chart, anomalies, timeline anchoring, before/during/after exact stats, step replay, verified evidence export; source host id kept explicit | Timed playback and remote benchmark execution are not implemented |
 | Cross-host correlation | Done (library) | `src/fleet/correlate.rs` with evidence classes and tests | Not yet surfaced as a desktop page |
-| Configurable alerting | Done | Rules, duration, hysteresis, cooldown, dedup, ack, silence, maintenance | Notifications not delivered |
+| Configurable alerting | Done | Rules, duration, hysteresis, cooldown, dedup, ack, silence, maintenance | Evidence-based severity only |
+| Notification delivery | Done (optional) | Bounded webhook notifier, dedup, rate limit, retries, outbox history, test CLI, disabled by default | One generic webhook channel; no email |
 | Multi-host evidence bundles | Done | Section hashes, manifest digest, bounded import, tamper tests | Integrity is not authentication |
 | Capacity reports | Done | `src/fleet/report.rs`, explicit limitations | Informational only |
 | Local multi-host simulation | Done | `tests/fleet_integration.rs`: real TLS, multiple agents, restart, revocation, duplicates, spool | Simulated hosts on one machine |
