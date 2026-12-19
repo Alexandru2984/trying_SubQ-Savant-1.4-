@@ -17,7 +17,7 @@ use super::protocol::{
 };
 
 /// Schema version for `fleet.db`.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 /// Maximum hosts in a single listing page.
 pub const MAX_HOSTS: u32 = 10_000;
 /// Maximum samples returned by one query.
@@ -250,6 +250,9 @@ impl FleetStorage {
         let transaction = connection.transaction()?;
         if version < 1 {
             transaction.execute_batch(SCHEMA_V1)?;
+        }
+        if version < 2 {
+            transaction.execute_batch(SCHEMA_V2)?;
         }
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
@@ -510,6 +513,7 @@ impl FleetStorage {
             "alert_state",
             "alert_events",
             "infrastructure_events",
+            "benchmark_requests",
         ] {
             transaction.execute(
                 &format!("DELETE FROM {table} WHERE host_id = ?1"),
@@ -1739,6 +1743,154 @@ impl FleetStorage {
     }
 }
 
+impl FleetStorage {
+    /// Store a benchmark request queued by an authorized collector client.
+    /// The agent still needs a local-owner grant before it can run.
+    pub fn enqueue_benchmark_request(
+        &self,
+        host_id: &str,
+        job: &super::protocol::BenchmarkJob,
+    ) -> Result<bool, FleetStorageError> {
+        job.validate()
+            .map_err(|error| FleetStorageError::InvalidData(error.to_string()))?;
+        let connection = self.connection();
+        let changed = connection.execute(
+            "INSERT OR IGNORE INTO benchmark_requests
+                (request_id, host_id, workload, duration_ms, threads, storage_file_bytes,
+                 nonce, issued_at_ms, expires_at_ms, status)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending')",
+            params![
+                job.request_id,
+                host_id,
+                job.workload,
+                job.duration_ms as i64,
+                job.threads as i64,
+                job.storage_file_bytes as i64,
+                job.nonce,
+                job.issued_at_ms as i64,
+                job.expires_at_ms as i64,
+            ],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// Next pending, unexpired benchmark for one host.
+    pub fn pending_benchmark(
+        &self,
+        host_id: &str,
+        now: u64,
+    ) -> Result<Option<super::protocol::BenchmarkJob>, FleetStorageError> {
+        let connection = self.connection();
+        connection
+            .query_row(
+                "SELECT request_id, workload, duration_ms, threads, storage_file_bytes,
+                        issued_at_ms, expires_at_ms, nonce
+                 FROM benchmark_requests
+                 WHERE host_id = ?1 AND status = 'pending' AND expires_at_ms > ?2
+                 ORDER BY issued_at_ms LIMIT 1",
+                params![host_id, now as i64],
+                |row| {
+                    Ok(super::protocol::BenchmarkJob {
+                        request_id: row.get(0)?,
+                        workload: row.get(1)?,
+                        duration_ms: row.get::<_, i64>(2)? as u64,
+                        threads: row.get::<_, i64>(3)? as u32,
+                        storage_file_bytes: row.get::<_, i64>(4)? as u64,
+                        issued_at_ms: row.get::<_, i64>(5)? as u64,
+                        expires_at_ms: row.get::<_, i64>(6)? as u64,
+                        nonce: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(FleetStorageError::from)
+    }
+
+    /// Record an agent's benchmark outcome. Only a pending request for the
+    /// same host can be completed, so one host cannot finish another's job.
+    pub fn complete_benchmark_request(
+        &self,
+        request_id: &str,
+        host_id: &str,
+        status: &str,
+        result_json: Option<&str>,
+        error: Option<&str>,
+        now: u64,
+    ) -> Result<bool, FleetStorageError> {
+        if !matches!(status, "completed" | "failed" | "rejected" | "cancelled") {
+            return Err(FleetStorageError::InvalidData(
+                "invalid benchmark status".into(),
+            ));
+        }
+        let connection = self.connection();
+        let changed = connection.execute(
+            "UPDATE benchmark_requests
+             SET status = ?3, result_json = ?4, error = ?5, completed_at_ms = ?6
+             WHERE request_id = ?1 AND host_id = ?2 AND status = 'pending'",
+            params![request_id, host_id, status, result_json, error, now as i64],
+        )?;
+        Ok(changed == 1)
+    }
+
+    /// List queued and completed benchmark requests.
+    pub fn benchmark_requests(
+        &self,
+        host_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<BenchmarkRequestRow>, FleetStorageError> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT request_id, host_id, workload, duration_ms, threads, status,
+                    issued_at_ms, expires_at_ms, completed_at_ms, error
+             FROM benchmark_requests
+             WHERE (?1 IS NULL OR host_id = ?1)
+             ORDER BY issued_at_ms DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![host_id, limit.clamp(1, 10_000)], |row| {
+            Ok(BenchmarkRequestRow {
+                request_id: row.get(0)?,
+                host_id: row.get(1)?,
+                workload: row.get(2)?,
+                duration_ms: row.get::<_, i64>(3)? as u64,
+                threads: row.get::<_, i64>(4)? as u32,
+                status: row.get(5)?,
+                issued_at_ms: row.get::<_, i64>(6)? as u64,
+                expires_at_ms: row.get::<_, i64>(7)? as u64,
+                completed_at_ms: row.get::<_, Option<i64>>(8)?.map(|value| value as u64),
+                error: row.get(9)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(FleetStorageError::from)
+    }
+
+    /// Mark expired pending requests explicitly instead of leaving them
+    /// pending forever.
+    pub fn expire_benchmark_requests(&self, now: u64) -> Result<usize, FleetStorageError> {
+        let connection = self.connection();
+        Ok(connection.execute(
+            "UPDATE benchmark_requests SET status = 'expired', completed_at_ms = ?1
+             WHERE status = 'pending' AND expires_at_ms <= ?1",
+            params![now as i64],
+        )?)
+    }
+}
+
+/// Stored benchmark request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BenchmarkRequestRow {
+    pub request_id: String,
+    pub host_id: String,
+    pub workload: String,
+    pub duration_ms: u64,
+    pub threads: u32,
+    pub status: String,
+    pub issued_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub completed_at_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
 fn read_alert_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<super::alerts::AlertEventRow> {
     Ok(super::alerts::AlertEventRow {
         id: row.get(0)?,
@@ -2156,6 +2308,26 @@ CREATE TABLE notification_outbox (
 );
 "#;
 
+const SCHEMA_V2: &str = r#"
+CREATE TABLE benchmark_requests (
+    request_id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL REFERENCES hosts(host_id) ON DELETE CASCADE,
+    workload TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    threads INTEGER NOT NULL,
+    storage_file_bytes INTEGER NOT NULL DEFAULT 0,
+    nonce TEXT NOT NULL UNIQUE,
+    issued_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','completed','failed','rejected','cancelled','expired')),
+    result_json TEXT,
+    error TEXT,
+    completed_at_ms INTEGER
+);
+CREATE INDEX benchmark_requests_host ON benchmark_requests(host_id, status, issued_at_ms);
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2229,6 +2401,31 @@ mod tests {
         assert_eq!(storage.schema_version(), SCHEMA_VERSION);
         storage.integrity_check().unwrap();
         storage.migrate().unwrap();
+    }
+
+    #[test]
+    fn version_one_database_is_migrated_without_data_loss() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("fleet.db");
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            connection.execute_batch(SCHEMA_V1).unwrap();
+            connection.pragma_update(None, "user_version", 1).unwrap();
+            connection
+                .execute(
+                    "INSERT INTO hosts (host_id, display_name, enrolled_at_ms)
+                     VALUES (?1, 'legacy', 1000)",
+                    params![HOST_A],
+                )
+                .unwrap();
+        }
+        let storage = FleetStorage::open(&path).unwrap();
+        assert_eq!(storage.schema_version(), 2);
+        assert_eq!(
+            storage.host(HOST_A).unwrap().unwrap().display_name,
+            "legacy"
+        );
+        storage.integrity_check().unwrap();
     }
 
     #[test]
@@ -2323,6 +2520,72 @@ mod tests {
         storage.remove_host(HOST_A).unwrap();
         assert!(storage.query_samples(&query(HOST_A)).unwrap().is_empty());
         assert_eq!(storage.query_samples(&query(HOST_B)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn benchmark_requests_are_host_scoped_and_completed_once() {
+        use crate::fleet::protocol::BenchmarkJob;
+        let storage = FleetStorage::in_memory().unwrap();
+        add_host(&storage, HOST_A, "alpha");
+        add_host(&storage, HOST_B, "beta");
+        let now = now_ms();
+        let job = BenchmarkJob {
+            request_id: "req_1".into(),
+            workload: "cpu_integer".into(),
+            duration_ms: 200,
+            threads: 1,
+            storage_file_bytes: 0,
+            issued_at_ms: now,
+            expires_at_ms: now + 60_000,
+            nonce: "nonce_1".into(),
+        };
+        assert!(storage.enqueue_benchmark_request(HOST_A, &job).unwrap());
+        assert!(!storage.enqueue_benchmark_request(HOST_A, &job).unwrap());
+        assert_eq!(
+            storage.pending_benchmark(HOST_A, now).unwrap(),
+            Some(job.clone())
+        );
+        assert_eq!(storage.pending_benchmark(HOST_B, now).unwrap(), None);
+        // The wrong host cannot complete the request.
+        assert!(
+            !storage
+                .complete_benchmark_request("req_1", HOST_B, "completed", None, None, now + 1)
+                .unwrap()
+        );
+        assert!(
+            storage
+                .complete_benchmark_request("req_1", HOST_A, "completed", Some("{}"), None, now + 2)
+                .unwrap()
+        );
+        assert_eq!(storage.pending_benchmark(HOST_A, now).unwrap(), None);
+        assert!(
+            !storage
+                .complete_benchmark_request("req_1", HOST_A, "completed", None, None, now + 3)
+                .unwrap()
+        );
+        let rows = storage.benchmark_requests(Some(HOST_A), 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "completed");
+
+        // Expired requests are not handed out and can be marked expired.
+        let expired = BenchmarkJob {
+            request_id: "req_2".into(),
+            nonce: "nonce_2".into(),
+            issued_at_ms: now - 10_000,
+            expires_at_ms: now - 1,
+            ..job
+        };
+        storage.enqueue_benchmark_request(HOST_A, &expired).unwrap();
+        assert_eq!(storage.pending_benchmark(HOST_A, now).unwrap(), None);
+        assert!(storage.expire_benchmark_requests(now).unwrap() >= 1);
+        let rows = storage.benchmark_requests(Some(HOST_A), 10).unwrap();
+        assert_eq!(
+            rows.iter()
+                .find(|row| row.request_id == "req_2")
+                .unwrap()
+                .status,
+            "expired"
+        );
     }
 
     #[test]

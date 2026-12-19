@@ -67,6 +67,11 @@ database uses an independent schema version.
   lease (authoritative), informational lease metadata, a standby that does not bind the
   port until it acquires leadership, and failover that preserves the shared database and
   agent delivery. Documented locking and fencing limits; no quorum.
+- Local-owner-authorized remote benchmarks: the collector queues typed, bounded jobs; the
+  agent runs one only with an Ed25519 grant signed by a key held on the monitored host,
+  re-enforces local duration/thread/storage/workload limits, records used nonces and
+  submits a bounded result. There is no shell or service-management channel.
+- Collector schema v2 for benchmark requests, migrated transactionally from v1.
 - Clock quality negotiation: the agent reports OS clock discipline and the observed
   collector/agent offset in heartbeats; the collector stores it as bounded samples and
   correlation downgrades findings when time quality is insufficient.

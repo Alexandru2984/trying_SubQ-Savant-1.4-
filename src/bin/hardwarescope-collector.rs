@@ -9,7 +9,7 @@ use hardwarescope::fleet::alerts::{AlertRule, AlertScope, Comparison};
 use hardwarescope::fleet::collector::{self, create_enrollment_token};
 use hardwarescope::fleet::config::{CollectorConfig, load_or_create_master_key};
 use hardwarescope::fleet::evidence::{ExportOptions, InfrastructureEvidence};
-use hardwarescope::fleet::protocol::{EventSeverity, now_ms};
+use hardwarescope::fleet::protocol::{BenchmarkJob, EventSeverity, now_ms};
 use hardwarescope::fleet::report;
 use hardwarescope::fleet::storage::{FleetStorage, SampleQuery};
 
@@ -80,6 +80,44 @@ enum Command {
     Notifications {
         #[command(subcommand)]
         command: NotificationsCommand,
+    },
+    /// Remote benchmark request administration.
+    Benchmarks {
+        #[command(subcommand)]
+        command: BenchmarksCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum BenchmarksCommand {
+    /// Queue a benchmark request for one host. The agent still requires a
+    /// local-owner authorization grant before running it.
+    Request {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
+        #[arg(long)]
+        host: String,
+        #[arg(long, default_value = "cpu_integer")]
+        workload: String,
+        #[arg(long, default_value_t = 5_000)]
+        duration_ms: u64,
+        #[arg(long, default_value_t = 1)]
+        threads: u32,
+        #[arg(long, default_value_t = 0)]
+        storage_file_bytes: u64,
+        #[arg(long, default_value_t = 900)]
+        ttl_seconds: u64,
+    },
+    /// List benchmark requests.
+    List {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -903,6 +941,86 @@ fn run(arguments: Arguments) -> Result<(), String> {
                         println!(
                             "{}\t{}\t{}\t{}\t{}",
                             row.id, row.status, row.channel, row.destination, row.attempts
+                        );
+                    }
+                }
+            }
+        },
+        Command::Benchmarks { command } => match command {
+            BenchmarksCommand::Request {
+                config,
+                host,
+                workload,
+                duration_ms,
+                threads,
+                storage_file_bytes,
+                ttl_seconds,
+            } => {
+                let loaded = load_config(&config)?;
+                let storage = open_storage(&loaded)?;
+                let now = now_ms();
+                let random = hardwarescope::fleet::crypto::random_bytes(8)
+                    .map_err(|error| error.to_string())?;
+                let suffix = hardwarescope::fleet::crypto::hex_encode(&random);
+                let job = BenchmarkJob {
+                    request_id: format!("req_{now}_{suffix}"),
+                    workload,
+                    duration_ms,
+                    threads,
+                    storage_file_bytes,
+                    issued_at_ms: now,
+                    expires_at_ms: now.saturating_add(ttl_seconds.saturating_mul(1000)),
+                    nonce: format!("n_{suffix}"),
+                };
+                job.validate().map_err(|error| error.to_string())?;
+                let queued = storage
+                    .enqueue_benchmark_request(&host, &job)
+                    .map_err(|error| error.to_string())?;
+                if !queued {
+                    return Err("benchmark request was already queued".into());
+                }
+                println!("{}", job.request_id);
+                eprintln!(
+                    "queued for {host}; the agent will run it only after a local-owner grant"
+                );
+            }
+            BenchmarksCommand::List {
+                config,
+                host,
+                limit,
+                json,
+            } => {
+                let loaded = load_config(&config)?;
+                let storage = open_storage(&loaded)?;
+                let rows = storage
+                    .benchmark_requests(host.as_deref(), limit)
+                    .map_err(|error| error.to_string())?;
+                if json {
+                    let values: Vec<_> = rows
+                        .iter()
+                        .map(|row| {
+                            serde_json::json!({
+                                "request_id": row.request_id, "host_id": row.host_id,
+                                "workload": row.workload, "duration_ms": row.duration_ms,
+                                "threads": row.threads, "status": row.status,
+                                "issued_at_ms": row.issued_at_ms,
+                                "expires_at_ms": row.expires_at_ms,
+                                "completed_at_ms": row.completed_at_ms,
+                                "error": row.error,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&values).unwrap());
+                } else {
+                    for row in rows {
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}\t{}",
+                            row.request_id,
+                            row.host_id,
+                            row.workload,
+                            row.status,
+                            row.duration_ms,
+                            row.error.unwrap_or_default()
                         );
                     }
                 }

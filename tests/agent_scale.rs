@@ -40,6 +40,7 @@ fn config(directory: &std::path::Path) -> AgentConfig {
         systemd: SystemdConfig::default(),
         service_checks: Vec::new(),
         connect_timeout_ms: 5_000,
+        remote_benchmark: Default::default(),
     }
 }
 

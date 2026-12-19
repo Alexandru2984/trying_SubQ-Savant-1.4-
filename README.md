@@ -32,7 +32,7 @@ and privacy-conscious diagnostic reports.
 | Server diagnostics | Read-only Docker API monitoring (no env/mounts/logs/control), opt-in read-only systemd unit metadata with bounded subprocess calls, and explicit HTTP/HTTPS/TCP service health checks with no redirects or discovery |
 | Fleet operations | Availability states (online/delayed/disconnected/unreachable/unknown/disabled/revoked), deterministic alerting with duration/hysteresis/cooldown/dedup/ack/silence/maintenance, cross-host evidence-based correlation surfaced in the investigation, capacity reports, multi-host evidence bundles, per-host remote investigation (metric chart, anomalies, timeline anchoring, before/during/after comparison, step and timed replay, verified evidence export), negotiated clock quality and optional bounded webhook notifications |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` for standalone use; full agent and collector administration workflows with machine-readable output |
-| Tests | 733 automated tests (622 library + 95 binary + 16 integration), including a real-TLS multi-host simulation covering enrollment, rejection, isolation, duplicates, revocation, restart recovery, bounded offline spooling and alert firing/recovery |
+| Tests | 743 automated tests (630 library + 95 binary + 18 integration), including a real-TLS multi-host simulation covering enrollment, rejection, isolation, duplicates, revocation, restart recovery, bounded offline spooling and alert firing/recovery |
 | CPU diagnostics | Topology view (packages, cores, siblings, NUMA, offline CPUs), idle-state residency, thermal-throttle counters, kernel vulnerability-mitigation status, reported thermal trip points |
 | Device explorers | Hierarchical PCI and USB trees with drivers, classes, link speeds, topology and declared power |
 | Metric inspector | Per-sensor detail with source, unit, availability, age, session statistics, history chart, favorite/hide, reset, clipboard copy and sound alert creation |
@@ -98,7 +98,8 @@ headless, read-only and connect outbound; the collector never sends them command
 [docs/service-health-monitoring.md](docs/service-health-monitoring.md),
 [docs/fleet-alerting.md](docs/fleet-alerting.md) and
 [docs/infrastructure-evidence.md](docs/infrastructure-evidence.md) and
-[docs/collector-high-availability.md](docs/collector-high-availability.md).
+[docs/collector-high-availability.md](docs/collector-high-availability.md) and
+[docs/remote-benchmarks.md](docs/remote-benchmarks.md).
 
 ## Not implemented / explicitly deferred
 

@@ -32,6 +32,11 @@
 - Active/passive collector HA with a kernel-held `flock` lease on shared
   storage, informational lease metadata and a standby that serves only after
   acquiring leadership.
+- Local-owner-authorized remote benchmark requests: typed bounded jobs relayed
+  by the collector, Ed25519 owner grants verified by the agent, a local policy
+  allow-list and limits, replay protection and bounded result submission. The
+  protocol still has no shell, file or service command.
+- Collector schema v2 with transactionally migrated benchmark request rows.
 - `deploy/` example agent/collector configuration and least-privilege systemd
   units.
 - Documentation: `distributed-monitoring.md`, `telemetry-protocol.md`,
@@ -85,7 +90,7 @@ the documented limitations below.
 ## Protocol and schema versions
 
 - Telemetry protocol: 1 (`PROTOCOL_VERSION`).
-- Collector fleet database schema: 1 (`FLEET_SCHEMA_VERSION`).
+- Collector fleet database schema: 2 (`FLEET_SCHEMA_VERSION`).
 - Desktop local history schema: unchanged at 8.
 - Application version: 0.9.0.
 
@@ -97,12 +102,12 @@ cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
   library:     622 passed, 0 failed
   binary:       95 passed, 0 failed
-  integration:  16 passed, 0 failed
-  total:       733 passed, 0 failed
+  integration:  18 passed, 0 failed
+  total:       743 passed, 0 failed
 GitHub Actions CI                                 passed (run 50484666690, commit c47f190)
 ```
 
-The 0.8.0 baseline had 612 tests. This tree adds 121.
+The 0.8.0 baseline had 612 tests. This tree adds 131.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host

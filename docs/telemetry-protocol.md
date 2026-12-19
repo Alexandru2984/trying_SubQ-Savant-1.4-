@@ -69,6 +69,11 @@ hardwarescope-request-v1
 | `telemetry` | One batch of metric samples, events, anomalies, collector health, containers, services and service checks |
 | `heartbeat` | Liveness, expected interval, spool depth and dropped-batch count |
 | `status` | Agent version, uptime, CPU/RSS, spool and delivery counters |
+| `benchmark_result` | Bounded outcome of a locally authorized benchmark |
+
+Server heartbeat responses may carry `pending_benchmark`. It is a typed job,
+not a command: the agent still needs a local-owner grant (see
+[`docs/remote-benchmarks.md`](remote-benchmarks.md)).
 
 There is deliberately **no command, shell, file, service-control or
 configuration message** in either direction.

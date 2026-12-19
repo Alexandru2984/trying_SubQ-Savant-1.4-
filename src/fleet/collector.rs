@@ -547,6 +547,10 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
                 &request_id,
                 ResponseBody::Pong {
                     server_time_ms: now,
+                    pending_benchmark: state
+                        .storage
+                        .pending_benchmark(&host_id, now)
+                        .unwrap_or(None),
                 },
             )
         }
@@ -561,6 +565,36 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
                     kind: "status".into(),
                 },
             )
+        }
+        ClientMessage::BenchmarkResult(report) => {
+            if report.host_id != host_id {
+                return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
+            }
+            match state.storage.complete_benchmark_request(
+                &report.request_id,
+                &host_id,
+                report.status.as_str(),
+                report.result_json.as_deref(),
+                report.error.as_deref(),
+                now,
+            ) {
+                Ok(true) => ok_frame(
+                    &request_id,
+                    ResponseBody::Accepted {
+                        kind: "benchmark_result".into(),
+                    },
+                ),
+                Ok(false) => error_frame(
+                    &request_id,
+                    ErrorCode::Conflict,
+                    "benchmark request is unknown, expired or already completed",
+                ),
+                Err(_) => error_frame(
+                    &request_id,
+                    ErrorCode::Internal,
+                    "benchmark result could not be stored",
+                ),
+            }
         }
         ClientMessage::Enroll(_) => unreachable!("handled above"),
     }

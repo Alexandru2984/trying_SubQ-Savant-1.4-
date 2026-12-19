@@ -21,11 +21,11 @@ use super::crypto::{
 use super::docker::DockerClient;
 use super::identity::HostIdentity;
 use super::protocol::{
-    AgentClockQuality, AgentStatus, ClientFrame, ClientMessage, CollectorHealth,
-    ContainerObservation, EnrollRequest, ErrorCode, EventSeverity, Heartbeat, HostEvent,
-    HostInventory, HostRegistration, MetricSample, RequestAuth, ResponseBody, ServerFrame,
-    ServerResult, ServiceCheckObservation, ServiceObservation, TelemetryBatch, decode_server,
-    encode_client, now_ms, read_frame, write_frame,
+    AgentClockQuality, AgentStatus, BenchmarkJob, BenchmarkReport, ClientFrame, ClientMessage,
+    CollectorHealth, ContainerObservation, EnrollRequest, ErrorCode, EventSeverity, Heartbeat,
+    HostEvent, HostInventory, HostRegistration, MetricSample, RequestAuth, ResponseBody,
+    ServerFrame, ServerResult, ServiceCheckObservation, ServiceObservation, TelemetryBatch,
+    decode_server, encode_client, now_ms, read_frame, write_frame,
 };
 use super::service_health;
 use super::spool::{Spool, SpoolLimits};
@@ -119,6 +119,8 @@ pub struct Agent {
     last_error: Option<String>,
     clock_quality: AgentClockQuality,
     clock_offset_ms: Option<i64>,
+    pending_benchmark: Option<BenchmarkJob>,
+    benchmark_cancel: Arc<AtomicBool>,
 }
 
 impl Agent {
@@ -157,6 +159,8 @@ impl Agent {
             last_error: None,
             clock_quality: probe_clock_quality(),
             clock_offset_ms: None,
+            pending_benchmark: None,
+            benchmark_cancel: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -493,6 +497,14 @@ impl Agent {
         if !due {
             return Ok(());
         }
+        self.send_heartbeat()
+    }
+
+    /// Send a heartbeat immediately (used by the benchmark inspection CLI).
+    pub fn send_heartbeat(&mut self) -> Result<(), AgentError> {
+        if self.credential.is_none() {
+            return Ok(());
+        }
         self.last_heartbeat = Some(Instant::now());
         let stats = self.spool.stats()?;
         let heartbeat = Heartbeat {
@@ -510,7 +522,15 @@ impl Agent {
             clock_offset_ms: self.clock_offset_ms,
         };
         let frame = self.authenticated_frame(ClientMessage::Heartbeat(heartbeat))?;
-        let _ = self.exchange(&frame)?;
+        let response = self.exchange(&frame)?;
+        if let ServerResult::Ok {
+            body: ResponseBody::Pong {
+                pending_benchmark, ..
+            },
+        } = response.result
+        {
+            self.pending_benchmark = pending_benchmark;
+        }
 
         let status = AgentStatus {
             host_id: self.identity.host_id.clone(),
@@ -530,6 +550,45 @@ impl Agent {
         let frame = self.authenticated_frame(ClientMessage::Status(status))?;
         let _ = self.exchange(&frame)?;
         Ok(())
+    }
+
+    /// The benchmark request most recently delivered by the collector.
+    pub fn pending_benchmark(&self) -> Option<&BenchmarkJob> {
+        self.pending_benchmark.as_ref()
+    }
+
+    /// Poll the collector for a queued benchmark by sending a heartbeat.
+    pub fn fetch_pending_benchmark(&mut self) -> Result<Option<BenchmarkJob>, AgentError> {
+        self.send_heartbeat()?;
+        Ok(self.pending_benchmark.clone())
+    }
+
+    /// Run the queued benchmark only if the local policy and an owner-signed
+    /// grant allow it, then submit the bounded result.
+    pub fn run_pending_benchmark(&mut self) -> Result<Option<BenchmarkReport>, AgentError> {
+        let Some(job) = self.pending_benchmark.take() else {
+            return Ok(None);
+        };
+        // Waiting for the local owner is not a failure: keep the collector
+        // request pending instead of consuming it with a rejection.
+        match super::benchmark_auth::verify_job(&job, &self.config.remote_benchmark, now_ms()) {
+            Ok(()) => {}
+            Err(super::benchmark_auth::AuthorizationError::MissingGrant)
+            | Err(super::benchmark_auth::AuthorizationError::Disabled) => return Ok(None),
+            Err(_) => {}
+        }
+        let mut report = super::benchmark_auth::execute_job(
+            &job,
+            &self.config.remote_benchmark,
+            Arc::clone(&self.benchmark_cancel),
+        );
+        report.host_id = self.identity.host_id.clone();
+        let frame = self.authenticated_frame(ClientMessage::BenchmarkResult(report.clone()))?;
+        let response = self.exchange(&frame)?;
+        match response.result {
+            ServerResult::Ok { .. } => Ok(Some(report)),
+            ServerResult::Error { code, message } => Err(AgentError::Rejected { code, message }),
+        }
     }
 
     /// Send the static inventory report.
@@ -589,6 +648,7 @@ impl Agent {
                 }
             }
             let _ = self.maybe_heartbeat();
+            let _ = self.run_pending_benchmark();
             let deadline = Instant::now() + Duration::from_millis(self.config.interval_ms);
             while Instant::now() < deadline {
                 if stop.load(Ordering::SeqCst) {
@@ -1456,6 +1516,7 @@ mod tests {
             systemd: SystemdConfig::default(),
             service_checks: Vec::new(),
             connect_timeout_ms: 5_000,
+            remote_benchmark: Default::default(),
         }
     }
 
@@ -1484,7 +1545,8 @@ mod tests {
                 | ClientMessage::Inventory(_)
                 | ClientMessage::Telemetry(_)
                 | ClientMessage::Heartbeat(_)
-                | ClientMessage::Status(_) => {}
+                | ClientMessage::Status(_)
+                | ClientMessage::BenchmarkResult(_) => {}
             }
         }
         assert_no_command_variant(&ClientMessage::Heartbeat(Heartbeat {

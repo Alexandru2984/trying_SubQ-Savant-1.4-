@@ -144,6 +144,8 @@ pub enum ClientMessage {
     Telemetry(TelemetryBatch),
     Heartbeat(Heartbeat),
     Status(AgentStatus),
+    /// Result of an explicitly authorized local benchmark.
+    BenchmarkResult(BenchmarkReport),
 }
 
 /// Initial enrollment using a short-lived, single-use token.
@@ -459,8 +461,114 @@ pub enum ServerResult {
 pub enum ResponseBody {
     Enrolled(EnrollResponse),
     Ack(Ack),
-    Pong { server_time_ms: u64 },
-    Accepted { kind: String },
+    Pong {
+        server_time_ms: u64,
+        /// A queued benchmark the agent may run only with a local-owner grant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_benchmark: Option<BenchmarkJob>,
+    },
+    Accepted {
+        kind: String,
+    },
+}
+
+/// A benchmark request relayed by the collector. It is a bounded, typed job,
+/// never a command line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkJob {
+    pub request_id: String,
+    pub workload: String,
+    pub duration_ms: u64,
+    pub threads: u32,
+    pub storage_file_bytes: u64,
+    pub issued_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub nonce: String,
+}
+
+impl BenchmarkJob {
+    /// Canonical text signed by the local owner's authorization key.
+    pub fn signing_text(&self) -> String {
+        format!(
+            "hardwarescope-benchmark-v1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            self.request_id,
+            self.workload,
+            self.duration_ms,
+            self.threads,
+            self.storage_file_bytes,
+            self.issued_at_ms,
+            self.expires_at_ms,
+            self.nonce
+        )
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        check_token("request_id", &self.request_id, 64)?;
+        check_string("workload", &self.workload, 64)?;
+        if self.workload.is_empty()
+            || !self
+                .workload
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(invalid(
+                "workload",
+                "must be a lower-case workload identifier",
+            ));
+        }
+        if !(100..=300_000).contains(&self.duration_ms) {
+            return Err(invalid("duration_ms", "must be 100 ms..=5 minutes"));
+        }
+        if !(1..=64).contains(&self.threads) {
+            return Err(invalid("threads", "must be 1..=64"));
+        }
+        if self.storage_file_bytes > 1024 * 1024 * 1024 {
+            return Err(invalid("storage_file_bytes", "must be at most 1 GiB"));
+        }
+        check_timestamp("issued_at_ms", self.issued_at_ms)?;
+        check_timestamp("expires_at_ms", self.expires_at_ms)?;
+        if self.expires_at_ms <= self.issued_at_ms {
+            return Err(invalid("expires_at_ms", "must be after issuance"));
+        }
+        check_token("nonce", &self.nonce, 64)?;
+        Ok(())
+    }
+}
+
+/// Status of a benchmark attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchmarkStatus {
+    Completed,
+    Failed,
+    Rejected,
+    Cancelled,
+}
+
+impl BenchmarkStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Rejected => "rejected",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Bounded result sent back by the agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkReport {
+    pub request_id: String,
+    pub host_id: String,
+    pub workload: String,
+    pub started_at_ms: u64,
+    pub duration_ms: u64,
+    pub status: BenchmarkStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Result of a successful enrollment.
@@ -520,6 +628,33 @@ impl ClientFrame {
                     check_string("last_error", error, MAX_STRING)?;
                 }
             }
+            ClientMessage::BenchmarkResult(report) => report.validate()?,
+        }
+        Ok(())
+    }
+}
+
+impl BenchmarkReport {
+    fn validate(&self) -> Result<(), ProtocolError> {
+        check_token("request_id", &self.request_id, 64)?;
+        check_host_id("host_id", &self.host_id)?;
+        check_string("workload", &self.workload, 64)?;
+        check_timestamp("started_at_ms", self.started_at_ms)?;
+        if self.duration_ms > 300_000 {
+            return Err(invalid("duration_ms", "must be at most 5 minutes"));
+        }
+        if let Some(json) = &self.result_json {
+            if json.len() > 64 * 1024 {
+                return Err(invalid("result_json", "is larger than 64 KiB"));
+            }
+            let value: serde_json::Value = serde_json::from_str(json)
+                .map_err(|_| invalid("result_json", "is not valid JSON"))?;
+            if !value.is_object() {
+                return Err(invalid("result_json", "must be a JSON object"));
+            }
+        }
+        if let Some(error) = &self.error {
+            check_string("error", error, MAX_STRING)?;
         }
         Ok(())
     }

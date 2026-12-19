@@ -16,6 +16,7 @@
 
 pub mod agent;
 pub mod alerts;
+pub mod benchmark_auth;
 pub mod collector;
 pub mod config;
 pub mod correlate;
@@ -35,4 +36,4 @@ pub mod transport;
 pub use protocol::PROTOCOL_VERSION;
 
 /// Version of the multi-host database schema owned by the collector.
-pub const FLEET_SCHEMA_VERSION: u32 = 1;
+pub const FLEET_SCHEMA_VERSION: u32 = 2;

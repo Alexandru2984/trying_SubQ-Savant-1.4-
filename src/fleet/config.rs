@@ -236,6 +236,8 @@ pub struct AgentConfig {
     pub service_checks: Vec<ServiceCheckConfig>,
     #[serde(default = "default_connect_timeout")]
     pub connect_timeout_ms: u64,
+    #[serde(default)]
+    pub remote_benchmark: super::benchmark_auth::RemoteBenchmarkConfig,
 }
 
 fn default_interval() -> u64 {
@@ -325,6 +327,9 @@ impl AgentConfig {
                 "connect_timeout_ms must be between 100 ms and 2 minutes".into(),
             ));
         }
+        self.remote_benchmark
+            .validate()
+            .map_err(ConfigError::Invalid)?;
         if self.docker.max_containers == 0 || self.docker.max_containers > 1_024 {
             return Err(ConfigError::Invalid(
                 "docker.max_containers must be 1..=1024".into(),
@@ -761,6 +766,7 @@ mod tests {
             systemd: SystemdConfig::default(),
             service_checks: Vec::new(),
             connect_timeout_ms: 5_000,
+            remote_benchmark: Default::default(),
         }
     }
 

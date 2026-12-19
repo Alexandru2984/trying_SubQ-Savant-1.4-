@@ -31,6 +31,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 csv = "1.4.0"
 directories = "6.0.0"
+ed25519-dalek = "2"
 getrandom = "0.3"
 gpui = { version = "0.3.0", optional = true }
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"], optional = true }

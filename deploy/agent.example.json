@@ -47,5 +47,16 @@
     "units": []
   },
   "service_checks": [],
-  "connect_timeout_ms": 10000
+  "connect_timeout_ms": 10000,
+  "remote_benchmark": {
+    "enabled": false,
+    "owner_public_key": null,
+    "authorization_file": "/var/lib/hardwarescope-agent/benchmark-grants.json",
+    "used_grants_file": "/var/lib/hardwarescope-agent/benchmark-used.json",
+    "max_duration_ms": 30000,
+    "max_threads": 4,
+    "max_storage_bytes": 67108864,
+    "allowed_workloads": [],
+    "storage_dir": null
+  }
 }
