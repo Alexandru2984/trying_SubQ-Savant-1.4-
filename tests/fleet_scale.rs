@@ -71,7 +71,11 @@ fn simulated_fleet_ingestion_stays_bounded() {
                 .unwrap();
             for sequence in 0..20u64 {
                 storage
-                    .ingest_batch(&batch(&id, sequence, 1_000 + sequence * 1_000), "hash", 100_000)
+                    .ingest_batch(
+                        &batch(&id, sequence, 1_000 + sequence * 1_000),
+                        "hash",
+                        100_000,
+                    )
                     .unwrap();
                 batches += 1;
             }
