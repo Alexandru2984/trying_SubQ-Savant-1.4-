@@ -327,6 +327,8 @@ pub(crate) struct InvestigationUi {
     pub local_handle: Option<JoinHandle<()>>,
     pub local_cancel: Arc<AtomicBool>,
     pub local_result: Option<Result<GroundedDraft, String>>,
+    pub benchmark_window: Option<BenchmarkWindowView>,
+    pub benchmark_pending: Option<(i64, u64, u64, String)>,
     pub message: Option<String>,
 }
 
@@ -347,6 +349,8 @@ impl InvestigationUi {
             local_handle: None,
             local_cancel: Arc::new(AtomicBool::new(false)),
             local_result: None,
+            benchmark_window: None,
+            benchmark_pending: None,
             message: None,
         }
     }
@@ -366,6 +370,15 @@ impl InvestigationUi {
         }
         true
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BenchmarkWindowView {
+    pub label: String,
+    pub metric: String,
+    pub during: hardwarescope::analytics::TimeSelection,
+    pub comparison: hardwarescope::perf::WindowComparison,
+    pub series: Vec<hardwarescope::history::SeriesPoint>,
 }
 
 pub(crate) struct HealthUi {
@@ -1075,6 +1088,7 @@ impl HardwareScopeApp {
             } else if let Some((session, compare, extra, metric)) = self.analysis.deferred.take() {
                 self.spawn_history_query(session, compare, extra, metric);
             }
+            self.finalize_benchmark_window();
             changed = true;
         }
 
@@ -3716,13 +3730,55 @@ impl HardwareScopeApp {
 
     /// Open a benchmark result's linked telemetry and incident in the
     /// investigation workspace.
+    /// Build the before/during/after view once the selected metric series is
+    /// available. The benchmark window is derived from its persisted link.
+    pub(crate) fn finalize_benchmark_window(&mut self) {
+        let Some((session, start, end, label)) = self.investigation.benchmark_pending.clone()
+        else {
+            return;
+        };
+        if self.analysis.session_id != Some(session) || self.analysis.series.is_empty() {
+            return;
+        }
+        let Some(metric) = self.analysis.selected_metric.clone() else {
+            return;
+        };
+        let during = hardwarescope::analytics::TimeSelection::new(start, end);
+        let comparison = hardwarescope::perf::compare_windows(
+            &metric,
+            &self.analysis.series,
+            during,
+            60_000,
+            60_000,
+        );
+        self.investigation.benchmark_window = Some(BenchmarkWindowView {
+            label,
+            metric,
+            during,
+            comparison,
+            series: self.analysis.series.clone(),
+        });
+        self.investigation.benchmark_pending = None;
+    }
+
     pub(crate) fn open_benchmark_investigation(&mut self, index: usize) {
         let Some(result) = self.benchmark.results.get(index).cloned() else {
             return;
         };
         if let Some(link) = &result.telemetry {
-            self.analysis.session_id = Some(link.session_id);
-            self.open_recording(link.session_id);
+            self.investigation.benchmark_pending = Some((
+                link.session_id,
+                link.start_ms,
+                link.end_ms,
+                result.workload.as_str().to_string(),
+            ));
+            if self.analysis.session_id == Some(link.session_id) && !self.analysis.series.is_empty()
+            {
+                self.finalize_benchmark_window();
+            } else {
+                self.analysis.session_id = Some(link.session_id);
+                self.open_recording(link.session_id);
+            }
         }
         let incident_id = self
             .incident_store

@@ -64,6 +64,9 @@
   Health evidence and bounded utilization metrics; no fan or policy writes.
 - Keyboard-focusable Investigation incident cards with accessible labels and
   Enter/Space activation, verified by a GPUI interaction test.
+- Benchmark before/during/after telemetry windows rendered in Investigation
+  with exact statistics and three synchronized charts, opened from a benchmark
+  result's telemetry link and verified by a GPUI test.
 - SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
   recordings, incidents and aggregates remain compatible.
 - Benchmark environment capture, full-run boundaries and structured telemetry links.
@@ -120,15 +123,15 @@ Final 0.8.0 verification and release preparation:
 ```text
 cargo test --locked
   library:     524 passed, 0 failed
-  binary:       82 passed, 0 failed
+  binary:       83 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       611 passed, 0 failed
+  total:       612 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 103 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 104 tests.
 
 ## Outstanding issues
 

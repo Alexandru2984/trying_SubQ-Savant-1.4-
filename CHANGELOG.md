@@ -77,6 +77,10 @@ database uses an independent schema version.
 - Investigation incident cards are keyboard-focusable with button roles,
   accessible labels and Enter/Space activation; a GPUI interaction test drives
   activation through the card focus handle.
+- Benchmark telemetry before/during/after windows are now rendered in the
+  Investigation workspace with exact statistics and three synchronized charts.
+  A benchmark result card opens the workflow when a telemetry link exists; a
+  GPUI test verifies the rendered window charts.
 - Per-swap-area inventory from `/proc/swaps` (partition, file, zram, size, used,
   priority) with Topology nodes, a `memory.swap` capability and Health evidence.
   Device rows are kept separate from aggregate swap counters; paths are redacted

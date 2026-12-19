@@ -47,3 +47,9 @@ window.
 
 No causal attribution is made: a temperature or frequency change coinciding with
 a benchmark is evidence for investigation, not proof of throttling.
+
+The Investigation workspace renders the comparison when a benchmark result with
+a telemetry link is opened. It shows exact before/during/after counts, missing
+samples, min/mean/max/p95 and three synchronized charts (one per window) for the
+selected metric. The comparison uses a 60 s context on each side of the
+measurement window and never fills missing readings.

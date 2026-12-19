@@ -310,6 +310,169 @@ impl HardwareScopeApp {
             .when_some(local_output, |this, output| this.child(output))
     }
 
+    fn benchmark_window_panel(
+        &self,
+        theme: &Theme,
+        window: &crate::app::BenchmarkWindowView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let phases = [
+            (
+                "before",
+                window.comparison.before.as_ref(),
+                theme.text_muted,
+            ),
+            ("during", window.comparison.during.as_ref(), theme.accent),
+            ("after", window.comparison.after.as_ref(), theme.text_muted),
+        ];
+        let mut statistics = div().flex().flex_col().gap_1();
+        statistics = statistics.child(
+            div()
+                .flex()
+                .gap_3()
+                .text_size(px(8.5))
+                .text_color(theme.text_faint)
+                .child(div().w(px(70.0)).child("window"))
+                .child(div().w(px(65.0)).child("samples"))
+                .child(div().w(px(65.0)).child("valid"))
+                .child(div().w(px(65.0)).child("missing"))
+                .child(div().w(px(90.0)).child("min"))
+                .child(div().w(px(90.0)).child("mean"))
+                .child(div().w(px(90.0)).child("max"))
+                .child(div().w(px(90.0)).child("p95")),
+        );
+        for (label, summary, _) in &phases {
+            let Some(summary) = summary else {
+                continue;
+            };
+            let value = |value: Option<f64>| {
+                value
+                    .map(|value| format!("{value:.3}"))
+                    .unwrap_or_else(|| "unavailable".to_string())
+            };
+            statistics = statistics.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .text_size(px(8.5))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_muted)
+                    .child(div().w(px(70.0)).child((*label).to_string()))
+                    .child(
+                        div()
+                            .w(px(65.0))
+                            .child(summary.statistics.samples.to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(65.0))
+                            .child(summary.statistics.valid.to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(65.0))
+                            .child(summary.statistics.missing.to_string()),
+                    )
+                    .child(div().w(px(90.0)).child(value(summary.statistics.min)))
+                    .child(div().w(px(90.0)).child(value(summary.statistics.mean)))
+                    .child(div().w(px(90.0)).child(value(summary.statistics.max)))
+                    .child(div().w(px(90.0)).child(value(summary.statistics.p95))),
+            );
+        }
+
+        let mut charts = div().flex().flex_col().gap_2();
+        for (index, (phase, summary, color)) in phases.into_iter().enumerate() {
+            let Some(summary) = summary else {
+                continue;
+            };
+            let selection =
+                hardwarescope::analytics::TimeSelection::new(summary.start_ms, summary.end_ms);
+            let points: Vec<SeriesPoint> = window
+                .series
+                .iter()
+                .filter(|point| selection.contains(point.at_ms))
+                .copied()
+                .collect();
+            let key = format!("benchmark-window#{phase}");
+            let state = self.view.chart_state(&key);
+            let entity = cx.entity();
+            let handler_key = key.clone();
+            let on_event = move |event, _window: &mut Window, cx: &mut App| {
+                entity.update(cx, |app, cx| {
+                    app.handle_chart_event(&handler_key, event);
+                    cx.notify();
+                });
+            };
+            let selector = match index {
+                0 => "benchmark-window-before",
+                1 => "benchmark-window-during",
+                _ => "benchmark-window-after",
+            };
+            charts =
+                charts.child(
+                    panel(theme)
+                        .p_2()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_size(px(9.0)).text_color(theme.text_faint).child(
+                            format!("{phase} · {} .. {}", summary.start_ms, summary.end_ms),
+                        ))
+                        .child(interactive_chart(
+                            theme,
+                            selector,
+                            vec![ChartSeries::new(
+                                phase.to_string(),
+                                points,
+                                color,
+                                metric_unit(&window.metric),
+                            )],
+                            90.0,
+                            state,
+                            on_event,
+                        )),
+                );
+        }
+
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(section_title(
+                        theme,
+                        "Benchmark telemetry windows".to_string(),
+                    ))
+                    .child(badge(theme, window.label.clone(), theme.accent))
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(9.0))
+                            .text_color(theme.text_muted)
+                            .child(window.metric.clone()),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(8.5))
+                            .text_color(theme.text_faint)
+                            .child(format!(
+                                "during {} .. {}",
+                                window.during.start_ms, window.during.end_ms
+                            )),
+                    ),
+            )
+            .child(statistics)
+            .child(charts)
+            .into_any_element()
+    }
+
     fn incident_chart(
         &self,
         theme: &Theme,
@@ -801,6 +964,11 @@ impl HardwareScopeApp {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let benchmark_panel = self
+            .investigation
+            .benchmark_window
+            .as_ref()
+            .map(|window| self.benchmark_window_panel(theme, window, cx));
         div()
             .flex()
             .flex_col()
@@ -824,6 +992,7 @@ impl HardwareScopeApp {
                     cx.notify();
                 }),
             )))
+            .when_some(benchmark_panel, |this, panel| this.child(panel))
             .when_some(self.investigation.message.clone(), |this, message| {
                 this.child(
                     div()

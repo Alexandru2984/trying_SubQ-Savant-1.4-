@@ -2474,6 +2474,60 @@ async fn local_inference_result_is_validated_in_the_workspace(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn benchmark_telemetry_windows_open_in_investigation(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, cx| {
+        let config = BenchmarkConfig {
+            duration: Duration::from_millis(10),
+            ..BenchmarkConfig::default()
+        };
+        let limits = BenchmarkLimits {
+            max_duration: Duration::from_millis(100),
+            ..BenchmarkLimits::default()
+        };
+        let mut result = run_benchmark(
+            &config,
+            &limits,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU8::new(0)),
+        );
+        result.started_at_ms = 10_000;
+        result.telemetry = Some(BenchmarkTelemetryLink {
+            session_id: 1,
+            start_ms: 10_000,
+            end_ms: 20_000,
+            warmup_end_ms: None,
+        });
+        app.benchmark.results = vec![result];
+        app.analysis.session_id = Some(1);
+        app.analysis.selected_metric = Some("cpu.temperature".to_string());
+        app.analysis.series = (0..=30)
+            .map(|index| hardwarescope::history::SeriesPoint {
+                at_ms: index * 1_000,
+                value: Some(40.0 + index as f64),
+            })
+            .collect();
+        // The result-card chip sits below the harness hit-test area; drive the
+        // same workflow method while still asserting the rendered GPUI result.
+        app.open_benchmark_investigation(0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.page),
+        Page::Investigation
+    );
+    assert!(app.read_with(cx, |app, _| app.investigation.benchmark_window.is_some()));
+    assert!(cx.debug_bounds("benchmark-window-before").is_some());
+    assert!(cx.debug_bounds("benchmark-window-during").is_some());
+    assert!(cx.debug_bounds("benchmark-window-after").is_some());
+}
+
+#[gpui::test]
 async fn investigation_incident_card_activates_from_keyboard(cx: &mut TestAppContext) {
     let settings = Settings {
         language: Language::English,

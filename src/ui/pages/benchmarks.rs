@@ -333,7 +333,19 @@ impl HardwareScopeApp {
                                     app.open_benchmark_investigation(index);
                                     cx.notify();
                                 }),
-                            )),
+                            ))
+                            .when(result.telemetry.is_some(), |this| {
+                                this.child(tagged_chip(
+                                    theme,
+                                    "WINDOWS",
+                                    format!("benchmark-window-{index}"),
+                                    false,
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.open_benchmark_investigation(index);
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
                     )
                     .child(self.kv_panel_inner(theme, rows))
                     .when(!result.sweep.is_empty(), |this| {
