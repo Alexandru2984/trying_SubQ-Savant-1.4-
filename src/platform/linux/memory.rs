@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::model::snapshot::MemorySample;
+use crate::model::Availability;
+use crate::model::snapshot::{MemorySample, SwapDeviceSample, SwapKind};
 use crate::platform::linux::edac::collect_edac;
 use crate::platform::linux::page_size;
 
@@ -289,6 +290,47 @@ fn read_swap_pages() -> Option<(u64, u64)> {
     swap_in.zip(swap_out)
 }
 
+/// Parse `/proc/swaps`. Sizes are KiB in the kernel file and converted to bytes.
+pub fn parse_swaps(contents: &str) -> Vec<SwapDeviceSample> {
+    contents
+        .lines()
+        .skip(1)
+        .take(64)
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next()?.to_string();
+            let kind = fields.next()?;
+            let size_kib = fields.next()?.parse::<u64>().ok()?;
+            let used_kib = fields.next()?.parse::<u64>().ok()?;
+            let priority = fields.next()?.parse::<i32>().ok()?;
+            let kind = if name.contains("zram") {
+                SwapKind::Zram
+            } else {
+                match kind {
+                    "partition" => SwapKind::Partition,
+                    "file" => SwapKind::File,
+                    _ => SwapKind::Unknown,
+                }
+            };
+            Some(SwapDeviceSample {
+                name,
+                kind,
+                size_bytes: size_kib.saturating_mul(1024),
+                used_bytes: used_kib.saturating_mul(1024),
+                priority,
+                availability: Availability::Available,
+                source: "/proc/swaps".to_string(),
+            })
+        })
+        .collect()
+}
+
+fn collect_swap_devices() -> Vec<SwapDeviceSample> {
+    std::fs::read_to_string("/proc/swaps")
+        .map(|contents| parse_swaps(&contents))
+        .unwrap_or_default()
+}
+
 /// Stateful memory sampler for swap rates and page faults.
 #[derive(Debug, Default)]
 pub struct MemoryCollector {
@@ -323,6 +365,7 @@ impl MemoryCollector {
         sample.numa_nodes = collect_numa_memory();
         sample.zram_devices = collect_zram();
         sample.edac = collect_edac();
+        sample.swap_devices = collect_swap_devices();
         sample.zswap_enabled =
             crate::platform::linux::sysfs::read_attr("/sys/module/zswap/parameters/enabled")
                 .ok()
@@ -447,6 +490,26 @@ SwapFree:        1500000 kB
         let text = "some avg10=1.25 avg60=0.50 avg300=0.10 total=1234\nfull avg10=0.75 avg60=0.25 avg300=0.05 total=567\n";
         assert_eq!(parse_pressure(text), (Some(1.25), Some(0.75)));
         assert_eq!(parse_pressure("garbage"), (None, None));
+    }
+
+    #[test]
+    fn swap_devices_are_parsed_from_kib_without_summing_domains() {
+        let contents = "\
+Filename                                Type            Size            Used            Priority
+/dev/nvme0n1p3                          partition       8388604         0               -2
+/swapfile                               file            2097148         524288          0
+/dev/zram0                              partition       4194300         1048575         100
+malformed line
+";
+        let devices = parse_swaps(contents);
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0].kind, SwapKind::Partition);
+        assert_eq!(devices[0].size_bytes, 8_388_604 * 1024);
+        assert_eq!(devices[1].kind, SwapKind::File);
+        assert_eq!(devices[1].priority, 0);
+        assert_eq!(devices[2].kind, SwapKind::Zram);
+        assert_eq!(devices[2].used_percent(), Some(25.0));
+        assert_ne!(devices[0].stable_id(), devices[1].stable_id());
     }
 
     #[test]

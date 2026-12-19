@@ -205,6 +205,56 @@ impl MemoryErrorSample {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwapKind {
+    Partition,
+    File,
+    Zram,
+    Unknown,
+}
+
+impl SwapKind {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Partition => "partition",
+            Self::File => "file",
+            Self::Zram => "zram",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// One active swap area from `/proc/swaps`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwapDeviceSample {
+    pub name: String,
+    pub kind: SwapKind,
+    pub size_bytes: u64,
+    pub used_bytes: u64,
+    pub priority: i32,
+    pub availability: Availability,
+    pub source: String,
+}
+
+impl SwapDeviceSample {
+    pub fn stable_id(&self) -> String {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in self.name.as_bytes() {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("swap-{hash:016x}")
+    }
+
+    pub fn used_percent(&self) -> Option<f64> {
+        (self.size_bytes > 0).then(|| {
+            (self.used_bytes.min(self.size_bytes) as f64 / self.size_bytes as f64 * 100.0)
+                .clamp(0.0, 100.0)
+        })
+    }
+}
+
 /// Memory and swap telemetry in bytes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemorySample {
@@ -238,6 +288,9 @@ pub struct MemorySample {
     /// EDAC controller/DIMM rows, kept separate to avoid double counting.
     #[serde(default)]
     pub edac: Vec<MemoryErrorSample>,
+    /// Active swap areas, kept separate from the aggregate swap counters.
+    #[serde(default)]
+    pub swap_devices: Vec<SwapDeviceSample>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

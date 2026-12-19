@@ -41,9 +41,10 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   itself prove a thermal cause. Reaching a reported slowdown threshold is
   treated as attention with an explicit limitation. Stale telemetry stays
   unknown.
-- **Memory:** `MemAvailable`, PSI pressure, swap activity, NUMA distance/CPU
-  topology, SMBIOS memory-module inventory availability, EDAC ECC counters when
-  exposed, and explicit missing-ECC data otherwise. Uncorrected ECC errors are
+- **Memory:** `MemAvailable`, PSI pressure, swap activity and per-swap-area
+  usage, NUMA distance/CPU topology, SMBIOS memory-module inventory
+  availability, EDAC ECC counters when exposed, and explicit missing-ECC data
+  otherwise. Uncorrected ECC errors are
   critical hardware-reported evidence; corrected errors raise attention.
   Controller and DIMM rows are never summed together. NUMA distances are
   relative kernel topology values, not measured latency. Serial numbers and

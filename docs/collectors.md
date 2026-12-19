@@ -90,6 +90,13 @@ Distances are kernel topology values, not measured latency. Missing or malformed
 values stay unavailable, and Topology links listed logical CPUs back to their
 NUMA node without inferring missing relationships.
 
+`/proc/swaps` provides active swap areas with type, size, used space and priority.
+Sizes are kernel KiB and are converted to bytes. Partition, file and zram areas are
+kept separately; aggregate swap counters are not replaced by a sum of device rows.
+Malformed lines are skipped and per-device paths are redacted in shared text.
+
+
+
 | Metric ID | Kind | Unit |
 | --- | --- | --- |
 | `memory.total` | instantaneous | B |

@@ -896,6 +896,31 @@ fn memory_health(inventory: &Inventory, snapshot: &Snapshot) -> ComponentHealth 
         ));
         state = state.max(HealthState::Attention);
     }
+    for device in snapshot.memory.swap_devices.iter().take(16) {
+        let percent = device.used_percent();
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::Measured,
+                format!("memory.swap.device.{}", device.stable_id()),
+                format!(
+                    "{} {}: {} of {} bytes used",
+                    device.kind.slug(),
+                    crate::report::redact_path(&device.name),
+                    device.used_bytes,
+                    device.size_bytes
+                ),
+                &device.source,
+                device.availability,
+            )
+            .with_value(percent, Some("%")),
+        );
+        if percent.is_some_and(|value| value >= 90.0) {
+            state = state.max(HealthState::Attention);
+        }
+    }
+    if snapshot.memory.swap_devices.is_empty() && snapshot.memory.swap_total_bytes > 0 {
+        component.add_missing("Per-device swap inventory (/proc/swaps)");
+    }
     if snapshot.memory.numa_nodes.is_empty() {
         component.add_missing("NUMA topology");
     } else {
@@ -1965,6 +1990,35 @@ mod tests {
                 .evidence
                 .iter()
                 .any(|evidence| evidence.metric == "memory.modules")
+        );
+    }
+
+    #[test]
+    fn per_device_swap_usage_is_evidence_and_can_raise_attention() {
+        let snapshot = Snapshot {
+            memory: MemorySample {
+                swap_total_bytes: 100,
+                swap_devices: vec![crate::model::snapshot::SwapDeviceSample {
+                    name: "/swapfile".to_string(),
+                    kind: crate::model::snapshot::SwapKind::File,
+                    size_bytes: 100,
+                    used_bytes: 95,
+                    priority: 0,
+                    availability: Availability::Available,
+                    source: "/proc/swaps".to_string(),
+                }],
+                ..MemorySample::default()
+            },
+            ..Snapshot::default()
+        };
+        let profile = inspect(&Inventory::default(), &snapshot, &HashMap::new(), None);
+        let memory = profile.component("memory").unwrap();
+        assert_eq!(memory.state, HealthState::Attention);
+        assert!(
+            memory
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric.starts_with("memory.swap.device."))
         );
     }
 

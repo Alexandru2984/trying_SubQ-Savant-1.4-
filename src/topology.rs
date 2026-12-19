@@ -32,6 +32,7 @@ pub enum TopologyKind {
     Memory,
     MemoryController,
     MemoryModule,
+    SwapDevice,
     PciBridge,
     PciDevice,
     Gpu,
@@ -48,7 +49,7 @@ pub enum TopologyKind {
 }
 
 impl TopologyKind {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::System,
         Self::Cpu,
         Self::CpuPackage,
@@ -59,6 +60,7 @@ impl TopologyKind {
         Self::Memory,
         Self::MemoryController,
         Self::MemoryModule,
+        Self::SwapDevice,
         Self::PciBridge,
         Self::PciDevice,
         Self::Gpu,
@@ -86,6 +88,7 @@ impl TopologyKind {
             Self::Memory => "memory",
             Self::MemoryController => "memory_controller",
             Self::MemoryModule => "memory_module",
+            Self::SwapDevice => "swap_device",
             Self::PciBridge => "pci_bridge",
             Self::PciDevice => "pci_device",
             Self::Gpu => "gpu",
@@ -114,6 +117,7 @@ impl TopologyKind {
             Self::Memory => "topology.memory",
             Self::MemoryController => "topology.memory_controller",
             Self::MemoryModule => "topology.memory_module",
+            Self::SwapDevice => "topology.swap_device",
             Self::PciBridge => "topology.pci_bridge",
             Self::PciDevice => "topology.pci_device",
             Self::Gpu => "topology.gpu",
@@ -909,6 +913,29 @@ impl<'a> Builder<'a> {
                 availability: edac.availability,
             });
         }
+        for device in self.snapshot.memory.swap_devices.iter().take(64) {
+            self.add_node(TopologyNode {
+                id: device.stable_id(),
+                kind: TopologyKind::SwapDevice,
+                label: crate::report::redact_path(&device.name),
+                parent: Some(memory_id.clone()),
+                details: vec![
+                    ("kind".to_string(), device.kind.slug().to_string()),
+                    ("size".to_string(), format!("{} bytes", device.size_bytes)),
+                    ("used".to_string(), format!("{} bytes", device.used_bytes)),
+                    (
+                        "used percent".to_string(),
+                        device
+                            .used_percent()
+                            .map(|value| format!("{value:.1} %"))
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    ("priority".to_string(), device.priority.to_string()),
+                ],
+                sensor_ids: Vec::new(),
+                availability: device.availability,
+            });
+        }
         let (ecc_state, ecc_detail) = if self.snapshot.memory.edac.is_empty() {
             (
                 CapabilityState::Unsupported,
@@ -948,6 +975,27 @@ impl<'a> Builder<'a> {
             ecc_state,
             ecc_detail,
             "/sys/devices/system/edac/mc",
+        );
+        let swap_supported = !self.snapshot.memory.swap_devices.is_empty()
+            || self.snapshot.memory.swap_total_bytes > 0;
+        self.add_capability(
+            "memory.swap",
+            "Memory",
+            if swap_supported {
+                CapabilityState::Supported
+            } else {
+                CapabilityState::Unsupported
+            },
+            if swap_supported {
+                format!(
+                    "{} swap area(s), {} bytes total",
+                    self.snapshot.memory.swap_devices.len(),
+                    self.snapshot.memory.swap_total_bytes
+                )
+            } else {
+                "No swap area configured".to_string()
+            },
+            "/proc/swaps",
         );
     }
 
@@ -2369,6 +2417,16 @@ mod tests {
             availability: Availability::Available,
             source: "fixture".to_string(),
         }];
+        snapshot.memory.swap_total_bytes = 100;
+        snapshot.memory.swap_devices = vec![crate::model::snapshot::SwapDeviceSample {
+            name: "/swapfile".to_string(),
+            kind: crate::model::snapshot::SwapKind::File,
+            size_bytes: 100,
+            used_bytes: 10,
+            priority: 0,
+            availability: Availability::Available,
+            source: "/proc/swaps".to_string(),
+        }];
         let topology = build(&inventory(), &snapshot);
         let numa = topology.node("numa-0").unwrap();
         assert!(
@@ -2416,6 +2474,15 @@ mod tests {
         assert!(topology.node("edac-mc0-dimm0").is_some());
         assert!(topology.capabilities.iter().any(|capability| {
             capability.id == "memory.ecc" && capability.state == CapabilityState::Supported
+        }));
+        assert!(
+            topology
+                .nodes
+                .iter()
+                .any(|node| node.kind == TopologyKind::SwapDevice)
+        );
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "memory.swap" && capability.state == CapabilityState::Supported
         }));
     }
 
