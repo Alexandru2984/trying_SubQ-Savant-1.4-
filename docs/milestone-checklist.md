@@ -16,7 +16,7 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | Platform | Linux (desktop and headless) |
 | Local suite | 743 tests: 630 library, 95 binary, 18 integration; zero failures |
 | Lints | `cargo clippy --locked --all-targets -- -D warnings` passed |
-| CI | GitHub Actions run `50484666690` passed (Linux build and tests) |
+| CI | GitHub Actions run `50487685770` passed (Linux build and tests) |
 
 ## 0.9.0 gates
 
