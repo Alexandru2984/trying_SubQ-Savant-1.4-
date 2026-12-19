@@ -301,6 +301,10 @@ pub struct FilesystemInfo {
     pub fs_type: Option<String>,
     pub total_bytes: Option<u64>,
     pub available_bytes: Option<u64>,
+    #[serde(default)]
+    pub inodes_total: Option<u64>,
+    #[serde(default)]
+    pub inodes_free: Option<u64>,
 }
 
 /// Live activity of one whole block device.

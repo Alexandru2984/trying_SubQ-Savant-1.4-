@@ -184,12 +184,14 @@ pub fn collect_disks() -> Vec<DiskInfo> {
             .collect::<Vec<_>>();
         let mut fs_infos = Vec::new();
         for mount in &mount_points {
-            if let Some((fs_type, total, available)) = filesystems.get(mount) {
+            if let Some(capacity) = filesystems.get(mount) {
                 fs_infos.push(FilesystemInfo {
                     mount_point: mount.clone(),
-                    fs_type: Some(fs_type.clone()),
-                    total_bytes: Some(*total),
-                    available_bytes: Some(*available),
+                    fs_type: Some(capacity.fs_type.clone()),
+                    total_bytes: Some(capacity.total),
+                    available_bytes: Some(capacity.available),
+                    inodes_total: capacity.inodes_total,
+                    inodes_free: capacity.inodes_free,
                 });
             }
         }
@@ -237,19 +239,49 @@ fn unescape_mount(text: &str) -> String {
         .replace("\\134", "\\")
 }
 
-fn filesystem_capacity() -> HashMap<String, (String, u64, u64)> {
+fn statvfs_inodes(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is a valid NUL-terminated string, and `stats` points to
+    // writable, correctly aligned storage for exactly one `statvfs`.
+    let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: statvfs returned success and initialized the structure.
+    let stats = unsafe { stats.assume_init() };
+    Some((stats.f_files, stats.f_ffree))
+}
+
+struct FilesystemCapacity {
+    fs_type: String,
+    total: u64,
+    available: u64,
+    inodes_total: Option<u64>,
+    inodes_free: Option<u64>,
+}
+
+fn filesystem_capacity() -> HashMap<String, FilesystemCapacity> {
     let mut map = HashMap::new();
     let Ok(disks) = sysinfo::Disks::new_with_refreshed_list() else {
         return map;
     };
     for disk in &disks {
+        let (inodes_total, inodes_free) = statvfs_inodes(disk.mount_point())
+            .map(|(total, free)| (Some(total), Some(free)))
+            .unwrap_or((None, None));
         map.insert(
             disk.mount_point().to_string_lossy().to_string(),
-            (
-                disk.file_system().to_string_lossy().to_string(),
-                disk.total_space(),
-                disk.available_space(),
-            ),
+            FilesystemCapacity {
+                fs_type: disk.file_system().to_string_lossy().to_string(),
+                total: disk.total_space(),
+                available: disk.available_space(),
+                inodes_total,
+                inodes_free,
+            },
         );
     }
     map
@@ -415,6 +447,15 @@ mod tests {
         assert!(parse_diskstats("").is_empty());
         assert!(parse_diskstats("259 0 nvme0n1 1 2 3").is_empty());
         assert_eq!(parse_diskstats("garbage\n").len(), 0);
+    }
+
+    #[test]
+    fn statvfs_reports_inode_capacity_for_a_real_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (total, free) = statvfs_inodes(dir.path()).expect("statvfs");
+        assert!(total > 0);
+        assert!(free <= total);
+        assert!(statvfs_inodes(&dir.path().join("missing")).is_none());
     }
 
     #[test]

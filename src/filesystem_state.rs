@@ -44,6 +44,25 @@ impl FilesystemState {
         }
     }
 
+    pub fn from_inodes(total: Option<u64>, free: Option<u64>) -> Self {
+        let (Some(total), Some(free)) = (total, free) else {
+            return Self::Unknown;
+        };
+        if total == 0 {
+            return Self::Unknown;
+        }
+        let used_percent = total.saturating_sub(free.min(total)) as f64 / total as f64 * 100.0;
+        if used_percent >= 97.0 {
+            Self::Critical
+        } else if used_percent >= 90.0 {
+            Self::Degraded
+        } else if used_percent >= 80.0 {
+            Self::Attention
+        } else {
+            Self::Healthy
+        }
+    }
+
     pub fn label_key(self) -> &'static str {
         match self {
             Self::Healthy => "health.healthy",
@@ -62,7 +81,10 @@ pub struct FilesystemSnapshot {
     pub disk: String,
     pub total_bytes: Option<u64>,
     pub available_bytes: Option<u64>,
+    pub inodes_total: Option<u64>,
+    pub inodes_free: Option<u64>,
     pub used_percent: Option<f64>,
+    pub inode_used_percent: Option<f64>,
     pub state: FilesystemState,
 }
 
@@ -74,17 +96,30 @@ impl FilesystemSnapshot {
             }
             _ => None,
         };
+        let inode_used_percent = match (filesystem.inodes_total, filesystem.inodes_free) {
+            (Some(total), Some(free)) if total > 0 => {
+                Some(total.saturating_sub(free.min(total)) as f64 / total as f64 * 100.0)
+            }
+            _ => None,
+        };
         Self {
             mount_point: filesystem.mount_point.clone(),
             filesystem_type: filesystem.fs_type.clone(),
             disk: disk.to_string(),
             total_bytes: filesystem.total_bytes,
             available_bytes: filesystem.available_bytes,
+            inodes_total: filesystem.inodes_total,
+            inodes_free: filesystem.inodes_free,
             used_percent,
+            inode_used_percent,
             state: FilesystemState::from_capacity(
                 filesystem.total_bytes,
                 filesystem.available_bytes,
-            ),
+            )
+            .max(FilesystemState::from_inodes(
+                filesystem.inodes_total,
+                filesystem.inodes_free,
+            )),
         }
     }
 
@@ -94,12 +129,15 @@ impl FilesystemSnapshot {
 
     pub fn summary(&self) -> String {
         format!(
-            "{} ({}) {}",
+            "{} ({}) {}{}",
             self.display_mount(),
             self.filesystem_type.as_deref().unwrap_or("unknown fs"),
             self.used_percent
                 .map(|percent| format!("{percent:.1} % used"))
-                .unwrap_or_else(|| "capacity unavailable".to_string())
+                .unwrap_or_else(|| "capacity unavailable".to_string()),
+            self.inode_used_percent
+                .map(|percent| format!(", inodes {percent:.1} %"))
+                .unwrap_or_default()
         )
     }
 }
@@ -305,6 +343,8 @@ mod tests {
             fs_type: Some(fs_type.to_string()),
             total_bytes: total,
             available_bytes: available,
+            inodes_total: None,
+            inodes_free: None,
         }
     }
 
@@ -356,6 +396,25 @@ mod tests {
             FilesystemState::from_capacity(Some(0), Some(0)),
             FilesystemState::Unknown
         );
+    }
+
+    #[test]
+    fn inode_exhaustion_can_dominate_byte_capacity() {
+        let disk = disk(
+            "sda",
+            vec![FilesystemInfo {
+                mount_point: "/".to_string(),
+                fs_type: Some("ext4".to_string()),
+                total_bytes: Some(100),
+                available_bytes: Some(80),
+                inodes_total: Some(100),
+                inodes_free: Some(1),
+            }],
+        );
+        let snapshots = filesystem_snapshots(&[disk]);
+        assert_eq!(snapshots[0].state, FilesystemState::Critical);
+        assert_eq!(snapshots[0].inode_used_percent, Some(99.0));
+        assert!(snapshots[0].summary().contains("inodes"));
     }
 
     #[test]

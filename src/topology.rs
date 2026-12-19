@@ -1397,11 +1397,21 @@ impl<'a> Builder<'a> {
                 let state = crate::filesystem_state::FilesystemState::from_capacity(
                     filesystem.total_bytes,
                     filesystem.available_bytes,
-                );
+                )
+                .max(crate::filesystem_state::FilesystemState::from_inodes(
+                    filesystem.inodes_total,
+                    filesystem.inodes_free,
+                ));
                 let used = match (filesystem.total_bytes, filesystem.available_bytes) {
                     (Some(total), Some(available)) if total > 0 => Some(
                         total.saturating_sub(available.min(total)) as f64 / total as f64 * 100.0,
                     ),
+                    _ => None,
+                };
+                let inode_used = match (filesystem.inodes_total, filesystem.inodes_free) {
+                    (Some(total), Some(free)) if total > 0 => {
+                        Some(total.saturating_sub(free.min(total)) as f64 / total as f64 * 100.0)
+                    }
                     _ => None,
                 };
                 self.add_node(TopologyNode {
@@ -1442,6 +1452,12 @@ impl<'a> Builder<'a> {
                         (
                             "used".to_string(),
                             used.map(|value| format!("{value:.1} %"))
+                                .unwrap_or_else(|| "unavailable".to_string()),
+                        ),
+                        (
+                            "inodes used".to_string(),
+                            inode_used
+                                .map(|value| format!("{value:.1} %"))
                                 .unwrap_or_else(|| "unavailable".to_string()),
                         ),
                         ("state".to_string(), format!("{state:?}")),
@@ -2176,6 +2192,8 @@ mod tests {
             fs_type: Some("ext4".to_string()),
             total_bytes: Some(100),
             available_bytes: Some(2),
+            inodes_total: Some(100),
+            inodes_free: Some(1),
         }];
         let topology = build(&inventory, &snapshot());
         let filesystem = topology.node("filesystem-nvme0n1-0").unwrap();

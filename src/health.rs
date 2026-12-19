@@ -1119,6 +1119,20 @@ fn filesystem_health(inventory: &Inventory) -> Vec<ComponentHealth> {
             } else {
                 component.add_missing("Filesystem total/available capacity");
             }
+            if let Some(percent) = filesystem.inode_used_percent {
+                component.add_evidence(
+                    HealthEvidence::new(
+                        EvidenceNature::Derived,
+                        "filesystem.inode_used_percent",
+                        format!("{} {percent:.1} % inodes used", filesystem.display_mount()),
+                        "statvfs",
+                        Availability::Available,
+                    )
+                    .with_value(Some(percent), Some("%")),
+                );
+            } else {
+                component.add_missing("Filesystem inode capacity");
+            }
             if let Some(total) = filesystem.total_bytes {
                 component.add_evidence(
                     HealthEvidence::new(
@@ -1885,6 +1899,8 @@ mod tests {
                     fs_type: Some("ext4".to_string()),
                     total_bytes: Some(100),
                     available_bytes: Some(2),
+                    inodes_total: Some(100),
+                    inodes_free: Some(50),
                 }],
             }],
             ..Inventory::default()
