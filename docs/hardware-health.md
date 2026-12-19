@@ -35,9 +35,10 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   are evidence, not a thermal diagnosis.
 - **GPU:** per-adapter temperature, hotspot, utilization, power,
   encoder/decoder engine utilization and hardware-reported throttle reasons
-  when the vendor interface exposes them, plus vendor-reported power limits and
-  thermal thresholds; missing engines, throttle data or limits are listed as
-  unsupported or not sampled. A throttle reason raises attention but does not by
+  when the vendor interface exposes them, plus vendor-reported power limits,
+  thermal thresholds and ECC counters; missing engines, throttle data, limits or
+  ECC data are listed as unsupported or not sampled. Volatile and aggregate ECC
+  counters remain separate. A throttle reason raises attention but does not by
   itself prove a thermal cause. Reaching a reported slowdown threshold is
   treated as attention with an explicit limitation. Stale telemetry stays
   unknown.

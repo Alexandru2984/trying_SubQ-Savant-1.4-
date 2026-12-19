@@ -551,6 +551,55 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
             };
             push(&mut metrics, metric.with_device(gpu.id.clone()));
         }
+        for (suffix, label, value) in [
+            (
+                "ecc.corrected_volatile",
+                "GPU corrected volatile ECC",
+                gpu.ecc.corrected_volatile,
+            ),
+            (
+                "ecc.uncorrected_volatile",
+                "GPU uncorrected volatile ECC",
+                gpu.ecc.uncorrected_volatile,
+            ),
+            (
+                "ecc.corrected_aggregate",
+                "GPU corrected aggregate ECC",
+                gpu.ecc.corrected_aggregate,
+            ),
+            (
+                "ecc.uncorrected_aggregate",
+                "GPU uncorrected aggregate ECC",
+                gpu.ecc.uncorrected_aggregate,
+            ),
+        ] {
+            let source = if gpu.ecc.source.is_empty() {
+                gpu.source.as_str()
+            } else {
+                gpu.ecc.source.as_str()
+            };
+            let metric = match value {
+                Some(value) => Metric::new(
+                    format!("gpu.{}.{suffix}", gpu.id),
+                    label,
+                    Unit::Count,
+                    MetricKind::VendorReported,
+                    source,
+                    Some(value as f64),
+                    timestamp_ms,
+                ),
+                None => Metric::unavailable(
+                    format!("gpu.{}.{suffix}", gpu.id),
+                    label,
+                    Unit::Count,
+                    MetricKind::VendorReported,
+                    source,
+                    gpu.ecc.availability,
+                    timestamp_ms,
+                ),
+            };
+            push(&mut metrics, metric.with_device(gpu.id.clone()));
+        }
     }
 
     for battery in &snapshot.batteries {

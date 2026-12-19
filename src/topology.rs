@@ -1351,6 +1351,34 @@ impl<'a> Builder<'a> {
             },
             "NVML",
         );
+        let ecc_state = if self
+            .snapshot
+            .gpus
+            .iter()
+            .any(|gpu| gpu.ecc.availability == Availability::Available)
+        {
+            CapabilityState::Supported
+        } else if self
+            .snapshot
+            .gpus
+            .iter()
+            .any(|gpu| gpu.ecc.availability == Availability::PermissionRestricted)
+        {
+            CapabilityState::PermissionRestricted
+        } else {
+            CapabilityState::Unsupported
+        };
+        self.add_capability(
+            "gpu.ecc",
+            "GPU",
+            ecc_state,
+            if ecc_state == CapabilityState::Supported {
+                "Vendor-reported GPU ECC counters are exposed".to_string()
+            } else {
+                "GPU ECC counters are not exposed".to_string()
+            },
+            "NVML",
+        );
         for gpu in &self.inventory.gpus {
             let pci_parent = format!("pci-{}", gpu.id);
             let parent = if self.ids.contains(&pci_parent) {
@@ -1398,7 +1426,7 @@ impl<'a> Builder<'a> {
                     }
                 })
                 .unwrap_or_else(|| "not sampled".to_string());
-            let (power_text, thermal_text) = self
+            let (power_text, thermal_text, ecc_text) = self
                 .snapshot
                 .gpus
                 .iter()
@@ -1428,9 +1456,26 @@ impl<'a> Builder<'a> {
                         } else {
                             format!("{:?}", sample.thermal_limits.availability)
                         },
+                        if sample.ecc.availability == Availability::Available {
+                            format!(
+                                "enabled {:?}, corrected volatile {:?}, uncorrected volatile {:?}, pending retired {:?}",
+                                sample.ecc.currently_enabled,
+                                sample.ecc.corrected_volatile,
+                                sample.ecc.uncorrected_volatile,
+                                sample.ecc.pending_retired_pages
+                            )
+                        } else {
+                            format!("{:?}", sample.ecc.availability)
+                        },
                     )
                 })
-                .unwrap_or_else(|| ("not sampled".to_string(), "not sampled".to_string()));
+                .unwrap_or_else(|| {
+                    (
+                        "not sampled".to_string(),
+                        "not sampled".to_string(),
+                        "not sampled".to_string(),
+                    )
+                });
             self.add_node(TopologyNode {
                 id: format!("gpu-{}", gpu.id),
                 kind: TopologyKind::Gpu,
@@ -1472,6 +1517,7 @@ impl<'a> Builder<'a> {
                     ("throttle reasons".to_string(), throttle_text),
                     ("power limits".to_string(), power_text),
                     ("thermal limits".to_string(), thermal_text),
+                    ("ECC".to_string(), ecc_text),
                 ],
                 sensor_ids: Vec::new(),
                 availability: Availability::Available,
@@ -2362,6 +2408,16 @@ mod tests {
                 availability: Availability::Available,
                 source: "nvml".to_string(),
             },
+            ecc: crate::model::snapshot::GpuEccState::from_reported(
+                Some(true),
+                Some(false),
+                Some(1),
+                Some(0),
+                Some(3),
+                Some(0),
+                Some(false),
+                "nvml",
+            ),
             source: "nvml".to_string(),
             ..crate::model::snapshot::GpuSample::default()
         }];
@@ -2379,6 +2435,9 @@ mod tests {
         }));
         assert!(topology.capabilities.iter().any(|capability| {
             capability.id == "gpu.thermal_limit" && capability.state == CapabilityState::Supported
+        }));
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "gpu.ecc" && capability.state == CapabilityState::Supported
         }));
         let gpu = topology.node("gpu-0000:01:00.0").unwrap();
         assert!(
@@ -2400,6 +2459,11 @@ mod tests {
             gpu.details
                 .iter()
                 .any(|(key, value)| key == "thermal limits" && value.contains("90"))
+        );
+        assert!(
+            gpu.details
+                .iter()
+                .any(|(key, value)| key == "ECC" && value.contains("corrected volatile"))
         );
     }
 

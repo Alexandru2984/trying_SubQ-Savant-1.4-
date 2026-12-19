@@ -68,6 +68,9 @@ database uses an independent schema version.
 - PCIe link width/speed change events with degraded-link evidence. Dynamic link
   changes are explicitly treated as possible power management, not proof of a
   fault.
+- NVML GPU ECC mode and corrected/uncorrected volatile/aggregate counters plus
+  pending retired pages, with explicit unsupported states for DRM/hwmon and
+  integration into metrics, health and topology capability reporting.
 - Per-swap-area inventory from `/proc/swaps` (partition, file, zram, size, used,
   priority) with Topology nodes, a `memory.swap` capability and Health evidence.
   Device rows are kept separate from aggregate swap counters; paths are redacted

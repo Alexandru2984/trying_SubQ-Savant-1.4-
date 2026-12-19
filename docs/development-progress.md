@@ -57,6 +57,9 @@
 - Per-swap-area inventory/usage from `/proc/swaps`, with Topology nodes,
   `memory.swap` capability and Health evidence; device rows are not conflated
   with aggregate swap counters.
+- NVML GPU ECC mode and volatile/aggregate corrected/uncorrected counters with
+  pending-retired-page evidence, explicit unsupported states and
+  Metrics/Health/Topology integration.
 - SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
   recordings, incidents and aggregates remain compatible.
 - Benchmark environment capture, full-run boundaries and structured telemetry links.
@@ -112,16 +115,16 @@ Final 0.8.0 verification and release preparation:
 
 ```text
 cargo test --locked
-  library:     521 passed, 0 failed
+  library:     522 passed, 0 failed
   binary:       81 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       607 passed, 0 failed
+  total:       608 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 99 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 100 tests.
 
 ## Outstanding issues
 

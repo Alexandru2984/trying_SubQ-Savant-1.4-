@@ -776,6 +776,93 @@ impl Default for GpuThermalLimits {
     }
 }
 
+/// Vendor-reported GPU ECC state and error counters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuEccState {
+    pub currently_enabled: Option<bool>,
+    pub pending_enabled: Option<bool>,
+    pub corrected_volatile: Option<u64>,
+    pub uncorrected_volatile: Option<u64>,
+    pub corrected_aggregate: Option<u64>,
+    pub uncorrected_aggregate: Option<u64>,
+    pub pending_retired_pages: Option<bool>,
+    pub availability: Availability,
+    pub source: String,
+}
+
+impl Default for GpuEccState {
+    fn default() -> Self {
+        Self {
+            currently_enabled: None,
+            pending_enabled: None,
+            corrected_volatile: None,
+            uncorrected_volatile: None,
+            corrected_aggregate: None,
+            uncorrected_aggregate: None,
+            pending_retired_pages: None,
+            availability: Availability::NotSampled,
+            source: String::new(),
+        }
+    }
+}
+
+impl GpuEccState {
+    pub fn unsupported(source: impl Into<String>) -> Self {
+        Self {
+            availability: Availability::Unsupported,
+            source: source.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn unavailable(availability: Availability, source: impl Into<String>) -> Self {
+        Self {
+            availability,
+            source: source.into(),
+            ..Self::default()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_reported(
+        currently_enabled: Option<bool>,
+        pending_enabled: Option<bool>,
+        corrected_volatile: Option<u64>,
+        uncorrected_volatile: Option<u64>,
+        corrected_aggregate: Option<u64>,
+        uncorrected_aggregate: Option<u64>,
+        pending_retired_pages: Option<bool>,
+        source: impl Into<String>,
+    ) -> Self {
+        let any = currently_enabled.is_some()
+            || pending_enabled.is_some()
+            || corrected_volatile.is_some()
+            || uncorrected_volatile.is_some()
+            || corrected_aggregate.is_some()
+            || uncorrected_aggregate.is_some()
+            || pending_retired_pages.is_some();
+        Self {
+            currently_enabled,
+            pending_enabled,
+            corrected_volatile,
+            uncorrected_volatile,
+            corrected_aggregate,
+            uncorrected_aggregate,
+            pending_retired_pages,
+            availability: if any {
+                Availability::Available
+            } else {
+                Availability::Unsupported
+            },
+            source: source.into(),
+        }
+    }
+
+    pub fn has_uncorrected(&self) -> bool {
+        self.uncorrected_volatile.unwrap_or(0) > 0 || self.uncorrected_aggregate.unwrap_or(0) > 0
+    }
+}
+
 /// Live GPU telemetry. Every field is optional and vendor-dependent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GpuSample {
@@ -802,6 +889,8 @@ pub struct GpuSample {
     pub power_limits: GpuPowerLimits,
     #[serde(default)]
     pub thermal_limits: GpuThermalLimits,
+    #[serde(default)]
+    pub ecc: GpuEccState,
     pub source: String,
 }
 

@@ -817,6 +817,75 @@ fn gpu_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
                     gpu.thermal_limits.availability
                 ));
             }
+            if gpu.ecc.availability == Availability::Available {
+                if let Some(enabled) = gpu.ecc.currently_enabled {
+                    component.add_evidence(HealthEvidence::new(
+                        EvidenceNature::HardwareReported,
+                        "gpu.ecc.enabled",
+                        format!("ECC enabled: {enabled}"),
+                        &gpu.ecc.source,
+                        Availability::Available,
+                    ));
+                }
+                for (metric, label, value) in [
+                    (
+                        "gpu.ecc.corrected_volatile",
+                        "corrected volatile ECC errors",
+                        gpu.ecc.corrected_volatile,
+                    ),
+                    (
+                        "gpu.ecc.uncorrected_volatile",
+                        "uncorrected volatile ECC errors",
+                        gpu.ecc.uncorrected_volatile,
+                    ),
+                    (
+                        "gpu.ecc.corrected_aggregate",
+                        "corrected aggregate ECC errors",
+                        gpu.ecc.corrected_aggregate,
+                    ),
+                    (
+                        "gpu.ecc.uncorrected_aggregate",
+                        "uncorrected aggregate ECC errors",
+                        gpu.ecc.uncorrected_aggregate,
+                    ),
+                ] {
+                    if let Some(value) = value {
+                        component.add_evidence(
+                            HealthEvidence::new(
+                                EvidenceNature::HardwareReported,
+                                metric,
+                                format!("{label}: {value}"),
+                                &gpu.ecc.source,
+                                Availability::Available,
+                            )
+                            .with_value(Some(value as f64), Some("count")),
+                        );
+                    }
+                }
+                if gpu.ecc.pending_retired_pages == Some(true) {
+                    state = state.max(HealthState::Degraded);
+                    component.add_limitation(
+                        "GPU reports pages pending retirement".to_string(),
+                    );
+                }
+                if gpu.ecc.uncorrected_volatile.unwrap_or(0) > 0 {
+                    state = HealthState::Critical;
+                } else if gpu.ecc.corrected_volatile.unwrap_or(0) > 0
+                    || gpu.ecc.corrected_aggregate.unwrap_or(0) > 0
+                    || gpu.ecc.uncorrected_aggregate.unwrap_or(0) > 0
+                {
+                    state = state.max(HealthState::Attention);
+                }
+                component.add_limitation(
+                    "ECC aggregate counters persist across reboots; volatile counters reset on driver load"
+                        .to_string(),
+                );
+            } else {
+                component.add_missing(format!(
+                    "GPU ECC counters ({:?})",
+                    gpu.ecc.availability
+                ));
+            }
             component.with_state(state)
         })
         .collect()

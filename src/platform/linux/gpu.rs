@@ -14,11 +14,13 @@ use std::path::Path;
 
 use nvml_wrapper::Nvml;
 use nvml_wrapper::bitmasks::device::ThrottleReasons;
-use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor, TemperatureThreshold};
+use nvml_wrapper::enum_wrappers::device::{
+    Clock, EccCounter, MemoryError, TemperatureSensor, TemperatureThreshold,
+};
 
 use crate::model::snapshot::{
-    GpuEngineUtilization, GpuInfo, GpuPowerLimits, GpuSample, GpuThermalLimits, GpuThrottleReason,
-    GpuThrottleState, GpuVendor, SensorCategory, SensorReading,
+    GpuEccState, GpuEngineUtilization, GpuInfo, GpuPowerLimits, GpuSample, GpuThermalLimits,
+    GpuThrottleReason, GpuThrottleState, GpuVendor, SensorCategory, SensorReading,
 };
 use crate::platform::linux::sensors::collect_hwmon_chip;
 use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse};
@@ -255,6 +257,7 @@ fn sample_drm_card(card: &DrmCard, timestamp_ms: u64) -> GpuSample {
         source: "drm/hwmon".to_string(),
         ..GpuThermalLimits::default()
     };
+    sample.ecc = GpuEccState::unsupported("drm/hwmon");
 
     // Intel exposes the current GT frequency in MHz at the card level.
     let intel_freq = read_parse::<f64>(format!("/sys/class/drm/{}/gt_cur_freq_mhz", card.card))
@@ -457,6 +460,8 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
             source: "nvml".to_string(),
             ..GpuThermalLimits::default()
         };
+        sample.ecc =
+            GpuEccState::unavailable(crate::model::Availability::TemporarilyUnavailable, "nvml");
         return sample;
     }
 
@@ -520,6 +525,25 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
             device
                 .temperature_threshold(TemperatureThreshold::MemoryMax)
                 .ok(),
+            "nvml",
+        );
+        let ecc_mode = device.is_ecc_enabled().ok();
+        sample.ecc = GpuEccState::from_reported(
+            ecc_mode.as_ref().map(|mode| mode.currently_enabled),
+            ecc_mode.as_ref().map(|mode| mode.pending_enabled),
+            device
+                .total_ecc_errors(MemoryError::Corrected, EccCounter::Volatile)
+                .ok(),
+            device
+                .total_ecc_errors(MemoryError::Uncorrected, EccCounter::Volatile)
+                .ok(),
+            device
+                .total_ecc_errors(MemoryError::Corrected, EccCounter::Aggregate)
+                .ok(),
+            device
+                .total_ecc_errors(MemoryError::Uncorrected, EccCounter::Aggregate)
+                .ok(),
+            device.are_pages_pending_retired().ok(),
             "nvml",
         );
         if let Ok(memory) = device.memory_info() {
@@ -642,6 +666,10 @@ impl GpuCollector {
                             source: "nvml".to_string(),
                             ..GpuThermalLimits::default()
                         },
+                        ecc: GpuEccState::unavailable(
+                            crate::model::Availability::TemporarilyUnavailable,
+                            "nvml",
+                        ),
                         ..Default::default()
                     });
                 }
@@ -820,6 +848,34 @@ mod tests {
             invalid_thermal.availability,
             crate::model::Availability::Unsupported
         );
+    }
+
+    #[test]
+    fn ecc_state_is_explicit_and_keeps_volatile_separate_from_aggregate() {
+        let ecc = GpuEccState::from_reported(
+            Some(true),
+            Some(false),
+            Some(1),
+            Some(0),
+            Some(5),
+            Some(2),
+            Some(true),
+            "fixture",
+        );
+        assert_eq!(ecc.availability, crate::model::Availability::Available);
+        assert_eq!(ecc.corrected_volatile, Some(1));
+        assert_eq!(ecc.corrected_aggregate, Some(5));
+        assert_eq!(ecc.uncorrected_aggregate, Some(2));
+        assert!(ecc.has_uncorrected());
+        assert_eq!(ecc.pending_retired_pages, Some(true));
+
+        let unsupported =
+            GpuEccState::from_reported(None, None, None, None, None, None, None, "fixture");
+        assert_eq!(
+            unsupported.availability,
+            crate::model::Availability::Unsupported
+        );
+        assert!(!unsupported.has_uncorrected());
     }
 
     #[test]
