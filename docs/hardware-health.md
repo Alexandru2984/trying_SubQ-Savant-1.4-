@@ -42,11 +42,12 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   treated as attention with an explicit limitation. Stale telemetry stays
   unknown.
 - **Memory:** `MemAvailable`, PSI pressure, swap activity, NUMA distance/CPU
-  topology, EDAC ECC counters when exposed, and explicit missing-ECC data
-  otherwise. Uncorrected ECC errors are critical hardware-reported evidence;
-  corrected errors raise attention. Controller and DIMM rows are never summed
-  together. NUMA distances are relative kernel topology values, not measured
-  latency.
+  topology, SMBIOS memory-module inventory availability, EDAC ECC counters when
+  exposed, and explicit missing-ECC data otherwise. Uncorrected ECC errors are
+  critical hardware-reported evidence; corrected errors raise attention.
+  Controller and DIMM rows are never summed together. NUMA distances are
+  relative kernel topology values, not measured latency. Serial numbers and
+  asset tags are never retained.
 - **Storage:** SMART/NVMe health, critical warning, media errors, sector
   indicators, spare, endurance, temperature, power-on hours and live latency.
 - **Filesystems:** total/available/used byte capacity and inode total/free

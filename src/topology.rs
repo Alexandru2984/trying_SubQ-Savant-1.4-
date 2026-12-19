@@ -846,6 +846,20 @@ impl<'a> Builder<'a> {
                             .clone()
                             .unwrap_or_else(|| "unavailable".to_string()),
                     ),
+                    (
+                        "bank locator".to_string(),
+                        device
+                            .bank_locator
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "part number".to_string(),
+                        device
+                            .part_number
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
                 ],
                 sensor_ids: Vec::new(),
                 availability: device.availability,
@@ -1994,6 +2008,8 @@ mod tests {
             memory_devices: crate::model::devices::DmiMemoryInventory {
                 devices: vec![MemoryDevice {
                     slot: Some("DIMM0".to_string()),
+                    bank_locator: Some("BANK0".to_string()),
+                    part_number: Some("FIXTURE-PART".to_string()),
                     size_bytes: Some(8 * 1024 * 1024 * 1024),
                     memory_type: Some("DDR5".to_string()),
                     configured_speed_mt_s: Some(5600),
@@ -2322,6 +2338,22 @@ mod tests {
         assert_eq!(
             topology.node("memory-module-0").unwrap().availability,
             Availability::Available
+        );
+        assert!(
+            topology
+                .node("memory-module-0")
+                .unwrap()
+                .details
+                .iter()
+                .any(|(key, value)| key == "bank locator" && value == "BANK0")
+        );
+        assert!(
+            topology
+                .node("memory-module-0")
+                .unwrap()
+                .details
+                .iter()
+                .any(|(key, value)| key == "part number" && value == "FIXTURE-PART")
         );
         assert!(topology.node("edac-mc0-dimm0").is_some());
         assert!(topology.capabilities.iter().any(|capability| {

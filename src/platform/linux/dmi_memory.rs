@@ -2,8 +2,10 @@
 //!
 //! Source: `/sys/firmware/dmi/entries/17-*/raw` (SMBIOS type 17, "Memory
 //! Device"). Those entries are commonly root-only, so a refusal is reported as
-//! `permission_restricted` instead of pretending there are no modules. Unique
-//! identifiers (serial, asset tag, part number) are never read or retained.
+//! `permission_restricted` instead of pretending there are no modules. Serial
+//! numbers and asset tags are never retained. Bank locator and the non-secret
+//! part number are hardware inventory fields and are bounded like every other
+//! SMBIOS string.
 
 use std::path::Path;
 
@@ -105,8 +107,8 @@ pub fn memory_type_name(code: u8) -> String {
     .to_string()
 }
 
-/// Parse one SMBIOS type 17 structure. Serial number, asset tag and part
-/// number string indices are deliberately ignored.
+/// Parse one SMBIOS type 17 structure. Serial number and asset tag string
+/// indices are deliberately ignored; bank locator and part number are kept.
 pub fn parse_memory_device(raw: &[u8]) -> Result<MemoryDevice, DmiMemoryError> {
     if raw.len() < 4 {
         return Err(DmiMemoryError::Truncated);
@@ -151,6 +153,8 @@ pub fn parse_memory_device(raw: &[u8]) -> Result<MemoryDevice, DmiMemoryError> {
             .filter(|value| *value != 0 && *value != 0xFFFF)
             .map(u32::from),
         manufacturer: string_at(raw[0x17]),
+        bank_locator: string_at(raw[0x11]),
+        part_number: string_at(raw[0x1A]),
         availability: Availability::Available,
     })
 }
@@ -232,6 +236,7 @@ mod tests {
         raw[0x0C..0x0E].copy_from_slice(&0x4000u16.to_le_bytes()); // 16 GiB
         raw[0x0E] = 9; // DIMM
         raw[0x10] = 1; // device locator
+        raw[0x11] = 6; // bank locator
         raw[0x12] = 26; // DDR4
         raw[0x15..0x17].copy_from_slice(&3200u16.to_le_bytes());
         raw[0x17] = 2; // manufacturer
@@ -240,7 +245,7 @@ mod tests {
         raw[0x1A] = 5; // part number (ignored)
         raw[0x20..0x22].copy_from_slice(&2933u16.to_le_bytes());
         raw.extend_from_slice(
-            b"DIMM_A1\0ExampleVendor\0SECRET-SERIAL\0SECRET-ASSET\0SECRET-PART\0\0",
+            b"DIMM_A1\0ExampleVendor\0SECRET-SERIAL\0SECRET-ASSET\0M471A2K43DB1-CWE\0BANK0\0\0",
         );
         raw
     }
@@ -249,6 +254,8 @@ mod tests {
     fn parses_known_fields_and_ignores_identifiers() {
         let device = parse_memory_device(&device_structure()).unwrap();
         assert_eq!(device.slot.as_deref(), Some("DIMM_A1"));
+        assert_eq!(device.bank_locator.as_deref(), Some("BANK0"));
+        assert_eq!(device.part_number.as_deref(), Some("M471A2K43DB1-CWE"));
         assert_eq!(device.manufacturer.as_deref(), Some("ExampleVendor"));
         assert_eq!(device.size_bytes, Some(16 * 1024 * 1024 * 1024));
         assert_eq!(device.form_factor.as_deref(), Some("DIMM"));

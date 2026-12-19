@@ -59,6 +59,9 @@ database uses an independent schema version.
   throughput. The busiest direction is used so full-duplex traffic is not added
   together. Missing speed remains unsupported rather than zero; high
   utilization is a capacity indicator, not a fault.
+- SMBIOS memory-module bank locator and part number, alongside slot, type,
+  rated/configured speed and manufacturer. Serial numbers and asset tags remain
+  unretained; the inventory is surfaced in Topology and Health evidence.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

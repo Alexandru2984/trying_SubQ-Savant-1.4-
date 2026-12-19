@@ -401,7 +401,7 @@ pub fn inspect(
     let mut components = Vec::new();
     components.push(cpu_health(inventory, snapshot));
     components.extend(gpu_health(snapshot));
-    components.push(memory_health(snapshot));
+    components.push(memory_health(inventory, snapshot));
     components.extend(storage_health(snapshot, smart));
     components.extend(filesystem_health(inventory));
     components.extend(battery_health(snapshot));
@@ -819,8 +819,24 @@ fn gpu_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
         .collect()
 }
 
-fn memory_health(snapshot: &Snapshot) -> ComponentHealth {
+fn memory_health(inventory: &Inventory, snapshot: &Snapshot) -> ComponentHealth {
     let mut component = ComponentHealth::new("memory", ComponentKind::Memory, "System memory");
+    component.add_evidence(HealthEvidence::new(
+        EvidenceNature::HardwareReported,
+        "memory.modules",
+        format!(
+            "{} SMBIOS memory module(s)",
+            inventory.memory_devices.devices.len()
+        ),
+        "/sys/firmware/dmi/tables",
+        inventory.memory_devices.availability,
+    ));
+    if inventory.memory_devices.availability != Availability::Available {
+        component.add_missing(format!(
+            "SMBIOS memory-module details ({:?})",
+            inventory.memory_devices.availability
+        ));
+    }
     let total = snapshot.memory.total_bytes;
     let available = snapshot.memory.available_bytes;
     let mut state = HealthState::Unknown;
@@ -1821,6 +1837,31 @@ mod tests {
                 .evidence
                 .iter()
                 .any(|evidence| evidence.metric == "memory.numa.cpulist")
+        );
+    }
+
+    #[test]
+    fn memory_module_inventory_is_evidence_without_a_health_score() {
+        let inventory = Inventory {
+            memory_devices: crate::model::devices::DmiMemoryInventory {
+                devices: vec![crate::model::devices::MemoryDevice {
+                    slot: Some("DIMM0".to_string()),
+                    bank_locator: Some("BANK0".to_string()),
+                    part_number: Some("FIXTURE-PART".to_string()),
+                    availability: Availability::Available,
+                    ..crate::model::devices::MemoryDevice::default()
+                }],
+                availability: Availability::Available,
+            },
+            ..Inventory::default()
+        };
+        let profile = inspect(&inventory, &Snapshot::default(), &HashMap::new(), None);
+        let memory = profile.component("memory").unwrap();
+        assert!(
+            memory
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "memory.modules")
         );
     }
 

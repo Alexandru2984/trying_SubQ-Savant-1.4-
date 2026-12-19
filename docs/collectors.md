@@ -316,3 +316,9 @@ numbers, machine IDs, hostnames and usernames are never read. Placeholder DMI st
 ("To Be Filled By O.E.M.", "Default string", ...) are treated as unavailable. Virtualization is
 reported only from known DMI signatures or the CPU hypervisor flag; containers only from
 well-known markers (`/.dockerenv`, `/run/systemd/container`, cgroup names).
+
+SMBIOS type 17 memory-device entries are read from `/sys/firmware/dmi/entries/17-*/raw`.
+Device locator (slot), bank locator, part number, size, form factor, memory type, rated/configured
+speed and manufacturer are retained as bounded strings. Serial numbers and asset tags are
+never retained. Missing or unreadable entries are reported as unsupported, restricted or
+invalid rather than as zero-capacity modules.

@@ -151,6 +151,10 @@ pub struct StorageController {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MemoryDevice {
     pub slot: Option<String>,
+    #[serde(default)]
+    pub bank_locator: Option<String>,
+    #[serde(default)]
+    pub part_number: Option<String>,
     pub size_bytes: Option<u64>,
     pub form_factor: Option<String>,
     pub memory_type: Option<String>,
