@@ -1387,13 +1387,38 @@ fn network_health(inventory: &Inventory, snapshot: &Snapshot) -> ComponentHealth
         )
         .with_value(Some(errors as f64), Some("count")),
     );
-    let state = if errors > 0 || down > 0 {
+    let mut state = if errors > 0 || down > 0 {
         HealthState::Attention
     } else if up == 0 && !inventory.network.is_empty() {
         HealthState::Unknown
     } else {
         HealthState::Healthy
     };
+    let maximum_utilization = snapshot
+        .networks
+        .iter()
+        .filter_map(|network| network.utilization_percent())
+        .reduce(f64::max);
+    if let Some(utilization) = maximum_utilization {
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::Derived,
+                "network.utilization",
+                format!("maximum interface utilization {utilization:.1} %"),
+                "/sys/class/net/*/speed",
+                Availability::Available,
+            )
+            .with_value(Some(utilization), Some("%")),
+        );
+        if utilization >= 90.0 {
+            state = state.max(HealthState::Attention);
+            component.add_limitation(
+                "High interface utilization is a capacity indicator, not a fault".to_string(),
+            );
+        }
+    } else {
+        component.add_missing("Negotiated link speed for interface utilization");
+    }
     component.with_state(state)
 }
 
@@ -2062,6 +2087,35 @@ mod tests {
                 .iter()
                 .any(|component| component.id == "filesystem"
                     && component.state == HealthState::Unsupported)
+        );
+    }
+
+    #[test]
+    fn high_network_utilization_is_attention_with_a_limitation() {
+        let snapshot = Snapshot {
+            networks: vec![NetworkSample {
+                name: "eth0".to_string(),
+                speed_mbps: Some(1000),
+                rx_bytes_per_sec: Some(125_000_000.0),
+                tx_bytes_per_sec: Some(0.0),
+                ..NetworkSample::default()
+            }],
+            ..Snapshot::default()
+        };
+        let profile = inspect(&Inventory::default(), &snapshot, &HashMap::new(), None);
+        let network = profile.component("network").unwrap();
+        assert_eq!(network.state, HealthState::Attention);
+        assert!(
+            network
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "network.utilization")
+        );
+        assert!(
+            network
+                .limitations
+                .iter()
+                .any(|limitation| limitation.contains("capacity indicator"))
         );
     }
 

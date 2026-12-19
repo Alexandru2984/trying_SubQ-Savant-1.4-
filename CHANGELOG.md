@@ -55,6 +55,10 @@ database uses an independent schema version.
   states for DRM/hwmon adapters and integration into metrics, health and
   topology capability reporting. These are vendor-reported values, not
   HardwareScope recommendations.
+- Network-interface utilization from negotiated sysfs link speed and derived
+  throughput. The busiest direction is used so full-duplex traffic is not added
+  together. Missing speed remains unsupported rather than zero; high
+  utilization is a capacity indicator, not a fault.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

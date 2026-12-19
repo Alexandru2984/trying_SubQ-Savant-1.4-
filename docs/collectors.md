@@ -149,7 +149,10 @@ counters are a separate category available through the manual health query.
 
 Throughput is derived from byte/packet counter deltas. Aggregates include only physical,
 non-loopback interfaces, so bridged, container and VPN traffic is not double counted. Counter
-resets and zero intervals yield unavailable rates.
+resets and zero intervals yield unavailable rates. Negotiated speed comes from
+`/sys/class/net/<name>/speed`; drivers report `-1` for a down or unknown link, which stays
+unavailable. Utilization is the busiest direction divided by speed, clamped to 100 %; receive
+and transmit are never added together as if the link were half-duplex.
 
 On inventory refresh, operational state, negotiated speed and MTU are compared with the
 previous inventory. Appearance, disappearance, link-state, speed and MTU changes become

@@ -1577,6 +1577,12 @@ impl<'a> Builder<'a> {
 
     fn add_network(&mut self) {
         for interface in &self.inventory.network {
+            let live = self
+                .snapshot
+                .networks
+                .iter()
+                .find(|sample| sample.name == interface.name);
+            let utilization = live.and_then(|sample| sample.utilization_percent());
             self.add_node(TopologyNode {
                 id: format!("net-{}", interface.name),
                 kind: TopologyKind::NetworkAdapter,
@@ -1608,6 +1614,18 @@ impl<'a> Builder<'a> {
                     (
                         "virtual".to_string(),
                         interface.virtual_interface.to_string(),
+                    ),
+                    (
+                        "live speed".to_string(),
+                        live.and_then(|sample| sample.speed_mbps)
+                            .map(|speed| format!("{speed} Mbit/s"))
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "utilization".to_string(),
+                        utilization
+                            .map(|value| format!("{value:.1} %"))
+                            .unwrap_or_else(|| "unavailable".to_string()),
                     ),
                 ],
                 sensor_ids: Vec::new(),

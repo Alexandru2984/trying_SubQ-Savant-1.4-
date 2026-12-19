@@ -351,6 +351,23 @@ pub struct NetworkSample {
     pub tx_errors: Option<u64>,
     pub rx_dropped: Option<u64>,
     pub tx_dropped: Option<u64>,
+    /// Negotiated link speed, when the kernel reports a positive value.
+    #[serde(default)]
+    pub speed_mbps: Option<u64>,
+}
+
+impl NetworkSample {
+    /// Busiest-direction utilization against the negotiated link speed.
+    /// Full-duplex directions are never added together.
+    pub fn utilization_percent(&self) -> Option<f64> {
+        let speed = self.speed_mbps? as f64 * 125_000.0;
+        if speed <= 0.0 {
+            return None;
+        }
+        let rx = self.rx_bytes_per_sec.filter(|value| value.is_finite())?;
+        let tx = self.tx_bytes_per_sec.filter(|value| value.is_finite())?;
+        Some((rx.max(tx) / speed * 100.0).clamp(0.0, 100.0))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -6,6 +6,7 @@
 //! traffic is not counted several times.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::model::snapshot::{NetInfo, NetworkSample};
@@ -121,21 +122,27 @@ pub fn interface_kind(name: &str) -> (String, bool) {
     (kind.to_string(), !has_device)
 }
 
+/// Negotiated speed from sysfs. Drivers report -1 when the link is down or the
+/// speed is unknown; zero and implausible values are also unavailable.
+pub fn interface_speed_from(root: &Path, name: &str) -> Option<u64> {
+    read_parse::<i64>(root.join(name).join("speed"))
+        .filter(|speed| *speed > 0 && *speed <= 1_000_000)
+        .map(|speed| speed as u64)
+}
+
 /// Collect static interface inventory (no MAC or IP addresses).
 pub fn collect_network_info() -> Vec<NetInfo> {
     let mut interfaces = Vec::new();
     for name in list_dir("/sys/class/net") {
         let base = format!("/sys/class/net/{name}");
         let (kind, virtual_interface) = interface_kind(&name);
+        let speed_mbps = interface_speed_from(Path::new("/sys/class/net"), &name);
         interfaces.push(NetInfo {
             name,
             kind,
             virtual_interface,
             operational_state: read_attr(format!("{base}/operstate")).ok().flatten(),
-            speed_mbps: read_parse::<i64>(format!("{base}/speed")).and_then(|speed| {
-                // Drivers report -1 when the link is down or speed is unknown.
-                (speed > 0).then_some(speed as u64)
-            }),
+            speed_mbps,
             mtu: read_parse(format!("{base}/mtu")),
         });
     }
@@ -184,6 +191,7 @@ impl NetworkCollector {
                 tx_errors: Some(current.tx_errors),
                 rx_dropped: Some(current.rx_dropped),
                 tx_dropped: Some(current.tx_dropped),
+                speed_mbps: interface_speed_from(Path::new("/sys/class/net"), name),
             });
         }
         self.previous.retain(|name, _| counters.contains_key(name));
@@ -245,6 +253,36 @@ Inter-|   Receive                                                |  Transmit
         assert_eq!(wlan.tx_errors, 3);
         assert_eq!(wlan.tx_dropped, 4);
         assert_eq!(parsed.len(), 2);
+    }
+
+    #[test]
+    fn interface_speed_fixture_handles_down_and_invalid_values() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, speed) in [("eth0", "1000\n"), ("wlan0", "-1\n"), ("bad", "0\n")] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("speed"), speed).unwrap();
+        }
+        assert_eq!(interface_speed_from(dir.path(), "eth0"), Some(1000));
+        assert_eq!(interface_speed_from(dir.path(), "wlan0"), None);
+        assert_eq!(interface_speed_from(dir.path(), "bad"), None);
+        assert_eq!(interface_speed_from(dir.path(), "missing"), None);
+    }
+
+    #[test]
+    fn utilization_requires_speed_and_uses_the_busiest_direction() {
+        let sample = NetworkSample {
+            speed_mbps: Some(1000),
+            rx_bytes_per_sec: Some(62_500_000.0),
+            tx_bytes_per_sec: Some(125_000_000.0),
+            ..NetworkSample::default()
+        };
+        assert_eq!(sample.utilization_percent(), Some(100.0));
+        let no_speed = NetworkSample {
+            speed_mbps: None,
+            ..sample
+        };
+        assert_eq!(no_speed.utilization_percent(), None);
     }
 
     #[test]

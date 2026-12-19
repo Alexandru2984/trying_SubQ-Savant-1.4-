@@ -301,6 +301,36 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
                 .with_device(network.name.clone()),
             );
         }
+        let utilization = network.utilization_percent();
+        let availability = if utilization.is_some() {
+            Availability::Available
+        } else if network.speed_mbps.is_none() {
+            Availability::Unsupported
+        } else {
+            Availability::NotSampled
+        };
+        let source = format!("/sys/class/net/{}/speed", network.name);
+        let metric = match utilization {
+            Some(value) => Metric::new(
+                format!("network.{}.utilization", network.name),
+                format!("Network {} utilization", network.name),
+                Unit::Percent,
+                MetricKind::DerivedRate,
+                source.as_str(),
+                Some(value),
+                timestamp_ms,
+            ),
+            None => Metric::unavailable(
+                format!("network.{}.utilization", network.name),
+                format!("Network {} utilization", network.name),
+                Unit::Percent,
+                MetricKind::DerivedRate,
+                source.as_str(),
+                availability,
+                timestamp_ms,
+            ),
+        };
+        push(&mut metrics, metric.with_device(network.name.clone()));
     }
 
     for sensor in &snapshot.sensors {
@@ -588,8 +618,8 @@ pub fn availability_counts(metrics: &[Metric]) -> std::collections::BTreeMap<Ava
 mod tests {
     use super::*;
     use crate::model::snapshot::{
-        CpuSample, DiskSample, GpuSample, MemoryErrorSample, MemorySample, SensorCategory,
-        SensorReading,
+        CpuSample, DiskSample, GpuSample, MemoryErrorSample, MemorySample, NetworkSample,
+        SensorCategory, SensorReading,
     };
 
     #[test]
@@ -719,6 +749,42 @@ mod tests {
             .unwrap();
         assert_eq!(power_limit.value, None);
         assert_eq!(power_limit.availability, Availability::NotSampled);
+    }
+
+    #[test]
+    fn network_utilization_is_explicit_when_speed_is_missing() {
+        let snapshot = Snapshot {
+            networks: vec![
+                NetworkSample {
+                    name: "eth0".to_string(),
+                    speed_mbps: Some(1000),
+                    rx_bytes_per_sec: Some(125_000_000.0),
+                    tx_bytes_per_sec: Some(0.0),
+                    ..NetworkSample::default()
+                },
+                NetworkSample {
+                    name: "wlan0".to_string(),
+                    speed_mbps: None,
+                    rx_bytes_per_sec: Some(1.0),
+                    tx_bytes_per_sec: Some(1.0),
+                    ..NetworkSample::default()
+                },
+            ],
+            ..Snapshot::default()
+        };
+        let metrics = flatten_snapshot(&snapshot, 1);
+        let eth0 = metrics
+            .iter()
+            .find(|metric| metric.id == "network.eth0.utilization")
+            .unwrap();
+        assert_eq!(eth0.value, Some(100.0));
+        assert_eq!(eth0.availability, Availability::Available);
+        let wlan0 = metrics
+            .iter()
+            .find(|metric| metric.id == "network.wlan0.utilization")
+            .unwrap();
+        assert_eq!(wlan0.value, None);
+        assert_eq!(wlan0.availability, Availability::Unsupported);
     }
 
     #[test]
