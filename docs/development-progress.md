@@ -2,9 +2,22 @@
 
 ## Milestone
 
-- Target: **HardwareScope 0.9.0** — Distributed Infrastructure Monitoring.
-- Baseline: verified 0.8.0 at `76c00a2` (612 tests).
-- Current tree: 0.9.0 implementation on `main`, uncommitted at the time of writing.
+- Target: **HardwareScope 0.10.0** — Unified Hardware and Firmware Intelligence.
+- Baseline: verified 0.9.0 at `52581e1` (743 tests).
+- Current tree: 0.10.0 development on `main`; version stays `0.9.0` until the
+  0.10.0 release gates pass.
+
+## 0.10.0 stages
+
+| Stage | Status | Evidence |
+| --- | --- | --- |
+| 1. Baseline audit and FirmwareScope contract inspection | Done | FirmwareScope repo at `665fcae` inspected read-only; 0.9.0 package SHA-256 re-verified |
+| 2. Rust exchange implementation and golden fixtures | Done | `src/exchange/`; 8 valid, 6 invalid fixtures agree; legacy conversion; `tests/firmwarescope_contract.rs` |
+| 3. Real hardware observation export and metadata import | Partial | Platform/telemetry/benchmark export done; persistent import store and firmware revision history pending |
+| 4. Firmware intelligence and cross-domain investigation | Not started | Requires stage 3 persistence |
+| 5. Distributed benchmark GPUI and authorization lifecycle | Not started | Backend authorization from 0.9.0 preserved |
+| 6. Fleet reliability, privacy, persistence and recovery | Not started | |
+| 7. Actual interoperability acceptance, performance and release | Partial | Real FirmwareScope validator acceptance done; full round trip and release pending |
 
 ## Implemented for 0.9.0
 
@@ -100,14 +113,14 @@ the documented limitations below.
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     622 passed, 0 failed
+  library:     639 passed, 0 failed
   binary:       95 passed, 0 failed
-  integration:  18 passed, 0 failed
-  total:       743 passed, 0 failed
+  integration:  27 passed, 0 failed
+  total:       761 passed, 0 failed
 GitHub Actions CI                                 passed (run 50487685770, commit 817431b)
 ```
 
-The 0.8.0 baseline had 612 tests. This tree adds 131.
+The 0.9.0 baseline had 743 tests. This tree adds 18.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host

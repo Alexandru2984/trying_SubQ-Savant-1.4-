@@ -1,0 +1,54 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "benchmark_metadata",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "obs-benchmark-synthetic-01",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope synthetic fixture",
+    "version": "0.9.0"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "benchmark.metadata"
+    ],
+    "optional": [
+      "future.additive.example"
+    ]
+  },
+  "provenance": {
+    "sourceId": "obs-benchmark-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "id": "bench-synthetic-001",
+    "name": "Synthetic boot latency benchmark",
+    "startedAt": "2026-12-19T00:00:00.000Z",
+    "endedAt": "2026-12-19T00:00:05.000Z",
+    "tool": {
+      "name": "SyntheticBench",
+      "version": "1.0.0"
+    },
+    "windows": [
+      {
+        "startedAt": "2026-12-19T00:00:00.000Z",
+        "endedAt": "2026-12-19T00:00:02.000Z",
+        "durationMs": 2000,
+        "sampleCount": 60
+      }
+    ],
+    "metrics": [
+      {
+        "name": "boot.marker.latency",
+        "unit": "ms",
+        "value": 1121.0
+      }
+    ]
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "firmware_identity",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "fw-identity-synthetic-01",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope synthetic fixture",
+    "version": "0.9.0"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "firmware.identity"
+    ],
+    "optional": [
+      "future.additive.example"
+    ]
+  },
+  "provenance": {
+    "sourceId": "fw-identity-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "firmwareSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "formatKey": "uefi.fv",
+    "parserVersion": "0.9.0",
+    "versionLabel": "synthetic-r2",
+    "manufacturer": "SyntheticBoardCo",
+    "productName": "LabBoard X1",
+    "boardProduct": "SB-X1"
+  }
+}

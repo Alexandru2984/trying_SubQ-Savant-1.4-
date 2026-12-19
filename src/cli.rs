@@ -72,6 +72,11 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = EvidenceFormat::Text)]
         format: EvidenceFormat,
     },
+    /// FirmwareScope exchange contract v1 workflows.
+    Exchange {
+        #[command(subcommand)]
+        command: ExchangeCommand,
+    },
     /// Narrow, marked acceptance mode used by the restart integration test.
     /// It performs fixed persistence operations only and requires
     /// HARDWARESCOPE_ACCEPTANCE=1 plus a marked profile directory.
@@ -95,6 +100,44 @@ pub enum EvidenceFormat {
     Json,
     Csv,
     Html,
+}
+
+/// Exchange contract CLI operations.
+#[derive(Debug, Subcommand)]
+pub enum ExchangeCommand {
+    /// Export a real read-only hardware observation document.
+    Export {
+        /// Document kind: `platform`, `telemetry` or `benchmark`.
+        #[arg(long, default_value = "platform")]
+        kind: String,
+        /// Output JSON file.
+        #[arg(long)]
+        output: std::path::PathBuf,
+        /// Sampling interval for telemetry exports, in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        interval: u64,
+        /// Number of telemetry samples.
+        #[arg(long, default_value_t = 3)]
+        count: u32,
+    },
+    /// Validate one exchange document against contract v1.
+    Validate {
+        /// Document file.
+        file: std::path::PathBuf,
+        /// Emit structured JSON diagnostics.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Convert a legacy virtual observation and validate the result.
+    Legacy {
+        /// Legacy document file.
+        file: std::path::PathBuf,
+        /// Output exchange file.
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
+    /// Print the supported contract capabilities and bounds.
+    Capabilities,
 }
 
 impl Arguments {
@@ -474,6 +517,236 @@ fn run_replay(scenario: SyntheticScenario, compare: bool, json: bool) -> i32 {
     0
 }
 
+fn run_exchange(command: ExchangeCommand) -> i32 {
+    use hardwarescope::exchange::observe;
+    use hardwarescope::exchange::{convert_legacy_bytes, validate_bytes};
+
+    match command {
+        ExchangeCommand::Export {
+            kind,
+            output,
+            interval,
+            count,
+        } => {
+            let document = match kind.as_str() {
+                "platform" => {
+                    let inventory = collect_inventory();
+                    match observe::platform_observation(
+                        &inventory,
+                        None,
+                        &observe::PlatformExportOptions::default(),
+                    ) {
+                        Ok(document) => document,
+                        Err(error) => {
+                            eprintln!("exchange export: {error}");
+                            return 2;
+                        }
+                    }
+                }
+                "telemetry" => {
+                    let snapshot = take_snapshot(interval, count);
+                    let aggregates: Vec<observe::TelemetryAggregate> =
+                        flatten_snapshot(&snapshot, snapshot.sampled_at_ms)
+                            .into_iter()
+                            .map(|metric| {
+                                observe::TelemetryAggregate::from_points(
+                                    &metric.id,
+                                    metric.unit.symbol(),
+                                    &[(snapshot.sampled_at_ms, metric.value)],
+                                )
+                            })
+                            .collect();
+                    let started = snapshot
+                        .sampled_at_ms
+                        .saturating_sub(interval.saturating_mul(count.max(1) as u64));
+                    observe::telemetry_window(
+                        "hardwarescope-telemetry-export",
+                        started,
+                        snapshot.sampled_at_ms,
+                        &aggregates,
+                    )
+                }
+                "benchmark" => {
+                    use std::sync::Arc;
+                    use std::sync::atomic::{AtomicBool, AtomicU8};
+                    let config = hardwarescope::benchmark::BenchmarkConfig {
+                        workload: hardwarescope::benchmark::Workload::CpuInteger,
+                        duration: Duration::from_millis(500),
+                        threads: 1,
+                        ..Default::default()
+                    };
+                    let result = hardwarescope::benchmark::run_benchmark(
+                        &config,
+                        &hardwarescope::benchmark::BenchmarkLimits::default(),
+                        Arc::new(AtomicBool::new(false)),
+                        Arc::new(AtomicU8::new(0)),
+                    );
+                    observe::benchmark_metadata("hardwarescope-benchmark-export", &result)
+                }
+                other => {
+                    eprintln!(
+                        "exchange export: unknown kind {other:?} (platform, telemetry, benchmark)"
+                    );
+                    return 2;
+                }
+            };
+            let text = serde_json::to_string_pretty(&document).unwrap_or_default();
+            if let Err(error) = std::fs::write(&output, text) {
+                eprintln!("exchange export: {error}");
+                return 2;
+            }
+            let outcome = validate_bytes(&std::fs::read(&output).unwrap_or_default());
+            if !outcome.is_valid() {
+                eprintln!(
+                    "exchange export: produced document failed validation: {:?}",
+                    outcome.errors
+                );
+                return 2;
+            }
+            println!(
+                "wrote {} ({} bytes, sha256 {})",
+                output.display(),
+                std::fs::metadata(&output)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0),
+                hardwarescope::exchange::document_digest(&document)
+            );
+            0
+        }
+        ExchangeCommand::Validate { file, json } => {
+            let bytes = match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("exchange validate: {error}");
+                    return 2;
+                }
+            };
+            let outcome = validate_bytes(&bytes);
+            if json {
+                let diagnostics: Vec<serde_json::Value> = outcome
+                    .errors
+                    .iter()
+                    .chain(outcome.warnings.iter())
+                    .take(200)
+                    .map(|diagnostic| {
+                        serde_json::json!({
+                            "severity": diagnostic.severity.as_str(),
+                            "code": diagnostic.code,
+                            "field": diagnostic.field,
+                            "message": diagnostic.message,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "valid": outcome.is_valid(),
+                        "file": file.display().to_string(),
+                        "diagnostics": diagnostics,
+                        "digest": outcome.document.as_ref().map(|document| {
+                            hardwarescope::exchange::document_digest(&document.raw)
+                        }),
+                    }))
+                    .unwrap_or_default()
+                );
+            } else if outcome.is_valid() {
+                let document = outcome.document.as_ref().unwrap();
+                println!(
+                    "valid: {} {} domain={} producer={} {}",
+                    document.envelope.document_type.as_str(),
+                    document.envelope.document_id,
+                    document.envelope.observation_domain.as_str(),
+                    document.envelope.producer.name,
+                    document.envelope.producer.version
+                );
+                for warning in &outcome.warnings {
+                    eprintln!(
+                        "warning [{}] {}: {}",
+                        warning.code, warning.field, warning.message
+                    );
+                }
+            } else {
+                for error in &outcome.errors {
+                    eprintln!("error [{}] {}: {}", error.code, error.field, error.message);
+                }
+            }
+            if outcome.is_valid() { 0 } else { 2 }
+        }
+        ExchangeCommand::Legacy { file, output } => {
+            let bytes = match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("exchange legacy: {error}");
+                    return 2;
+                }
+            };
+            let conversion = match convert_legacy_bytes(&bytes) {
+                Ok(conversion) => conversion,
+                Err(error) => {
+                    eprintln!(
+                        "exchange legacy: [{}] {}: {}",
+                        error.code, error.field, error.message
+                    );
+                    return 2;
+                }
+            };
+            let text = serde_json::to_string_pretty(&conversion.document).unwrap_or_default();
+            if let Err(error) = std::fs::write(&output, text) {
+                eprintln!("exchange legacy: {error}");
+                return 2;
+            }
+            let outcome = validate_bytes(&std::fs::read(&output).unwrap_or_default());
+            if !outcome.is_valid() {
+                eprintln!(
+                    "exchange legacy: converted document failed validation: {:?}",
+                    outcome.errors
+                );
+                return 2;
+            }
+            println!(
+                "converted {} to {} (original sha256 {})",
+                file.display(),
+                output.display(),
+                conversion.original_sha256
+            );
+            0
+        }
+        ExchangeCommand::Capabilities => {
+            println!("schema: {}", hardwarescope::exchange::SCHEMA);
+            println!(
+                "contract: {}.{}",
+                hardwarescope::exchange::CONTRACT_VERSION,
+                hardwarescope::exchange::CONTRACT_MINOR
+            );
+            println!(
+                "limits: bytes={} depth={} nodes={} string={}",
+                hardwarescope::exchange::MAX_BYTES,
+                hardwarescope::exchange::MAX_DEPTH,
+                hardwarescope::exchange::MAX_NODES,
+                hardwarescope::exchange::MAX_STRING
+            );
+            println!(
+                "document types: {}",
+                hardwarescope::exchange::DocumentType::ALL
+                    .iter()
+                    .map(|kind| kind.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            println!(
+                "domains: {}",
+                hardwarescope::exchange::ObservationDomain::ALL
+                    .iter()
+                    .map(|domain| domain.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            );
+            println!("legacy input: {}", hardwarescope::exchange::LEGACY_SCHEMA);
+            0
+        }
+    }
+}
+
 fn run_evidence(file: &Path, format: EvidenceFormat) -> i32 {
     let metadata = match std::fs::metadata(file) {
         Ok(metadata) => metadata,
@@ -553,6 +826,7 @@ pub fn run(command: Command) -> i32 {
             json,
         } => return run_replay(scenario, compare, json),
         Command::Evidence { file, format } => return run_evidence(&file, format),
+        Command::Exchange { command } => return run_exchange(command),
         Command::Acceptance { profile, step } => return run_acceptance(&profile, step),
     }
     0

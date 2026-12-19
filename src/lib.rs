@@ -15,6 +15,7 @@ pub mod correlation;
 pub mod destination;
 pub mod diagnostics;
 pub mod evidence;
+pub mod exchange;
 pub mod export;
 pub mod filesystem_state;
 pub mod fleet;

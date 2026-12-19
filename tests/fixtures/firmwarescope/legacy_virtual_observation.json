@@ -1,0 +1,63 @@
+{
+  "schema": "firmwarescope.lab.hardware-scope-observation.v1",
+  "generatedBy": {
+    "name": "FirmwareScope",
+    "version": "0.8.0"
+  },
+  "exportedAt": "2026-12-19T00:00:00.000Z",
+  "provenance": {
+    "experimentId": "exp-legacy-synthetic",
+    "firmwareCodeSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "applicationSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "qemuVersion": "10.2.1",
+    "isolatedVirtualMachine": true
+  },
+  "hostMeasurements": {
+    "experimentDurationMs": 1234,
+    "serialBytes": 512
+  },
+  "virtualHardwareConfiguration": {
+    "machine": "q35",
+    "acceleration": "tcg",
+    "cpuModel": "qemu64",
+    "cpuCount": 1,
+    "memoryMiB": 256,
+    "display": "none"
+  },
+  "guestObserved": {
+    "acpiTables": [
+      {
+        "signature": "FACP",
+        "length": 244,
+        "checksumValid": true
+      }
+    ],
+    "smbios": {
+      "entryFound": true,
+      "structures": [
+        {
+          "type": 1,
+          "typeName": "System Information",
+          "strings": [
+            "QEMU",
+            "pc-q35"
+          ]
+        }
+      ]
+    }
+  },
+  "nvramDiff": {
+    "ok": true,
+    "beforeCount": 0,
+    "afterCount": 1,
+    "added": 1,
+    "removed": 0,
+    "modified": 0,
+    "unchanged": 0
+  },
+  "qmpEvents": [],
+  "warnings": [],
+  "limitations": [
+    "Legacy synthetic fixture."
+  ]
+}

@@ -24,6 +24,7 @@ and privacy-conscious diagnostic reports.
 | --- | --- |
 | Workspace | One native GPUI window, collapsible sidebar, 19 sections, dark/light/system theme, English/Romanian localization, configurable overview cards with pinning/reordering/density/chart window, multi-GPU selection with remembered choice |
 | Distributed monitoring (optional) | Headless `hardwarescope-agent`, self-hosted `hardwarescope-collector` with optional active/passive HA on shared storage, and a read-only GPUI Infrastructure workspace. Standalone use needs no collector. One SQLite collector database, no broker, no Kubernetes and no external database |
+| Firmware interoperability | Independent Rust implementation of FirmwareScope Exchange Contract v1 (commit `665fcae`): bounded validation, domain separation, legacy virtual-observation conversion, real hardware observation export, metadata-only privacy. Real FirmwareScope 0.9.0 validator acceptance of a HardwareScope document; 8 valid and 6 invalid golden fixtures agree |
 | Agent | Reuses the same collectors as the desktop; CPU/memory/swap/pressure, storage, filesystems, network, sensors, GPU, battery, power, load, uptime and inventory; explicit collector enable/disable; interval and spool limits; no GPUI in headless builds |
 | Collector transport | TLS via rustls with a collector-generated CA and strict server verification; per-host HMAC-SHA256 request authentication, key generations, anti-replay nonces, bounded frames, timeouts and per-host rate limits |
 | Enrollment and identity | Stable `h_…` identity independent of IP/hostname/serial, short-lived single-use tokens hashed at rest, explicit host metadata/groups/tags, credential rotation, revocation, disable and confirmed removal, cloned-instance conflict detection |
@@ -32,7 +33,7 @@ and privacy-conscious diagnostic reports.
 | Server diagnostics | Read-only Docker API monitoring (no env/mounts/logs/control), opt-in read-only systemd unit metadata with bounded subprocess calls, and explicit HTTP/HTTPS/TCP service health checks with no redirects or discovery |
 | Fleet operations | Availability states (online/delayed/disconnected/unreachable/unknown/disabled/revoked), deterministic alerting with duration/hysteresis/cooldown/dedup/ack/silence/maintenance, cross-host evidence-based correlation surfaced in the investigation, capacity reports, multi-host evidence bundles, per-host remote investigation (metric chart, anomalies, timeline anchoring, before/during/after comparison, step and timed replay, verified evidence export), negotiated clock quality and optional bounded webhook notifications |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` for standalone use; full agent and collector administration workflows with machine-readable output |
-| Tests | 743 automated tests (630 library + 95 binary + 18 integration), including a real-TLS multi-host simulation covering enrollment, rejection, isolation, duplicates, revocation, restart recovery, bounded offline spooling and alert firing/recovery |
+| Tests | 761 automated tests (639 library + 95 binary + 27 integration), including a real-TLS multi-host simulation covering enrollment, rejection, isolation, duplicates, revocation, restart recovery, bounded offline spooling and alert firing/recovery |
 | CPU diagnostics | Topology view (packages, cores, siblings, NUMA, offline CPUs), idle-state residency, thermal-throttle counters, kernel vulnerability-mitigation status, reported thermal trip points |
 | Device explorers | Hierarchical PCI and USB trees with drivers, classes, link speeds, topology and declared power |
 | Metric inspector | Per-sensor detail with source, unit, availability, age, session statistics, history chart, favorite/hide, reset, clipboard copy and sound alert creation |
@@ -100,6 +101,22 @@ headless, read-only and connect outbound; the collector never sends them command
 [docs/infrastructure-evidence.md](docs/infrastructure-evidence.md) and
 [docs/collector-high-availability.md](docs/collector-high-availability.md) and
 [docs/remote-benchmarks.md](docs/remote-benchmarks.md).
+
+## Firmware interoperability (optional)
+
+HardwareScope implements the FirmwareScope Exchange Contract v1 independently in Rust. It
+validates and imports metadata-only firmware research documents, exports real read-only
+hardware observations, and keeps observation domains (`physical_hardware_observation`,
+`virtual_machine_configuration`, `synthetic_fixture`, `analyst_interpretation`, ...) strictly
+separate. Contract fixtures come from FirmwareScope commit `665fcae` with recorded SHA-256
+provenance. See [docs/firmware-interoperability.md](docs/firmware-interoperability.md).
+
+```bash
+hardwarescope exchange capabilities
+hardwarescope exchange export --kind platform --output observation.json
+hardwarescope exchange validate observation.json --json
+hardwarescope exchange legacy --file legacy.json --output converted.json
+```
 
 ## Not implemented / explicitly deferred
 

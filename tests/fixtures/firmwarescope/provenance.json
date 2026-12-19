@@ -1,0 +1,24 @@
+{
+  "files": {
+    "benchmark_metadata.json": "86c574b83a2f2e60240104152f32e5609c7cf70c689b8890f67b0a17ce1d10e4",
+    "evidence_references.json": "a6b0e449a5a7e24289dd73cb4511c81192e6351657bba9f2baef76a44750628b",
+    "firmware_identity.json": "79ad5248faaa7e9a0d28b5b21be0c68d3cedd1a2e9a7007353d523dd87f496b2",
+    "firmware_revision_observations.json": "0df2297c1b048121890e2950e4691bd2fb10ee24a72039accc37213c7663f2eb",
+    "hardware_observation.json": "f1cfe059b525a566078ab1576a995477dc1718a66437902cf6d8256a09a6eb78",
+    "hardwarescope-exchange-v1.schema.json": "c47569c7bf1e7ea4e3f4021d0f9735fa598c426902df38c9294ba5ef7abd1e1f",
+    "incident_summary.json": "87cd9a6ee5afebf40d76bce0ba7be6c67619b09ad5324b56cae50f4e0984b0b7",
+    "invalid_bad_timestamp.json": "976eb9ac70525ecd82f9f20666123b099f8afb45ee7674aab5af6c6c38e2e868",
+    "invalid_broken_reference.json": "4bce2079e096c2a146a247b0a03621c2f210f814564295f7dacd1118dab79a4d",
+    "invalid_domain_mismatch.json": "058f6e1c2a1a106b23a1a7ce57493e13e6c1dab43416643aa38ee84398b878e0",
+    "invalid_duplicate_ids.json": "601993e234f269f580e04a0ac0c5f7c00f0cc5c850393c8452535b0b746f1551",
+    "invalid_major_version.json": "ab660482c020c913a4aea1c6cc6cf57acace28841f2ff44e0e255e950d98805f",
+    "invalid_unknown_required_feature.json": "5683c4dcefce5718df8c1e6d54525e2a7aaa63f844bc440e7589c328560296ab",
+    "legacy_virtual_observation.json": "4bb4bb7b3368551ff8ec498fb83871202680d220e8edebc2127888dd475e4e3e",
+    "telemetry_window.json": "3e990a0e8b1b66086703dd2fea4bba840c44d48cc489651410b35ab9a5b0b21d",
+    "virtual_laboratory_observation.json": "e2a34bd89bb0f39df3f4b21cd8e967294e9ee8a90cb1bf93e6128488a8af1f3e"
+  },
+  "notes": "Immutable contract material copied read-only for independent Rust validation. No FirmwareScope source or proprietary firmware bytes are included.",
+  "source_commit": "665fcae",
+  "source_contract": "Exchange Contract v1 (firmwarescope.hardwarescope.exchange.v1)",
+  "source_repository": "FirmwareScope"
+}

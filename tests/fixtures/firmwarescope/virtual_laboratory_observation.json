@@ -1,0 +1,91 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "virtual_laboratory_observation",
+  "observationDomain": "virtual_runtime_observation",
+  "documentId": "obs-virtual-synthetic-01",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope synthetic fixture",
+    "version": "0.9.0"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "virtual.laboratory"
+    ],
+    "optional": [
+      "future.additive.example"
+    ]
+  },
+  "provenance": {
+    "sourceId": "obs-virtual-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "experimentId": "exp-synthetic-001",
+    "state": "completed",
+    "firmwareCodeSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "firmwareVarsSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "applicationSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "applicationId": "lab-observer-reference",
+    "qemuVersion": "10.2.1",
+    "entryMode": "direct_efi",
+    "durationMs": 1234,
+    "serialBytes": 512,
+    "processCleanedUp": true,
+    "markersFound": [
+      "FSLAB:DONE:0"
+    ],
+    "markersMissing": [],
+    "phases": [],
+    "acpiTables": [
+      {
+        "signature": "FACP",
+        "length": 116,
+        "checksumValid": true,
+        "source": "guest_acpi_observation"
+      }
+    ],
+    "smbios": {
+      "entryFound": true,
+      "structures": [
+        {
+          "type": 1,
+          "typeName": "System Information",
+          "length": 27,
+          "strings": [
+            "QEMU",
+            "Standard PC (Q35 + ICH9, 2009)",
+            "pc-q35"
+          ]
+        }
+      ]
+    },
+    "effectiveConfig": {
+      "machine": "q35",
+      "acceleration": "tcg",
+      "cpuModel": "qemu64",
+      "cpuCount": 1,
+      "memoryMiB": 256
+    },
+    "nvramDiff": {
+      "ok": true,
+      "added": 1,
+      "removed": 0,
+      "modified": 0,
+      "unchanged": 0
+    },
+    "qmpEventNames": [
+      "QUERY_STATUS_BASELINE"
+    ],
+    "warnings": [],
+    "limitations": [
+      "Guest-reported virtual metadata is not physical hardware measurement."
+    ]
+  }
+}

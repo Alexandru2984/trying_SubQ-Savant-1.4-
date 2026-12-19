@@ -1,0 +1,129 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 2,
+  "contractMinor": 0,
+  "documentType": "platform_inventory",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "obs-invalid",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope synthetic fixture",
+    "version": "0.9.0"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "platform.inventory"
+    ],
+    "optional": [
+      "future.additive.example"
+    ]
+  },
+  "provenance": {
+    "sourceId": "obs-invalid",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "observedAt": "2026-12-19T00:00:01.000Z",
+    "identity": {
+      "manufacturer": "SyntheticBoardCo",
+      "productName": "LabBoard X1",
+      "boardManufacturer": "SyntheticBoardCo",
+      "boardProduct": "SB-X1",
+      "boardVersion": "B2",
+      "firmwareVendor": "SyntheticFirmware",
+      "firmwareVersion": "9.9.9-synthetic",
+      "firmwareRevision": "R2",
+      "systemSerial": "[REDACTED:serial_number]",
+      "systemUuid": "11111111-2222-3333-4444-555555555555",
+      "hostname": "lab-node-07"
+    },
+    "firmwareSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "cpu": {
+      "architecture": "x86_64",
+      "model": "Synthetic CPU",
+      "logicalCount": 8
+    },
+    "memory": {
+      "totalMiB": 32768,
+      "modules": 2,
+      "moduleType": "synthetic-dimm"
+    },
+    "pciDevices": [
+      {
+        "id": "pci-00:02.0",
+        "vendorId": "1af4",
+        "deviceId": "1042",
+        "classCode": "020000",
+        "description": "virtual test device"
+      },
+      {
+        "id": "pci-00:1f.0",
+        "vendorId": "8086",
+        "deviceId": "2918",
+        "classCode": "060100"
+      }
+    ],
+    "acpiTables": [
+      {
+        "signature": "FACP",
+        "length": 244,
+        "checksumValid": true,
+        "source": "synthetic_fixture"
+      },
+      {
+        "signature": "MCFG",
+        "length": 60,
+        "checksumValid": true,
+        "source": "synthetic_fixture"
+      }
+    ],
+    "smbiosStructures": [
+      {
+        "type": 0,
+        "typeName": "BIOS Information",
+        "length": 24,
+        "strings": [
+          "SyntheticFirmware",
+          "9.9.9"
+        ]
+      },
+      {
+        "type": 1,
+        "typeName": "System Information",
+        "length": 27,
+        "strings": [
+          "SyntheticBoardCo",
+          "LabBoard X1",
+          "R2"
+        ]
+      }
+    ],
+    "powerThermal": {
+      "powerSources": [
+        "ac"
+      ],
+      "thermalZones": 1,
+      "capabilitiesOnly": true
+    },
+    "telemetryContext": {
+      "collector": "synthetic",
+      "windowSeconds": 60
+    },
+    "missingFields": [
+      "storageDevices"
+    ],
+    "inferredFields": [],
+    "conflictingFields": [],
+    "redactedFields": [
+      "systemSerial"
+    ],
+    "redaction": {
+      "applied": true,
+      "note": "synthetic redaction marker"
+    }
+  }
+}

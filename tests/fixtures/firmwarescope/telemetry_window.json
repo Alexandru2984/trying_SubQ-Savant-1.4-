@@ -1,0 +1,62 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "telemetry_window",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "obs-telemetry-synthetic-01",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope synthetic fixture",
+    "version": "0.9.0"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "telemetry.windows"
+    ],
+    "optional": [
+      "future.additive.example"
+    ]
+  },
+  "provenance": {
+    "sourceId": "obs-telemetry-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "id": "telemetry-synthetic-001",
+    "startedAt": "2026-12-19T00:00:00.000Z",
+    "endedAt": "2026-12-19T00:01:00.000Z",
+    "durationMs": 60000,
+    "sampleCount": 120,
+    "missingSamples": 0,
+    "coveragePercent": 100.0,
+    "aggregation": "per_minute_mean_max",
+    "units": [
+      "celsius",
+      "percent",
+      "mhz"
+    ],
+    "metrics": [
+      {
+        "name": "cpu.temperature",
+        "unit": "celsius",
+        "min": 35.0,
+        "max": 61.5,
+        "mean": 48.25,
+        "sampleCount": 120
+      },
+      {
+        "name": "cpu.utilization",
+        "unit": "percent",
+        "min": 2.0,
+        "max": 44.0,
+        "mean": 18.5,
+        "sampleCount": 120
+      }
+    ]
+  }
+}

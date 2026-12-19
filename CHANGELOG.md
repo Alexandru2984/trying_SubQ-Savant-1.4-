@@ -4,6 +4,29 @@ All notable changes to HardwareScope are documented here. The project follows
 semantic versioning for its own application releases while the persisted
 database uses an independent schema version.
 
+## Unreleased (0.10.0 development)
+
+### Added
+
+- Independent Rust implementation of the FirmwareScope Exchange Contract v1 from the
+  immutable contract material at FirmwareScope commit `665fcae`: bounded parsing
+  (16 MiB, depth 32, 60,000 nodes, 64 KiB strings), strict UTC timestamps, identifier
+  policy, capability negotiation, domain/type separation, duplicate and reference
+  integrity, and structured diagnostics.
+- Legacy `firmwarescope.lab.hardware-scope-observation.v1` in-memory conversion to a
+  virtual laboratory observation with the original SHA-256 preserved.
+- Contract golden fixtures with recorded per-file SHA-256 provenance; all 8 valid
+  documents accepted and all 6 invalid documents rejected with their documented codes.
+- Real FirmwareScope 0.9.0 validator acceptance (offscreen, isolated XDG/HOME) of a real
+  HardwareScope platform observation generated from this machine, with identical
+  canonical SHA-256 in both implementations.
+- Read-only hardware observation export (`exchange export`) for platform inventory,
+  exact telemetry window aggregates and bounded benchmark metadata; missing ACPI/SMBIOS
+  table bytes and firmware artifact digests are listed as missing, never invented.
+- Privacy-preserving export defaults: hostname redacted, no serial numbers, UUIDs, MAC
+  addresses or home paths, and explicit missing/redacted field lists.
+- CLI `exchange capabilities|export|validate|legacy` workflows.
+
 ## 0.9.0
 
 ### Added

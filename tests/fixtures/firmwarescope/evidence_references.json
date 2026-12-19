@@ -1,0 +1,52 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "evidence_references",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "obs-evidence-refs-synthetic-01",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope synthetic fixture",
+    "version": "0.9.0"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "evidence.references"
+    ],
+    "optional": [
+      "future.additive.example"
+    ]
+  },
+  "provenance": {
+    "sourceId": "obs-evidence-refs-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "references": [
+      {
+        "id": "ev-synthetic-fw",
+        "kind": "firmware_artifact",
+        "domain": "static_artifact",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "description": "Synthetic firmware identity reference (no bytes).",
+        "availability": "available"
+      },
+      {
+        "id": "ev-synthetic-obs",
+        "kind": "observation_summary",
+        "domain": "synthetic_fixture",
+        "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "description": "Referenced by the synthetic firmware artifact record for link testing.",
+        "availability": "available",
+        "relatedIds": [
+          "ev-synthetic-fw"
+        ]
+      }
+    ]
+  }
+}

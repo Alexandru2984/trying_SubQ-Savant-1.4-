@@ -1,0 +1,47 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "incident_summary",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "obs-incident-synthetic-01",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope synthetic fixture",
+    "version": "0.9.0"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "incident.summaries"
+    ],
+    "optional": [
+      "future.additive.example"
+    ]
+  },
+  "provenance": {
+    "sourceId": "obs-incident-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "id": "incident-synthetic-001",
+    "title": "Synthetic fan ramp observation",
+    "severity": "medium",
+    "status": "observed",
+    "startedAt": "2026-12-19T00:00:10.000Z",
+    "endedAt": "2026-12-19T00:02:00.000Z",
+    "firmwareSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "firmwareRevision": "R2",
+    "summary": "Synthetic incident summary for testing correlation; temporal proximity does not prove causation.",
+    "evidenceRefs": [
+      "obs-telemetry-synthetic-01",
+      "fw-identity-synthetic-01"
+    ],
+    "affectedComponents": [
+      "synthetic.fan_controller"
+    ]
+  }
+}

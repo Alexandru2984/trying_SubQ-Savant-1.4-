@@ -1,0 +1,125 @@
+# FirmwareScope interoperability
+
+HardwareScope 0.10.0 implements the **FirmwareScope Exchange Contract v1**
+independently in Rust. It does not link to, modify or depend on FirmwareScope.
+
+## Exact contract source
+
+| Item | Value |
+| --- | --- |
+| Source repository | `FirmwareScope` (separate native C++/Qt/QML application) |
+| Verified commit | `665fcae` ("Record verified 0.9.0 CI run, package checksum and forensics evidence") |
+| Contract prose | `docs/interoperability.md`, `docs/hardware-scope-handoff.md` |
+| Schema projection | `schemas/interop/hardwarescope-exchange-v1.schema.json` |
+| Authoritative validator | `src/forensics/InteropExchange.cpp` |
+| Golden fixtures | `tests/fixtures/interop/` |
+| Schema identifier | `firmwarescope.hardwarescope.exchange.v1` |
+| Contract version | major `1`, minor `0` |
+
+The repository was inspected **read-only** through `git show 665fcae:<path>`.
+Its working tree (which contains unrelated in-progress changes) was never
+touched, checked out, cleaned or built.
+
+Adopted material is limited to the schema projection and the 15 interop JSON
+fixtures. They live in `tests/fixtures/firmwarescope/` together with
+`provenance.json`, which records the source commit and the SHA-256 of every
+file. A test verifies those hashes, so the fixtures cannot silently change.
+
+## Supported categories
+
+| Document type | Rust validation | Notes |
+| --- | --- | --- |
+| `firmware_identity` | Yes | SHA-256, format key, parser version, optional identity labels |
+| `platform_inventory` | Yes | Real HardwareScope export source |
+| `acpi_observations` | Yes | Signature/length/checksum shape |
+| `smbios_observations` | Yes | Structure/string bounds |
+| `firmware_revision_observations` | Yes | 1–128 revisions, identity required |
+| `telemetry_window` | Yes | Exact aggregates only; no fabricated percentiles |
+| `benchmark_metadata` | Yes | Real benchmark summaries |
+| `incident_summary` | Yes | Includes the reference `id_mismatch` warning |
+| `virtual_laboratory_observation` | Yes | Virtual domains only |
+| `evidence_references` | Yes | Duplicate ids and broken relations rejected |
+| Legacy `firmwarescope.lab.hardware-scope-observation.v1` | Converted | Converted in memory to `virtual_laboratory_observation` with the original digest preserved |
+
+## Validation
+
+Implemented bounds (all enforced before semantic checks):
+
+- 16 MiB document, JSON depth 32, 60,000 nodes, 64 KiB per string.
+- Strict UTC timestamps `YYYY-MM-DDTHH:MM:SS[.1-6 digits]Z` with real calendar
+  ranges (including leap years).
+- ASCII identifier policy `[A-Za-z0-9._:-]`.
+- Major version must be 1; unknown required capabilities reject the whole
+  document (no partial import); unknown optional capabilities produce
+  `unknown_optional_feature` and are preserved.
+- Domain/type compatibility, synthetic provenance cannot claim a physical
+  observation, duplicate identifiers, internal evidence references, collection
+  sizes, SHA-256 shape and boolean-vs-number distinctions.
+- Unknown optional fields are preserved in the parsed document.
+
+Diagnostics are structured (`severity`, stable `code`, bounded `field`,
+`message`).
+
+## Golden-fixture results
+
+All 8 valid fixtures are accepted, all 6 invalid fixtures are rejected with
+their documented code, and the legacy fixture converts and revalidates:
+
+```
+valid:   8 accepted
+invalid: 6 rejected (unsupported_major_version, invalid_timestamp,
+         broken_reference, domain_mismatch, unsupported_feature,
+         duplicate_identifier)
+legacy:  converted -> virtual_laboratory_observation, revalidated
+```
+
+Run with `cargo test --locked --test firmwarescope_contract`.
+
+## Real cross-language acceptance
+
+The verified FirmwareScope 0.9.0 package was available at
+`/tmp/opencode/pkg-artifacts09/FirmwareScope-0.9.0-Linux-x86_64.tar.gz`
+with SHA-256
+`b372ac83d88c029165f6e3992fe8e004b68b31d7c76ae908fc0a6127d686173d`
+(independently re-verified). It was extracted into a private temporary
+directory and run with isolated `HOME`/`XDG_*` directories and Qt's offscreen
+platform.
+
+A **real HardwareScope observation** was generated from this machine with:
+
+```bash
+hardwarescope exchange export --kind platform --output /tmp/opencode/hs-platform.json
+```
+
+FirmwareScope's own validator accepted it:
+
+```
+ok: true
+negotiation.compatible: true
+diagnostics.count: 0
+canonicalSha256: 27b8aa0ba536616b7619403d8e6124703ca1eac8737dd696ffbd2eb1adba949a
+```
+
+The `canonicalSha256` is byte-for-byte identical to HardwareScope's own
+canonical document digest, so both implementations agree on canonical JSON for
+this document.
+
+The same binary was run against all 14 fixture documents. Rust and C++ agree on
+every accept/reject outcome and on every error code; the only warnings are the
+contract's `unknown_optional_feature` for the fixture's deliberately unknown
+optional capability and `id_mismatch` for the incident fixture.
+
+## Honest gaps
+
+- The reverse direction (**FirmwareScope export -> HardwareScope**) was not run
+  through the C++ exporter: it requires a recorded
+  `firmwarescope.lab.experiment-result.v1`, and no such fixture exists at
+  `665fcae`. Rust imports and validates the contract fixtures instead of
+  claiming a live round trip.
+- The JSON Schema is a projection; the C++ validator is authoritative. This
+  Rust port follows the documented rules and the fixture-verified behavior,
+  but does not claim to have ported every C++ semantic check.
+- No firmware binaries, vendor images, signing keys or NVRAM contents are
+  imported or exported. The contract is metadata-only.
+- Validation, digests and signatures do not establish factual accuracy.
+  Provenance domains are preserved verbatim and never equated.
