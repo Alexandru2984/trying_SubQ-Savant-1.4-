@@ -44,6 +44,10 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   attention. Controller and DIMM rows are never summed together.
 - **Storage:** SMART/NVMe health, critical warning, media errors, sector
   indicators, spare, endurance, temperature, power-on hours and live latency.
+- **Filesystems:** total/available/used capacity per mount with explicit
+  attention/degraded/critical screening thresholds. Missing capacity is
+  `Unknown`; mount, filesystem-type and capacity-state changes also enter the
+  incident timeline. Paths are redacted and duplicate mounts are not summed.
 - **Battery:** estimated full/design capacity, cycles and power.
 - **Network:** interface up/down inventory, virtual-interface count,
   error/drop counters. Link-down or errors raise attention; all-unknown link

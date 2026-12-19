@@ -37,6 +37,7 @@ pub enum TopologyKind {
     Gpu,
     StorageController,
     StorageDevice,
+    Filesystem,
     UsbController,
     UsbDevice,
     NetworkAdapter,
@@ -47,7 +48,7 @@ pub enum TopologyKind {
 }
 
 impl TopologyKind {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::System,
         Self::Cpu,
         Self::CpuPackage,
@@ -63,6 +64,7 @@ impl TopologyKind {
         Self::Gpu,
         Self::StorageController,
         Self::StorageDevice,
+        Self::Filesystem,
         Self::UsbController,
         Self::UsbDevice,
         Self::NetworkAdapter,
@@ -89,6 +91,7 @@ impl TopologyKind {
             Self::Gpu => "gpu",
             Self::StorageController => "storage_controller",
             Self::StorageDevice => "storage_device",
+            Self::Filesystem => "filesystem",
             Self::UsbController => "usb_controller",
             Self::UsbDevice => "usb_device",
             Self::NetworkAdapter => "network_adapter",
@@ -116,6 +119,7 @@ impl TopologyKind {
             Self::Gpu => "topology.gpu",
             Self::StorageController => "topology.storage_controller",
             Self::StorageDevice => "topology.storage_device",
+            Self::Filesystem => "topology.filesystem",
             Self::UsbController => "topology.usb_controller",
             Self::UsbDevice => "topology.usb_device",
             Self::NetworkAdapter => "topology.network_adapter",
@@ -1259,8 +1263,9 @@ impl<'a> Builder<'a> {
             });
         }
         for disk in &self.inventory.disks {
+            let disk_id = format!("disk-{}", disk.name);
             self.add_node(TopologyNode {
-                id: format!("disk-{}", disk.name),
+                id: disk_id.clone(),
                 kind: TopologyKind::StorageDevice,
                 label: disk
                     .model
@@ -1310,6 +1315,67 @@ impl<'a> Builder<'a> {
                     Availability::TemporarilyUnavailable
                 },
             });
+            for (index, filesystem) in disk.filesystems.iter().enumerate() {
+                let state = crate::filesystem_state::FilesystemState::from_capacity(
+                    filesystem.total_bytes,
+                    filesystem.available_bytes,
+                );
+                let used = match (filesystem.total_bytes, filesystem.available_bytes) {
+                    (Some(total), Some(available)) if total > 0 => Some(
+                        total.saturating_sub(available.min(total)) as f64 / total as f64 * 100.0,
+                    ),
+                    _ => None,
+                };
+                self.add_node(TopologyNode {
+                    id: format!("filesystem-{}-{index}", disk.name),
+                    kind: TopologyKind::Filesystem,
+                    label: format!(
+                        "{} {}",
+                        filesystem.fs_type.as_deref().unwrap_or("filesystem"),
+                        crate::report::redact_path(&filesystem.mount_point)
+                    ),
+                    parent: Some(disk_id.clone()),
+                    details: vec![
+                        (
+                            "mount point".to_string(),
+                            crate::report::redact_path(&filesystem.mount_point),
+                        ),
+                        (
+                            "type".to_string(),
+                            filesystem
+                                .fs_type
+                                .clone()
+                                .unwrap_or_else(|| "unavailable".to_string()),
+                        ),
+                        (
+                            "total".to_string(),
+                            filesystem
+                                .total_bytes
+                                .map(|value| format!("{value} bytes"))
+                                .unwrap_or_else(|| "unavailable".to_string()),
+                        ),
+                        (
+                            "available".to_string(),
+                            filesystem
+                                .available_bytes
+                                .map(|value| format!("{value} bytes"))
+                                .unwrap_or_else(|| "unavailable".to_string()),
+                        ),
+                        (
+                            "used".to_string(),
+                            used.map(|value| format!("{value:.1} %"))
+                                .unwrap_or_else(|| "unavailable".to_string()),
+                        ),
+                        ("state".to_string(), format!("{state:?}")),
+                    ],
+                    sensor_ids: Vec::new(),
+                    availability: if state == crate::filesystem_state::FilesystemState::Unknown {
+                        Availability::TemporarilyUnavailable
+                    } else {
+                        Availability::Available
+                    },
+                });
+            }
         }
         self.add_capability(
             "storage.inventory",
@@ -1321,6 +1387,23 @@ impl<'a> Builder<'a> {
             },
             format!("{} block device(s)", self.inventory.disks.len()),
             "/sys/class/block",
+        );
+        let filesystem_count: usize = self
+            .inventory
+            .disks
+            .iter()
+            .map(|disk| disk.filesystems.len())
+            .sum();
+        self.add_capability(
+            "filesystem.inventory",
+            "Storage",
+            if filesystem_count == 0 {
+                CapabilityState::NotDetected
+            } else {
+                CapabilityState::Supported
+            },
+            format!("{filesystem_count} mounted filesystem row(s)"),
+            "/proc/self/mountinfo",
         );
     }
 
@@ -1660,8 +1743,8 @@ mod tests {
     use super::*;
     use crate::model::devices::{MemoryDevice, UsbDevice};
     use crate::model::snapshot::{
-        CacheInfo, CpuCoreTopology, CpuPackageTopology, CpuTopology, DiskInfo, DiskKind, GpuInfo,
-        GpuVendor, NetInfo, OsInfo,
+        CacheInfo, CpuCoreTopology, CpuPackageTopology, CpuTopology, DiskInfo, DiskKind,
+        FilesystemInfo, GpuInfo, GpuVendor, NetInfo, OsInfo,
     };
 
     fn inventory() -> Inventory {
@@ -1986,6 +2069,32 @@ mod tests {
         assert!(topology.node("edac-mc0-dimm0").is_some());
         assert!(topology.capabilities.iter().any(|capability| {
             capability.id == "memory.ecc" && capability.state == CapabilityState::Supported
+        }));
+    }
+
+    #[test]
+    fn filesystem_nodes_are_children_of_disks_and_redact_paths() {
+        let mut inventory = inventory();
+        inventory.disks[0].mount_points = vec!["/home/someone".to_string()];
+        inventory.disks[0].filesystems = vec![FilesystemInfo {
+            mount_point: "/home/someone".to_string(),
+            fs_type: Some("ext4".to_string()),
+            total_bytes: Some(100),
+            available_bytes: Some(2),
+        }];
+        let topology = build(&inventory, &snapshot());
+        let filesystem = topology.node("filesystem-nvme0n1-0").unwrap();
+        assert_eq!(filesystem.parent.as_deref(), Some("disk-nvme0n1"));
+        assert!(!filesystem.label.contains("someone"));
+        assert!(
+            filesystem
+                .details
+                .iter()
+                .any(|(key, value)| key == "state" && value == "Critical")
+        );
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "filesystem.inventory"
+                && capability.state == CapabilityState::Supported
         }));
     }
 

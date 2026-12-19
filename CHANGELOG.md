@@ -39,6 +39,10 @@ database uses an independent schema version.
   events from inventory refreshes, integrated into the incident timeline; a USB
   health component reports inventory, hubs, missing speeds/drivers and explicit
   unsupported state.
+- Filesystem capacity and mount-state health from existing inventory, with
+  deterministic mount appearance/disappearance, filesystem-type and capacity-state
+  events. Storage health reports per-filesystem usage; personal paths are redacted
+  and duplicate mount rows are never summed.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

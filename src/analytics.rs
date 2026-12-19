@@ -98,6 +98,7 @@ pub enum EventKind {
     Anomaly,
     Network,
     Usb,
+    Storage,
 }
 
 impl EventKind {
@@ -111,6 +112,7 @@ impl EventKind {
             Self::Anomaly => "anomaly",
             Self::Network => "network",
             Self::Usb => "usb",
+            Self::Storage => "storage",
         }
     }
 }

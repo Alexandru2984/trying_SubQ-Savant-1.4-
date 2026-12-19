@@ -403,6 +403,7 @@ pub fn inspect(
     components.extend(gpu_health(snapshot));
     components.push(memory_health(snapshot));
     components.extend(storage_health(snapshot, smart));
+    components.extend(filesystem_health(inventory));
     components.extend(battery_health(snapshot));
     components.push(network_health(inventory, snapshot));
     components.push(usb_health(inventory));
@@ -1030,6 +1031,100 @@ fn storage_health(snapshot: &Snapshot, smart: &HashMap<String, SmartData>) -> Ve
     components
 }
 
+fn filesystem_health(inventory: &Inventory) -> Vec<ComponentHealth> {
+    let filesystems = crate::filesystem_state::filesystem_snapshots(&inventory.disks);
+    if filesystems.is_empty() {
+        let mut component =
+            ComponentHealth::new("filesystem", ComponentKind::Storage, "Filesystems");
+        component.add_missing("Filesystem capacity inventory");
+        return vec![component.with_state(HealthState::Unsupported)];
+    }
+    filesystems
+        .into_iter()
+        .take(64)
+        .map(|filesystem| {
+            let mut component = ComponentHealth::new(
+                stable_id(
+                    "filesystem",
+                    &[
+                        &filesystem.mount_point,
+                        filesystem.filesystem_type.as_deref().unwrap_or("unknown"),
+                    ],
+                ),
+                ComponentKind::Storage,
+                format!(
+                    "{} {}",
+                    filesystem
+                        .filesystem_type
+                        .as_deref()
+                        .unwrap_or("filesystem"),
+                    filesystem.display_mount()
+                ),
+            );
+            let state = match filesystem.state {
+                crate::filesystem_state::FilesystemState::Healthy => HealthState::Healthy,
+                crate::filesystem_state::FilesystemState::Attention => HealthState::Attention,
+                crate::filesystem_state::FilesystemState::Degraded => HealthState::Degraded,
+                crate::filesystem_state::FilesystemState::Critical => HealthState::Critical,
+                crate::filesystem_state::FilesystemState::Unknown => HealthState::Unknown,
+            };
+            if let Some(percent) = filesystem.used_percent {
+                component.add_evidence(
+                    HealthEvidence::new(
+                        EvidenceNature::Derived,
+                        "filesystem.used_percent",
+                        format!("{} {percent:.1} % used", filesystem.display_mount()),
+                        "statvfs",
+                        Availability::Available,
+                    )
+                    .with_value(Some(percent), Some("%")),
+                );
+            } else {
+                component.add_missing("Filesystem total/available capacity");
+            }
+            if let Some(total) = filesystem.total_bytes {
+                component.add_evidence(
+                    HealthEvidence::new(
+                        EvidenceNature::Measured,
+                        "filesystem.total_bytes",
+                        format!("{} total {total} bytes", filesystem.display_mount()),
+                        "statvfs",
+                        Availability::Available,
+                    )
+                    .with_value(Some(total as f64), Some("B")),
+                );
+            }
+            if let Some(available) = filesystem.available_bytes {
+                component.add_evidence(
+                    HealthEvidence::new(
+                        EvidenceNature::Measured,
+                        "filesystem.available_bytes",
+                        format!("{} available {available} bytes", filesystem.display_mount()),
+                        "statvfs",
+                        Availability::Available,
+                    )
+                    .with_value(Some(available as f64), Some("B")),
+                );
+            }
+            component.add_evidence(HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                "filesystem.type",
+                filesystem
+                    .filesystem_type
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_string()),
+                "mountinfo",
+                Availability::Available,
+            ));
+            component.add_limitation(
+                "Capacity thresholds (80/90/97 %) are screening heuristics, not hardware limits"
+                    .to_string(),
+            );
+            component.with_state(state)
+        })
+        .collect()
+}
+
 fn battery_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
     snapshot
         .batteries
@@ -1315,8 +1410,8 @@ mod tests {
     use super::*;
     use crate::model::devices::SmartAttribute;
     use crate::model::snapshot::{
-        BatterySample, CpuInfo, CpuSample, GpuSample, MemoryErrorSample, MemorySample,
-        NetworkSample, SensorReading,
+        BatterySample, CpuInfo, CpuSample, DiskInfo, DiskKind, FilesystemInfo, GpuSample,
+        MemoryErrorSample, MemorySample, NetworkSample, SensorReading,
     };
 
     fn smart(health: Option<bool>, media_errors: Option<u64>) -> SmartData {
@@ -1697,6 +1792,61 @@ mod tests {
         assert_eq!(
             empty.component("usb").unwrap().state,
             HealthState::Unsupported
+        );
+    }
+
+    #[test]
+    fn filesystem_capacity_is_reported_without_composite_score() {
+        let inventory = Inventory {
+            disks: vec![DiskInfo {
+                name: "nvme0n1p2".to_string(),
+                kind: DiskKind::Partition,
+                model: None,
+                vendor: None,
+                firmware: None,
+                size_bytes: None,
+                transport: None,
+                logical_block_size: None,
+                physical_block_size: None,
+                rotational: None,
+                read_only: None,
+                removable: None,
+                mount_points: vec!["/".to_string()],
+                filesystems: vec![FilesystemInfo {
+                    mount_point: "/".to_string(),
+                    fs_type: Some("ext4".to_string()),
+                    total_bytes: Some(100),
+                    available_bytes: Some(2),
+                }],
+            }],
+            ..Inventory::default()
+        };
+        let profile = inspect(&inventory, &Snapshot::default(), &HashMap::new(), None);
+        let filesystem = profile
+            .components
+            .iter()
+            .find(|component| component.label.starts_with("ext4"))
+            .expect("filesystem health");
+        assert_eq!(filesystem.state, HealthState::Critical);
+        assert!(
+            filesystem
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "filesystem.used_percent")
+        );
+
+        let empty = inspect(
+            &Inventory::default(),
+            &Snapshot::default(),
+            &HashMap::new(),
+            None,
+        );
+        assert!(
+            empty
+                .components
+                .iter()
+                .any(|component| component.id == "filesystem"
+                    && component.state == HealthState::Unsupported)
         );
     }
 

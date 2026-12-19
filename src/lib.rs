@@ -15,6 +15,7 @@ pub mod destination;
 pub mod diagnostics;
 pub mod evidence;
 pub mod export;
+pub mod filesystem_state;
 #[cfg(feature = "gpu-compute")]
 pub mod gpu_compute;
 pub mod health;

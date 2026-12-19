@@ -116,6 +116,12 @@ instantaneous queue depth and lifetime totals remain valid. Utilization is
 Partitions, device-mapper, MD and loop devices are inventoried but excluded from the activity
 list, so the same I/O is not counted at several layers.
 
+Mounted filesystem rows carry total/available capacity and filesystem type. Capacity states use
+explicit screening thresholds (80 % attention, 90 % degraded, 97 % critical); these are not
+hardware limits. Successive inventories emit mount appearance/disappearance, filesystem-type and
+capacity-state changes into the incident timeline. Personal mount paths are redacted in event
+text and hashed for stable component identity. Duplicate mount rows are never summed.
+
 | Metric ID | Kind | Unit | Notes |
 | --- | --- | --- | --- |
 | `disk.NAME.read` | derived rate | B/s | Host-issued reads, 512-byte sector accounting |

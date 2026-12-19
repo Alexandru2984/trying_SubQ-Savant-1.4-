@@ -905,6 +905,11 @@ impl HardwareScopeApp {
                         &self.inventory.usb_devices,
                         &inventory.usb_devices,
                     );
+                    let filesystem_changes =
+                        hardwarescope::filesystem_state::diff_filesystem_inventory(
+                            &self.inventory.disks,
+                            &inventory.disks,
+                        );
                     self.inventory = inventory;
                     self.topology = hardwarescope::topology::build(&self.inventory, &self.snapshot);
                     self.topology_at_ms = self.snapshot.sampled_at_ms;
@@ -930,6 +935,16 @@ impl HardwareScopeApp {
                             kind: hardwarescope::analytics::EventKind::Usb,
                             text: change.summary(),
                             metric: Some(format!("usb.{}.{}", change.topology, change.kind.slug())),
+                        });
+                        self.ingest_incident_event(change.to_incident_event(at_ms));
+                    }
+                    for change in filesystem_changes {
+                        let at_ms = unix_millis();
+                        self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                            at_ms,
+                            kind: hardwarescope::analytics::EventKind::Storage,
+                            text: change.summary(),
+                            metric: Some(format!("filesystem.{}", change.kind.slug())),
                         });
                         self.ingest_incident_event(change.to_incident_event(at_ms));
                     }
