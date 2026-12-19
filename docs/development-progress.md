@@ -90,7 +90,7 @@ cargo test --locked
   binary:       92 passed, 0 failed
   integration:  14 passed, 0 failed
   total:       728 passed, 0 failed
-GitHub Actions CI                                 passed (run 50476673719, commit 4796873)
+GitHub Actions CI                                 passed (run 50480257976, commit 5c926dc)
 ```
 
 The 0.8.0 baseline had 612 tests. This tree adds 116.
