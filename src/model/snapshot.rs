@@ -656,6 +656,56 @@ impl GpuThrottleState {
     }
 }
 
+/// Vendor-reported GPU power limits in watts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuPowerLimits {
+    pub enforced_watts: Option<f64>,
+    pub configured_watts: Option<f64>,
+    pub default_watts: Option<f64>,
+    pub minimum_watts: Option<f64>,
+    pub maximum_watts: Option<f64>,
+    pub availability: Availability,
+    pub source: String,
+}
+
+impl Default for GpuPowerLimits {
+    fn default() -> Self {
+        Self {
+            enforced_watts: None,
+            configured_watts: None,
+            default_watts: None,
+            minimum_watts: None,
+            maximum_watts: None,
+            availability: Availability::NotSampled,
+            source: String::new(),
+        }
+    }
+}
+
+/// Vendor-reported GPU thermal thresholds in degrees Celsius.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuThermalLimits {
+    pub slowdown_c: Option<f64>,
+    pub shutdown_c: Option<f64>,
+    pub gpu_max_c: Option<f64>,
+    pub memory_max_c: Option<f64>,
+    pub availability: Availability,
+    pub source: String,
+}
+
+impl Default for GpuThermalLimits {
+    fn default() -> Self {
+        Self {
+            slowdown_c: None,
+            shutdown_c: None,
+            gpu_max_c: None,
+            memory_max_c: None,
+            availability: Availability::NotSampled,
+            source: String::new(),
+        }
+    }
+}
+
 /// Live GPU telemetry. Every field is optional and vendor-dependent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GpuSample {
@@ -678,6 +728,10 @@ pub struct GpuSample {
     pub engine_utilization: GpuEngineUtilization,
     #[serde(default)]
     pub throttle: GpuThrottleState,
+    #[serde(default)]
+    pub power_limits: GpuPowerLimits,
+    #[serde(default)]
+    pub thermal_limits: GpuThermalLimits,
     pub source: String,
 }
 

@@ -50,6 +50,11 @@ database uses an independent schema version.
   disappearance events with power-state context in the incident timeline.
   Battery health records status, AC state and estimated remaining time; capacity
   drift alone does not create events.
+- NVML GPU power limits (enforced/configured/default/min/max) and thermal
+  thresholds (slowdown/shutdown/GPU max/memory max) with explicit unsupported
+  states for DRM/hwmon adapters and integration into metrics, health and
+  topology capability reporting. These are vendor-reported values, not
+  HardwareScope recommendations.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

@@ -44,6 +44,8 @@
   Health evidence; node meminfo parsing now accepts `Node N MemTotal`.
 - Deterministic battery charge/discharge, AC-transition and presence events,
   with AC context marked as correlation rather than cause.
+- NVML GPU power limits and thermal thresholds with explicit unsupported states,
+  metrics, health evidence and Topology capabilities.
 - SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
   recordings, incidents and aggregates remain compatible.
 - Benchmark environment capture, full-run boundaries and structured telemetry links.
@@ -99,16 +101,16 @@ Final 0.8.0 verification and release preparation:
 
 ```text
 cargo test --locked
-  library:     505 passed, 0 failed
+  library:     506 passed, 0 failed
   binary:       81 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       591 passed, 0 failed
+  total:       592 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 83 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 84 tests.
 
 ## Outstanding issues
 

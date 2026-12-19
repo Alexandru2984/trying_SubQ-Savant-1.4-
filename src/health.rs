@@ -759,6 +759,61 @@ fn gpu_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
                     gpu.throttle.availability
                 ));
             }
+            if gpu.power_limits.availability == Availability::Available {
+                component.add_evidence(
+                    HealthEvidence::new(
+                        EvidenceNature::HardwareReported,
+                        "gpu.power.limit",
+                        format!(
+                            "configured {:?} W, enforced {:?} W, range {:?}..{:?} W",
+                            gpu.power_limits.configured_watts,
+                            gpu.power_limits.enforced_watts,
+                            gpu.power_limits.minimum_watts,
+                            gpu.power_limits.maximum_watts
+                        ),
+                        &gpu.power_limits.source,
+                        Availability::Available,
+                    )
+                    .with_value(gpu.power_limits.configured_watts, Some("W")),
+                );
+            } else {
+                component.add_missing(format!(
+                    "GPU power limits ({:?})",
+                    gpu.power_limits.availability
+                ));
+            }
+            if gpu.thermal_limits.availability == Availability::Available {
+                component.add_evidence(
+                    HealthEvidence::new(
+                        EvidenceNature::HardwareReported,
+                        "gpu.thermal.limit",
+                        format!(
+                            "slowdown {:?} C, shutdown {:?} C, GPU max {:?} C",
+                            gpu.thermal_limits.slowdown_c,
+                            gpu.thermal_limits.shutdown_c,
+                            gpu.thermal_limits.gpu_max_c
+                        ),
+                        &gpu.thermal_limits.source,
+                        Availability::Available,
+                    )
+                    .with_value(gpu.thermal_limits.slowdown_c, Some("C")),
+                );
+                if let (Some(temperature), Some(slowdown)) =
+                    (gpu.temperature_c, gpu.thermal_limits.slowdown_c)
+                    && temperature >= slowdown
+                {
+                    state = state.max(HealthState::Attention);
+                    component.add_limitation(
+                        "GPU temperature reached the vendor-reported slowdown threshold"
+                            .to_string(),
+                    );
+                }
+            } else {
+                component.add_missing(format!(
+                    "GPU thermal thresholds ({:?})",
+                    gpu.thermal_limits.availability
+                ));
+            }
             component.with_state(state)
         })
         .collect()
@@ -1762,6 +1817,20 @@ mod tests {
                     true,
                     "fixture",
                 ),
+                power_limits: crate::model::snapshot::GpuPowerLimits {
+                    configured_watts: Some(180.0),
+                    enforced_watts: Some(200.0),
+                    availability: Availability::Available,
+                    source: "fixture".to_string(),
+                    ..crate::model::snapshot::GpuPowerLimits::default()
+                },
+                thermal_limits: crate::model::snapshot::GpuThermalLimits {
+                    slowdown_c: Some(85.0),
+                    shutdown_c: Some(100.0),
+                    availability: Availability::Available,
+                    source: "fixture".to_string(),
+                    ..crate::model::snapshot::GpuThermalLimits::default()
+                },
                 source: "fixture".to_string(),
                 ..GpuSample::default()
             }],
@@ -1796,6 +1865,22 @@ mod tests {
                 .evidence
                 .iter()
                 .any(|evidence| evidence.metric == "gpu.throttle.software_thermal")
+        );
+        assert!(
+            profile
+                .component("gpu-gpu0")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "gpu.power.limit")
+        );
+        assert!(
+            profile
+                .component("gpu-gpu0")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "gpu.thermal.limit")
         );
         assert_eq!(
             profile.component("battery-BAT0").unwrap().state,

@@ -1209,6 +1209,45 @@ impl<'a> Builder<'a> {
             },
             "NVML",
         );
+        let (power_state, thermal_state) = {
+            let has = |available: fn(&crate::model::snapshot::GpuSample) -> bool| {
+                self.snapshot.gpus.iter().any(available)
+            };
+            (
+                if has(|gpu| gpu.power_limits.availability == Availability::Available) {
+                    CapabilityState::Supported
+                } else {
+                    CapabilityState::Unsupported
+                },
+                if has(|gpu| gpu.thermal_limits.availability == Availability::Available) {
+                    CapabilityState::Supported
+                } else {
+                    CapabilityState::Unsupported
+                },
+            )
+        };
+        self.add_capability(
+            "gpu.power_limit",
+            "GPU",
+            power_state,
+            if power_state == CapabilityState::Supported {
+                "Vendor-reported GPU power limits are exposed".to_string()
+            } else {
+                "GPU power limits are not exposed".to_string()
+            },
+            "NVML",
+        );
+        self.add_capability(
+            "gpu.thermal_limit",
+            "GPU",
+            thermal_state,
+            if thermal_state == CapabilityState::Supported {
+                "Vendor-reported GPU thermal thresholds are exposed".to_string()
+            } else {
+                "GPU thermal thresholds are not exposed".to_string()
+            },
+            "NVML",
+        );
         for gpu in &self.inventory.gpus {
             let pci_parent = format!("pci-{}", gpu.id);
             let parent = if self.ids.contains(&pci_parent) {
@@ -1256,6 +1295,39 @@ impl<'a> Builder<'a> {
                     }
                 })
                 .unwrap_or_else(|| "not sampled".to_string());
+            let (power_text, thermal_text) = self
+                .snapshot
+                .gpus
+                .iter()
+                .find(|sample| sample.id == gpu.id || sample.id == format!("pci:{}", gpu.id))
+                .map(|sample| {
+                    (
+                        if sample.power_limits.availability == Availability::Available {
+                            format!(
+                                "enforced {:?} W, configured {:?} W, default {:?} W, range {:?}..{:?} W",
+                                sample.power_limits.enforced_watts,
+                                sample.power_limits.configured_watts,
+                                sample.power_limits.default_watts,
+                                sample.power_limits.minimum_watts,
+                                sample.power_limits.maximum_watts
+                            )
+                        } else {
+                            format!("{:?}", sample.power_limits.availability)
+                        },
+                        if sample.thermal_limits.availability == Availability::Available {
+                            format!(
+                                "slowdown {:?} C, shutdown {:?} C, GPU max {:?} C, memory max {:?} C",
+                                sample.thermal_limits.slowdown_c,
+                                sample.thermal_limits.shutdown_c,
+                                sample.thermal_limits.gpu_max_c,
+                                sample.thermal_limits.memory_max_c
+                            )
+                        } else {
+                            format!("{:?}", sample.thermal_limits.availability)
+                        },
+                    )
+                })
+                .unwrap_or_else(|| ("not sampled".to_string(), "not sampled".to_string()));
             self.add_node(TopologyNode {
                 id: format!("gpu-{}", gpu.id),
                 kind: TopologyKind::Gpu,
@@ -1295,6 +1367,8 @@ impl<'a> Builder<'a> {
                     ),
                     ("engine utilization".to_string(), engine_text),
                     ("throttle reasons".to_string(), throttle_text),
+                    ("power limits".to_string(), power_text),
+                    ("thermal limits".to_string(), thermal_text),
                 ],
                 sensor_ids: Vec::new(),
                 availability: Availability::Available,
@@ -2124,6 +2198,23 @@ mod tests {
                 true,
                 "nvml",
             ),
+            power_limits: crate::model::snapshot::GpuPowerLimits {
+                enforced_watts: Some(200.0),
+                configured_watts: Some(180.0),
+                default_watts: Some(250.0),
+                minimum_watts: Some(100.0),
+                maximum_watts: Some(300.0),
+                availability: Availability::Available,
+                source: "nvml".to_string(),
+            },
+            thermal_limits: crate::model::snapshot::GpuThermalLimits {
+                slowdown_c: Some(90.0),
+                shutdown_c: Some(100.0),
+                gpu_max_c: Some(95.0),
+                memory_max_c: Some(105.0),
+                availability: Availability::Available,
+                source: "nvml".to_string(),
+            },
             source: "nvml".to_string(),
             ..crate::model::snapshot::GpuSample::default()
         }];
@@ -2136,6 +2227,12 @@ mod tests {
             capability.id == "gpu.throttle_reasons"
                 && capability.state == CapabilityState::Supported
         }));
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "gpu.power_limit" && capability.state == CapabilityState::Supported
+        }));
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "gpu.thermal_limit" && capability.state == CapabilityState::Supported
+        }));
         let gpu = topology.node("gpu-0000:01:00.0").unwrap();
         assert!(
             gpu.details
@@ -2147,6 +2244,16 @@ mod tests {
             .iter()
             .any(|(key, value)| key == "throttle reasons"
                 && value.contains("software_thermal")));
+        assert!(
+            gpu.details
+                .iter()
+                .any(|(key, value)| key == "power limits" && value.contains("180"))
+        );
+        assert!(
+            gpu.details
+                .iter()
+                .any(|(key, value)| key == "thermal limits" && value.contains("90"))
+        );
     }
 
     #[test]

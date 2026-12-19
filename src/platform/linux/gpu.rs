@@ -14,11 +14,11 @@ use std::path::Path;
 
 use nvml_wrapper::Nvml;
 use nvml_wrapper::bitmasks::device::ThrottleReasons;
-use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
+use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor, TemperatureThreshold};
 
 use crate::model::snapshot::{
-    GpuEngineUtilization, GpuInfo, GpuSample, GpuThrottleReason, GpuThrottleState, GpuVendor,
-    SensorCategory, SensorReading,
+    GpuEngineUtilization, GpuInfo, GpuPowerLimits, GpuSample, GpuThermalLimits, GpuThrottleReason,
+    GpuThrottleState, GpuVendor, SensorCategory, SensorReading,
 };
 use crate::platform::linux::sensors::collect_hwmon_chip;
 use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse};
@@ -245,6 +245,16 @@ fn sample_drm_card(card: &DrmCard, timestamp_ms: u64) -> GpuSample {
     sample.pcie_link = pcie_link(&card.pci_address);
     sample.engine_utilization = GpuEngineUtilization::unsupported("drm/hwmon");
     sample.throttle = GpuThrottleState::unsupported("drm/hwmon");
+    sample.power_limits = GpuPowerLimits {
+        availability: crate::model::Availability::Unsupported,
+        source: "drm/hwmon".to_string(),
+        ..GpuPowerLimits::default()
+    };
+    sample.thermal_limits = GpuThermalLimits {
+        availability: crate::model::Availability::Unsupported,
+        source: "drm/hwmon".to_string(),
+        ..GpuThermalLimits::default()
+    };
 
     // Intel exposes the current GT frequency in MHz at the card level.
     let intel_freq = read_parse::<f64>(format!("/sys/class/drm/{}/gt_cur_freq_mhz", card.card))
@@ -329,6 +339,78 @@ fn throttle_state(
     GpuThrottleState::from_reported(reasons, unknown_bits, current.bits() & !benign != 0, source)
 }
 
+fn milliwatts(value: Option<u32>) -> Option<f64> {
+    value
+        .filter(|value| *value > 0 && *value <= 1_000_000)
+        .map(|value| value as f64 / 1000.0)
+}
+
+fn power_limits(
+    enforced: Option<u32>,
+    configured: Option<u32>,
+    default: Option<u32>,
+    constraints: Option<(u32, u32)>,
+    source: &str,
+) -> GpuPowerLimits {
+    let enforced_watts = milliwatts(enforced);
+    let configured_watts = milliwatts(configured);
+    let default_watts = milliwatts(default);
+    let minimum_watts = constraints.and_then(|(minimum, _)| milliwatts(Some(minimum)));
+    let maximum_watts = constraints.and_then(|(_, maximum)| milliwatts(Some(maximum)));
+    GpuPowerLimits {
+        availability: if enforced_watts.is_some()
+            || configured_watts.is_some()
+            || default_watts.is_some()
+            || minimum_watts.is_some()
+            || maximum_watts.is_some()
+        {
+            crate::model::Availability::Available
+        } else {
+            crate::model::Availability::Unsupported
+        },
+        enforced_watts,
+        configured_watts,
+        default_watts,
+        minimum_watts,
+        maximum_watts,
+        source: source.to_string(),
+    }
+}
+
+fn thermal_limits(
+    slowdown: Option<u32>,
+    shutdown: Option<u32>,
+    gpu_max: Option<u32>,
+    memory_max: Option<u32>,
+    source: &str,
+) -> GpuThermalLimits {
+    let celsius = |value: Option<u32>| {
+        value
+            .filter(|value| *value <= 200)
+            .map(|value| value as f64)
+    };
+    let slowdown_c = celsius(slowdown);
+    let shutdown_c = celsius(shutdown);
+    let gpu_max_c = celsius(gpu_max);
+    let memory_max_c = celsius(memory_max);
+    GpuThermalLimits {
+        availability: if slowdown_c.is_some()
+            || shutdown_c.is_some()
+            || gpu_max_c.is_some()
+            || memory_max_c.is_some()
+        {
+            crate::model::Availability::Available
+        } else {
+            crate::model::Availability::Unsupported
+        },
+        slowdown_c,
+        shutdown_c,
+        gpu_max_c,
+        memory_max_c,
+        source: source.to_string(),
+    }
+}
+
 fn pstate_label(raw: &str) -> String {
     match raw {
         "Zero" => "P0".to_string(),
@@ -365,6 +447,16 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
             crate::model::Availability::TemporarilyUnavailable,
             "nvml",
         );
+        sample.power_limits = GpuPowerLimits {
+            availability: crate::model::Availability::TemporarilyUnavailable,
+            source: "nvml".to_string(),
+            ..GpuPowerLimits::default()
+        };
+        sample.thermal_limits = GpuThermalLimits {
+            availability: crate::model::Availability::TemporarilyUnavailable,
+            source: "nvml".to_string(),
+            ..GpuThermalLimits::default()
+        };
         return sample;
     }
 
@@ -405,6 +497,31 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
                 "nvml",
             ),
         };
+        sample.power_limits = power_limits(
+            device.enforced_power_limit().ok(),
+            device.power_management_limit().ok(),
+            device.power_management_limit_default().ok(),
+            device
+                .power_management_limit_constraints()
+                .ok()
+                .map(|constraints| (constraints.min_limit, constraints.max_limit)),
+            "nvml",
+        );
+        sample.thermal_limits = thermal_limits(
+            device
+                .temperature_threshold(TemperatureThreshold::Slowdown)
+                .ok(),
+            device
+                .temperature_threshold(TemperatureThreshold::Shutdown)
+                .ok(),
+            device
+                .temperature_threshold(TemperatureThreshold::GpuMax)
+                .ok(),
+            device
+                .temperature_threshold(TemperatureThreshold::MemoryMax)
+                .ok(),
+            "nvml",
+        );
         if let Ok(memory) = device.memory_info() {
             sample.vram_used_bytes = Some(memory.used);
             sample.vram_total_bytes = Some(memory.total);
@@ -515,6 +632,16 @@ impl GpuCollector {
                             crate::model::Availability::TemporarilyUnavailable,
                             "nvml",
                         ),
+                        power_limits: GpuPowerLimits {
+                            availability: crate::model::Availability::TemporarilyUnavailable,
+                            source: "nvml".to_string(),
+                            ..GpuPowerLimits::default()
+                        },
+                        thermal_limits: GpuThermalLimits {
+                            availability: crate::model::Availability::TemporarilyUnavailable,
+                            source: "nvml".to_string(),
+                            ..GpuThermalLimits::default()
+                        },
                         ..Default::default()
                     });
                 }
@@ -656,6 +783,43 @@ mod tests {
         );
         assert!(unknown.unknown_bits != 0);
         assert!(unknown.reasons.contains(&GpuThrottleReason::Unknown));
+    }
+
+    #[test]
+    fn power_and_thermal_limits_are_bounded_and_distinct() {
+        let power = power_limits(
+            Some(200_000),
+            Some(180_000),
+            Some(250_000),
+            Some((100_000, 300_000)),
+            "fixture",
+        );
+        assert_eq!(power.enforced_watts, Some(200.0));
+        assert_eq!(power.configured_watts, Some(180.0));
+        assert_eq!(power.default_watts, Some(250.0));
+        assert_eq!(power.minimum_watts, Some(100.0));
+        assert_eq!(power.maximum_watts, Some(300.0));
+        assert_eq!(power.availability, crate::model::Availability::Available);
+
+        let invalid_power = power_limits(Some(0), None, None, Some((0, 2_000_000)), "fixture");
+        assert_eq!(
+            invalid_power.availability,
+            crate::model::Availability::Unsupported
+        );
+        assert_eq!(invalid_power.enforced_watts, None);
+
+        let thermal = thermal_limits(Some(90), Some(100), Some(95), Some(105), "fixture");
+        assert_eq!(thermal.slowdown_c, Some(90.0));
+        assert_eq!(thermal.shutdown_c, Some(100.0));
+        assert_eq!(thermal.gpu_max_c, Some(95.0));
+        assert_eq!(thermal.memory_max_c, Some(105.0));
+        assert_eq!(thermal.availability, crate::model::Availability::Available);
+
+        let invalid_thermal = thermal_limits(Some(500), None, None, None, "fixture");
+        assert_eq!(
+            invalid_thermal.availability,
+            crate::model::Availability::Unsupported
+        );
     }
 
     #[test]

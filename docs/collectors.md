@@ -199,7 +199,7 @@ are kept because they are distinct kernel interfaces, and each retains its prove
 | hwmon (attached to DRM device) | AMD/Intel | temperature (edge/junction/memory by label), power, fan, frequency |
 | `pp_dpm_sclk` | AMD | current shader clock (marked entry) |
 | `gt_cur_freq_mhz` | Intel | current GT frequency |
-| NVML | NVIDIA | utilization, memory utilization, encoder/decoder utilization where reported, hardware-reported throttle reasons, VRAM, temperature, power, clocks, fan, P-state, PCIe generation/width |
+| NVML | NVIDIA | utilization, memory utilization, encoder/decoder utilization where reported, hardware-reported throttle reasons, power/thermal limits where reported, VRAM, temperature, power, clocks, fan, P-state, PCIe generation/width |
 
 The GPU collector's NVML state (`available`, `unavailable (library not loaded)` or
 `not queried yet`) is surfaced in the Topology capability matrix as `gpu.nvml` and as health
@@ -215,6 +215,11 @@ software power cap, hardware slowdown, sync boost, software/hardware thermal, ha
 brake, display clock) with any unknown bits recorded. They are evidence that throttling
 occurred, not proof of its cause. DRM/hwmon adapters report `Unsupported`; the Topology matrix
 exposes `gpu.throttle_reasons`.
+
+NVML power limits (enforced, configured, default, minimum, maximum) and thermal thresholds
+(slowdown, shutdown, GPU maximum, memory maximum) are read-only vendor-reported values in watts
+and degrees Celsius. They are not HardwareScope recommendations. Missing values stay
+unsupported; the Topology matrix exposes `gpu.power_limit` and `gpu.thermal_limit`.
 
 ### GPU wake policy
 

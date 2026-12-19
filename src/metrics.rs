@@ -460,6 +460,67 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
                 );
             }
         }
+        for (suffix, label, value, unit, availability, source) in [
+            (
+                "power.limit",
+                "GPU configured power limit",
+                gpu.power_limits.configured_watts,
+                Unit::Watts,
+                gpu.power_limits.availability,
+                gpu.power_limits.source.as_str(),
+            ),
+            (
+                "power.enforced_limit",
+                "GPU enforced power limit",
+                gpu.power_limits.enforced_watts,
+                Unit::Watts,
+                gpu.power_limits.availability,
+                gpu.power_limits.source.as_str(),
+            ),
+            (
+                "temperature.slowdown_limit",
+                "GPU slowdown temperature",
+                gpu.thermal_limits.slowdown_c,
+                Unit::Celsius,
+                gpu.thermal_limits.availability,
+                gpu.thermal_limits.source.as_str(),
+            ),
+            (
+                "temperature.shutdown_limit",
+                "GPU shutdown temperature",
+                gpu.thermal_limits.shutdown_c,
+                Unit::Celsius,
+                gpu.thermal_limits.availability,
+                gpu.thermal_limits.source.as_str(),
+            ),
+        ] {
+            let source = if source.is_empty() {
+                gpu.source.as_str()
+            } else {
+                source
+            };
+            let metric = match value {
+                Some(value) => Metric::new(
+                    format!("gpu.{}.{suffix}", gpu.id),
+                    label.to_string(),
+                    unit,
+                    MetricKind::VendorReported,
+                    source,
+                    Some(value),
+                    timestamp_ms,
+                ),
+                None => Metric::unavailable(
+                    format!("gpu.{}.{suffix}", gpu.id),
+                    label,
+                    unit,
+                    MetricKind::VendorReported,
+                    source,
+                    availability,
+                    timestamp_ms,
+                ),
+            };
+            push(&mut metrics, metric.with_device(gpu.id.clone()));
+        }
     }
 
     for battery in &snapshot.batteries {
@@ -652,6 +713,12 @@ mod tests {
             .unwrap();
         assert_eq!(decoder.value, None);
         assert_eq!(decoder.availability, Availability::NotSampled);
+        let power_limit = metrics
+            .iter()
+            .find(|metric| metric.id == "gpu.gpu0.power.limit")
+            .unwrap();
+        assert_eq!(power_limit.value, None);
+        assert_eq!(power_limit.availability, Availability::NotSampled);
     }
 
     #[test]
