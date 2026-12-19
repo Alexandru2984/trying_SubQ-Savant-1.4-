@@ -120,6 +120,7 @@ fn test_app_with_inventory(
         profile_path: std::env::temp_dir().join("hardwarescope-gpui-test-profile"),
         report: ReportUi::new(),
         fleet,
+        firmware: super::firmware::FirmwareUi::default(),
         theme,
         system_prefers_dark: true,
         focus_handle: cx.focus_handle(),
@@ -259,6 +260,23 @@ async fn fleet_remote_investigation_workflow(cx: &mut TestAppContext) {
     );
     // Deeper anchor/replay/export interactions are covered by the
     // app::fleet unit tests, which do not depend on element visibility.
+}
+
+#[gpui::test]
+async fn firmware_navigation_opens_workspace(cx: &mut TestAppContext) {
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-FWM");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Firmware);
+    // The database query runs on a worker thread; the page shows an explicit
+    // loading/idle/failed state rather than fabricated firmware data.
+    assert!(app.read_with(cx, |app, _| matches!(
+        app.firmware.state,
+        super::firmware::FirmwareState::Loading
+            | super::firmware::FirmwareState::Idle
+            | super::firmware::FirmwareState::Failed(_)
+            | super::firmware::FirmwareState::Empty
+    )));
 }
 
 #[gpui::test]

@@ -30,6 +30,7 @@ mod analysis;
 mod benchmarks;
 mod derived;
 mod diagnostics;
+mod firmware;
 mod fleet;
 mod history_reports_settings;
 mod investigation;
@@ -57,6 +58,7 @@ impl HardwareScopeApp {
             Page::Benchmarks => self.page_benchmarks(theme, cx).into_any_element(),
             Page::Diagnostics => self.page_diagnostics(theme, cx).into_any_element(),
             Page::Fleet => self.page_fleet(theme, cx).into_any_element(),
+            Page::Firmware => self.page_firmware(theme, cx).into_any_element(),
             Page::Investigation => self.page_investigation(theme, cx).into_any_element(),
             Page::History => self.page_history(theme, cx).into_any_element(),
             Page::Reports => self.page_reports(theme, cx).into_any_element(),

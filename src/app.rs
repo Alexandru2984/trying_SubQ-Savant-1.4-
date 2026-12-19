@@ -56,9 +56,11 @@ use hardwarescope::ui_state::{Page, ViewState};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
+pub(crate) mod firmware;
 pub(crate) mod fleet;
 mod shell;
 
+use firmware::FirmwareUi;
 use fleet::FleetUi;
 use shell::state_key;
 
@@ -466,6 +468,7 @@ pub struct HardwareScopeApp {
     pub(crate) profile_path: PathBuf,
     pub(crate) report: ReportUi,
     pub(crate) fleet: FleetUi,
+    pub(crate) firmware: FirmwareUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
     pub(crate) focus_handle: FocusHandle,
@@ -578,6 +581,7 @@ impl HardwareScopeApp {
         };
         let topology = hardwarescope::topology::build(&inventory, &Snapshot::default());
         let fleet = FleetUi::new(settings.fleet_database_path.clone());
+        let firmware = FirmwareUi::default();
         let mut app = Self {
             view: ViewState::from_settings(&settings),
             settings,
@@ -644,6 +648,7 @@ impl HardwareScopeApp {
             profile_path: hardwarescope::config::profile_dir(),
             report: ReportUi::new(),
             fleet,
+            firmware,
             theme,
             system_prefers_dark,
             focus_handle: cx.focus_handle(),
@@ -1137,6 +1142,10 @@ impl HardwareScopeApp {
                 .is_some_and(|investigation| investigation.replay_playing)
         {
             self.fleet.replay_tick(400);
+            changed = true;
+        }
+
+        if self.firmware.poll() {
             changed = true;
         }
 
@@ -2430,6 +2439,9 @@ impl HardwareScopeApp {
         self.view.search_focused = false;
         if page == Page::Fleet {
             self.fleet.reload();
+        }
+        if page == Page::Firmware {
+            self.firmware.request(self.database_path.clone());
         }
     }
 

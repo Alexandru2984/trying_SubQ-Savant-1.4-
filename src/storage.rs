@@ -26,7 +26,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// Resolution maintained continuously by database triggers while recording.
 /// Exact p95 is available after an explicit rebuild because a percentile cannot
@@ -693,6 +693,71 @@ impl Storage {
                  CREATE INDEX IF NOT EXISTS benchmark_telemetry_session
                      ON benchmark_telemetry (session_id, start_ms, end_ms);
                  PRAGMA user_version = 8;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 9 {
+            // Firmware observations, imported FirmwareScope metadata and
+            // longitudinal revision history. Additive only.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS firmware_observations (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     platform_identity TEXT NOT NULL,
+                     source TEXT NOT NULL,
+                     source_id TEXT NOT NULL,
+                     collected_at_ms INTEGER NOT NULL,
+                     firmware_vendor TEXT,
+                     firmware_version TEXT,
+                     firmware_revision TEXT,
+                     firmware_date TEXT,
+                     system_manufacturer TEXT,
+                     system_product TEXT,
+                     board_manufacturer TEXT,
+                     board_product TEXT,
+                     board_version TEXT,
+                     architecture TEXT,
+                     document_sha256 TEXT,
+                     UNIQUE(source_id, collected_at_ms, platform_identity)
+                 );
+                 CREATE INDEX IF NOT EXISTS firmware_observations_platform
+                     ON firmware_observations (platform_identity, collected_at_ms DESC);
+                 CREATE TABLE IF NOT EXISTS firmware_revisions (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     platform_identity TEXT NOT NULL,
+                     revision_label TEXT NOT NULL,
+                     first_observed_ms INTEGER NOT NULL,
+                     last_observed_ms INTEGER NOT NULL,
+                     observation_count INTEGER NOT NULL,
+                     previous_revision TEXT,
+                     transition_uncertain_start_ms INTEGER,
+                     transition_uncertain_end_ms INTEGER,
+                     UNIQUE(platform_identity, revision_label)
+                 );
+                 CREATE INDEX IF NOT EXISTS firmware_revisions_platform
+                     ON firmware_revisions (platform_identity, last_observed_ms DESC);
+                 CREATE TABLE IF NOT EXISTS firmware_imports (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     imported_at_ms INTEGER NOT NULL,
+                     source_name TEXT NOT NULL,
+                     source_version TEXT NOT NULL,
+                     document_id TEXT NOT NULL,
+                     document_type TEXT NOT NULL,
+                     observation_domain TEXT NOT NULL,
+                     contract_version INTEGER NOT NULL,
+                     contract_minor INTEGER NOT NULL,
+                     document_sha256 TEXT NOT NULL UNIQUE,
+                     file_name TEXT NOT NULL,
+                     platform_identity TEXT NOT NULL,
+                     firmware_vendor TEXT,
+                     firmware_version TEXT,
+                     firmware_revision TEXT,
+                     payload_json TEXT NOT NULL,
+                     raw_json TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS firmware_imports_platform
+                     ON firmware_imports (platform_identity, imported_at_ms DESC);
+                 PRAGMA user_version = 9;",
             )?;
             transaction.commit()?;
         }
@@ -2727,6 +2792,339 @@ pub fn sample_rows_from_snapshot(snapshot: &Snapshot) -> Vec<SampleRow> {
         .collect()
 }
 
+impl Storage {
+    // ------------------------------------------------------------- firmware
+
+    /// Record a platform/firmware observation and update revision history.
+    /// Duplicate observations are ignored. Returns true when a new row was
+    /// stored.
+    pub fn record_firmware_observation(
+        &mut self,
+        observation: &crate::firmware::FirmwareObservation,
+    ) -> Result<bool, StorageError> {
+        let transaction = self.connection.transaction()?;
+        let changed = transaction.execute(
+            "INSERT OR IGNORE INTO firmware_observations
+                (platform_identity, source, source_id, collected_at_ms, firmware_vendor,
+                 firmware_version, firmware_revision, firmware_date, system_manufacturer,
+                 system_product, board_manufacturer, board_product, board_version,
+                 architecture, document_sha256)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            params![
+                observation.platform_identity,
+                observation.source.as_str(),
+                observation.source_id,
+                observation.collected_at_ms as i64,
+                observation.firmware_vendor,
+                observation.firmware_version,
+                observation.firmware_revision,
+                observation.firmware_date,
+                observation.system_manufacturer,
+                observation.system_product,
+                observation.board_manufacturer,
+                observation.board_product,
+                observation.board_version,
+                observation.architecture,
+                observation.document_sha256,
+            ],
+        )?;
+        if changed > 0
+            && let Some(label) = observation.revision_label()
+        {
+            let existing = transaction
+                .query_row(
+                    "SELECT id, platform_identity, revision_label, first_observed_ms,
+                            last_observed_ms, observation_count, previous_revision,
+                            transition_uncertain_start_ms, transition_uncertain_end_ms
+                     FROM firmware_revisions WHERE platform_identity = ?1 AND revision_label = ?2",
+                    params![observation.platform_identity, label],
+                    read_firmware_revision,
+                )
+                .optional()?;
+            let latest_other = transaction
+                .query_row(
+                    "SELECT id, platform_identity, revision_label, first_observed_ms,
+                            last_observed_ms, observation_count, previous_revision,
+                            transition_uncertain_start_ms, transition_uncertain_end_ms
+                     FROM firmware_revisions
+                     WHERE platform_identity = ?1 AND revision_label != ?2
+                     ORDER BY last_observed_ms DESC LIMIT 1",
+                    params![observation.platform_identity, label],
+                    read_firmware_revision,
+                )
+                .optional()?;
+            let merged = crate::firmware::merge_revision(
+                existing.as_ref(),
+                latest_other.as_ref(),
+                &observation.platform_identity,
+                label,
+                observation.collected_at_ms,
+            );
+            transaction.execute(
+                "INSERT INTO firmware_revisions
+                    (platform_identity, revision_label, first_observed_ms, last_observed_ms,
+                     observation_count, previous_revision, transition_uncertain_start_ms,
+                     transition_uncertain_end_ms)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                 ON CONFLICT(platform_identity, revision_label) DO UPDATE SET
+                    first_observed_ms=excluded.first_observed_ms,
+                    last_observed_ms=excluded.last_observed_ms,
+                    observation_count=excluded.observation_count,
+                    previous_revision=excluded.previous_revision,
+                    transition_uncertain_start_ms=excluded.transition_uncertain_start_ms,
+                    transition_uncertain_end_ms=excluded.transition_uncertain_end_ms",
+                params![
+                    merged.platform_identity,
+                    merged.revision_label,
+                    merged.first_observed_ms as i64,
+                    merged.last_observed_ms as i64,
+                    merged.observation_count as i64,
+                    merged.previous_revision,
+                    merged
+                        .transition_uncertain_start_ms
+                        .map(|value| value as i64),
+                    merged.transition_uncertain_end_ms.map(|value| value as i64),
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(changed > 0)
+    }
+
+    /// List firmware observations, newest first.
+    pub fn firmware_observations(
+        &self,
+        platform: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<crate::firmware::FirmwareObservation>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, platform_identity, source, source_id, collected_at_ms,
+                    firmware_vendor, firmware_version, firmware_revision, firmware_date,
+                    system_manufacturer, system_product, board_manufacturer, board_product,
+                    board_version, architecture, document_sha256
+             FROM firmware_observations
+             WHERE (?1 IS NULL OR platform_identity = ?1)
+             ORDER BY collected_at_ms DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![platform, limit.clamp(1, 10_000)], |row| {
+            let source: String = row.get(2)?;
+            Ok(crate::firmware::FirmwareObservation {
+                id: row.get(0)?,
+                platform_identity: row.get(1)?,
+                source: crate::firmware::ObservationSource::parse(&source)
+                    .unwrap_or(crate::firmware::ObservationSource::UserMetadata),
+                source_id: row.get(3)?,
+                collected_at_ms: row.get::<_, i64>(4)? as u64,
+                firmware_vendor: row.get(5)?,
+                firmware_version: row.get(6)?,
+                firmware_revision: row.get(7)?,
+                firmware_date: row.get(8)?,
+                system_manufacturer: row.get(9)?,
+                system_product: row.get(10)?,
+                board_manufacturer: row.get(11)?,
+                board_product: row.get(12)?,
+                board_version: row.get(13)?,
+                architecture: row.get(14)?,
+                document_sha256: row.get(15)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Latest observation for a platform, preferring direct physical sources.
+    pub fn latest_firmware_observation(
+        &self,
+        platform: &str,
+    ) -> Result<Option<crate::firmware::FirmwareObservation>, StorageError> {
+        let observations = self.firmware_observations(Some(platform), 100)?;
+        Ok(observations
+            .iter()
+            .find(|observation| observation.source.is_physical())
+            .cloned()
+            .or_else(|| observations.first().cloned()))
+    }
+
+    /// Longitudinal revision history, newest first.
+    pub fn firmware_revisions(
+        &self,
+        platform: Option<&str>,
+    ) -> Result<Vec<crate::firmware::FirmwareRevision>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, platform_identity, revision_label, first_observed_ms,
+                    last_observed_ms, observation_count, previous_revision,
+                    transition_uncertain_start_ms, transition_uncertain_end_ms
+             FROM firmware_revisions
+             WHERE (?1 IS NULL OR platform_identity = ?1)
+             ORDER BY last_observed_ms DESC, id DESC",
+        )?;
+        let rows = statement.query_map(params![platform], read_firmware_revision)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Import a validated exchange document, deduplicated by SHA-256.
+    pub fn import_firmware_document(
+        &mut self,
+        document: &crate::exchange::ExchangeDocument,
+        file_name: &str,
+        imported_at_ms: u64,
+    ) -> Result<crate::firmware::ImportOutcome, StorageError> {
+        use crate::firmware::ImportOutcome;
+        let digest = crate::exchange::document_digest(&document.raw);
+        if let Some(existing) = self
+            .connection
+            .query_row(
+                "SELECT id FROM firmware_imports WHERE document_sha256 = ?1",
+                params![digest],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+        {
+            return Ok(ImportOutcome::Duplicate(existing));
+        }
+        let platform = crate::firmware::platform_identity_from_exchange(document);
+        let identity = document.payload.get("identity");
+        let field = |name: &str| {
+            identity
+                .and_then(|value| value.get(name))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        let payload_json = serde_json::to_string(&document.payload)
+            .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+        let raw_json = serde_json::to_string(&document.raw)
+            .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+        self.connection.execute(
+            "INSERT INTO firmware_imports
+                (imported_at_ms, source_name, source_version, document_id, document_type,
+                 observation_domain, contract_version, contract_minor, document_sha256,
+                 file_name, platform_identity, firmware_vendor, firmware_version,
+                 firmware_revision, payload_json, raw_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            params![
+                imported_at_ms as i64,
+                document.envelope.producer.name,
+                document.envelope.producer.version,
+                document.envelope.document_id,
+                document.envelope.document_type.as_str(),
+                document.envelope.observation_domain.as_str(),
+                document.envelope.contract_version as i64,
+                document.envelope.contract_minor as i64,
+                digest,
+                file_name,
+                platform,
+                field("firmwareVendor"),
+                field("firmwareVersion"),
+                field("firmwareRevision"),
+                payload_json,
+                raw_json,
+            ],
+        )?;
+        Ok(ImportOutcome::Imported(self.connection.last_insert_rowid()))
+    }
+
+    /// Imported FirmwareScope metadata, newest first.
+    pub fn firmware_imports(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<crate::firmware::ImportedFirmwareDocument>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, imported_at_ms, source_name, source_version, document_id,
+                    document_type, observation_domain, contract_version, contract_minor,
+                    document_sha256, file_name, platform_identity, firmware_vendor,
+                    firmware_version, firmware_revision
+             FROM firmware_imports ORDER BY imported_at_ms DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit.clamp(1, 10_000)], |row| {
+            Ok(crate::firmware::ImportedFirmwareDocument {
+                id: row.get(0)?,
+                imported_at_ms: row.get::<_, i64>(1)? as u64,
+                source_name: row.get(2)?,
+                source_version: row.get(3)?,
+                document_id: row.get(4)?,
+                document_type: row.get(5)?,
+                observation_domain: row.get(6)?,
+                contract_version: row.get::<_, i64>(7)? as u32,
+                contract_minor: row.get::<_, i64>(8)? as u32,
+                document_sha256: row.get(9)?,
+                file_name: row.get(10)?,
+                platform_identity: row.get(11)?,
+                firmware_vendor: row.get(12)?,
+                firmware_version: row.get(13)?,
+                firmware_revision: row.get(14)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Stored payload of one imported document (bounded by the exchange
+    /// validator before insertion).
+    pub fn firmware_import_payload(&self, id: i64) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT payload_json FROM firmware_imports WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Latest import associated with a platform.
+    pub fn latest_firmware_import(
+        &self,
+        platform: &str,
+    ) -> Result<Option<crate::firmware::ImportedFirmwareDocument>, StorageError> {
+        Ok(self
+            .firmware_imports(10_000)?
+            .into_iter()
+            .find(|document| document.platform_identity == platform))
+    }
+
+    /// Distinct platform identities known from observations or imports.
+    pub fn firmware_platforms(&self) -> Result<Vec<String>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT platform_identity FROM firmware_observations
+             UNION SELECT platform_identity FROM firmware_imports
+             ORDER BY 1",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::from)
+    }
+
+    /// Neutral local/imported discrepancy matrix for one platform.
+    pub fn firmware_discrepancies(
+        &self,
+        platform: &str,
+    ) -> Result<Vec<crate::firmware::DiscrepancyRow>, StorageError> {
+        let local = self.latest_firmware_observation(platform)?;
+        let imported = self.latest_firmware_import(platform)?;
+        Ok(crate::firmware::discrepancy_matrix(
+            local.as_ref(),
+            imported.as_ref(),
+        ))
+    }
+}
+
+fn read_firmware_revision(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<crate::firmware::FirmwareRevision> {
+    Ok(crate::firmware::FirmwareRevision {
+        id: row.get(0)?,
+        platform_identity: row.get(1)?,
+        revision_label: row.get(2)?,
+        first_observed_ms: row.get::<_, i64>(3)? as u64,
+        last_observed_ms: row.get::<_, i64>(4)? as u64,
+        observation_count: row.get::<_, i64>(5)? as u64,
+        previous_revision: row.get(6)?,
+        transition_uncertain_start_ms: row.get::<_, Option<i64>>(7)?.map(|value| value as u64),
+        transition_uncertain_end_ms: row.get::<_, Option<i64>>(8)?.map(|value| value as u64),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3884,5 +4282,137 @@ mod tests {
             Storage::open(&path),
             Err(StorageError::UnsupportedSchema { found: 99, .. })
         ));
+    }
+
+    #[test]
+    fn version_eight_database_migrates_to_firmware_schema_without_data_loss() {
+        use crate::firmware::FirmwareObservation;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v8.sqlite3");
+        {
+            let mut storage = Storage::open(&path).unwrap();
+            storage.start_session("kept", 1_000, 1_000).unwrap();
+            storage
+                .connection
+                .execute_batch(
+                    "DROP TABLE firmware_observations;
+                     DROP TABLE firmware_revisions;
+                     DROP TABLE firmware_imports;
+                     PRAGMA user_version = 8;",
+                )
+                .unwrap();
+        }
+        let mut storage = Storage::open(&path).unwrap();
+        assert_eq!(storage.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(storage.sessions().unwrap().len(), 1);
+        let observation = FirmwareObservation {
+            id: 0,
+            platform_identity: "acme|board".into(),
+            source: crate::firmware::ObservationSource::LocalPhysical,
+            source_id: "test".into(),
+            collected_at_ms: 2_000,
+            firmware_vendor: Some("Acme".into()),
+            firmware_version: Some("1.0".into()),
+            firmware_revision: Some("R1".into()),
+            firmware_date: None,
+            system_manufacturer: Some("Acme".into()),
+            system_product: Some("Board".into()),
+            board_manufacturer: None,
+            board_product: None,
+            board_version: None,
+            architecture: Some("x86_64".into()),
+            document_sha256: None,
+        };
+        assert!(storage.record_firmware_observation(&observation).unwrap());
+    }
+
+    #[test]
+    fn firmware_observations_revisions_imports_and_discrepancies_persist() {
+        use crate::exchange::observe::{PlatformExportOptions, platform_observation};
+        use crate::exchange::validate_bytes;
+        use crate::firmware::{FirmwareObservation, ImportOutcome, ObservationSource};
+        use crate::model::snapshot::Inventory;
+
+        let mut storage = Storage::in_memory().unwrap();
+        let mut observation = FirmwareObservation {
+            id: 0,
+            platform_identity: "acme|board".into(),
+            source: ObservationSource::LocalPhysical,
+            source_id: "local".into(),
+            collected_at_ms: 1_000,
+            firmware_vendor: Some("Acme".into()),
+            firmware_version: Some("1.0".into()),
+            firmware_revision: Some("R1".into()),
+            firmware_date: Some("2026-01-01".into()),
+            system_manufacturer: Some("Acme".into()),
+            system_product: Some("Board".into()),
+            board_manufacturer: Some("Acme".into()),
+            board_product: Some("B1".into()),
+            board_version: Some("1".into()),
+            architecture: Some("x86_64".into()),
+            document_sha256: None,
+        };
+        assert!(storage.record_firmware_observation(&observation).unwrap());
+        // Exact duplicate is ignored.
+        assert!(!storage.record_firmware_observation(&observation).unwrap());
+        observation.collected_at_ms = 5_000;
+        observation.firmware_version = Some("2.0".into());
+        assert!(storage.record_firmware_observation(&observation).unwrap());
+        let revisions = storage.firmware_revisions(Some("acme|board")).unwrap();
+        assert_eq!(revisions.len(), 2);
+        let newest = &revisions[0];
+        assert_eq!(newest.revision_label, "2.0");
+        assert_eq!(newest.previous_revision.as_deref(), Some("1.0"));
+        assert_eq!(newest.transition_uncertain_start_ms, Some(1_000));
+        assert_eq!(newest.transition_uncertain_end_ms, Some(5_000));
+
+        let mut inventory = Inventory::default();
+        inventory.dmi.system_vendor = Some("Acme".into());
+        inventory.dmi.system_model = Some("Board".into());
+        inventory.dmi.board_vendor = Some("Acme".into());
+        inventory.dmi.board_name = Some("B1".into());
+        inventory.dmi.bios_vendor = Some("Acme".into());
+        inventory.dmi.bios_version = Some("3.0".into());
+        inventory.dmi.bios_date = Some("2026-02-02".into());
+        inventory.collected_at_ms = 9_000;
+        let document =
+            platform_observation(&inventory, None, &PlatformExportOptions::default()).unwrap();
+        let outcome = validate_bytes(&serde_json::to_vec(&document).unwrap());
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        let document = outcome.document.unwrap();
+        let first = storage
+            .import_firmware_document(&document, "observation.json", 10_000)
+            .unwrap();
+        assert!(matches!(first, ImportOutcome::Imported(_)));
+        let second = storage
+            .import_firmware_document(&document, "observation.json", 11_000)
+            .unwrap();
+        assert!(matches!(second, ImportOutcome::Duplicate(_)));
+        assert_eq!(storage.firmware_imports(10).unwrap().len(), 1);
+        let platforms = storage.firmware_platforms().unwrap();
+        assert!(
+            platforms
+                .iter()
+                .any(|platform| platform == "acme|board|acme|b1")
+        );
+
+        let matrix = storage
+            .firmware_discrepancies("acme|board|acme|b1")
+            .unwrap();
+        let version = matrix
+            .iter()
+            .find(|row| row.field == "firmware.version")
+            .unwrap();
+        assert_eq!(
+            version.class,
+            crate::firmware::DiscrepancyClass::MissingLocal
+        );
+        assert!(
+            storage
+                .firmware_import_payload(1)
+                .unwrap()
+                .unwrap()
+                .contains("identity")
+        );
     }
 }

@@ -18,6 +18,7 @@ pub mod evidence;
 pub mod exchange;
 pub mod export;
 pub mod filesystem_state;
+pub mod firmware;
 pub mod fleet;
 #[cfg(feature = "gpu-compute")]
 pub mod gpu_compute;

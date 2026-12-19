@@ -131,6 +131,7 @@ pub enum ExchangeCommand {
     /// Convert a legacy virtual observation and validate the result.
     Legacy {
         /// Legacy document file.
+        #[arg(long)]
         file: std::path::PathBuf,
         /// Output exchange file.
         #[arg(long)]
@@ -138,6 +139,54 @@ pub enum ExchangeCommand {
     },
     /// Print the supported contract capabilities and bounds.
     Capabilities,
+    /// Record a real local platform/firmware observation in the local database.
+    Record {
+        /// Observation source label (`local` selects local physical/virtual).
+        #[arg(long, default_value = "local")]
+        source: String,
+        /// Override the local database path.
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
+    /// Import a validated exchange document into local metadata storage.
+    Import {
+        /// Exchange document.
+        #[arg(long)]
+        file: std::path::PathBuf,
+        /// Override the local database path.
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        /// Emit JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show firmware revision history.
+    History {
+        #[arg(long)]
+        platform: Option<String>,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the neutral local/imported discrepancy matrix.
+    Discrepancies {
+        #[arg(long)]
+        platform: Option<String>,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List imported FirmwareScope metadata documents.
+    Imports {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 impl Arguments {
@@ -742,6 +791,247 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                     .join(",")
             );
             println!("legacy input: {}", hardwarescope::exchange::LEGACY_SCHEMA);
+            0
+        }
+        ExchangeCommand::Record { source, database } => {
+            use hardwarescope::firmware::{FirmwareObservation, ObservationSource};
+            let inventory = collect_inventory();
+            let mut observation =
+                FirmwareObservation::from_inventory(&inventory, inventory.collected_at_ms.max(1));
+            if source != "local" {
+                match ObservationSource::parse(&source) {
+                    Some(parsed) => observation.source = parsed,
+                    None => {
+                        eprintln!("exchange record: unknown source {source:?}");
+                        return 2;
+                    }
+                }
+            }
+            let path = database.unwrap_or_else(hardwarescope::config::database_path);
+            let mut storage = match hardwarescope::storage::Storage::open(&path) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("exchange record: {error}");
+                    return 2;
+                }
+            };
+            match storage.record_firmware_observation(&observation) {
+                Ok(true) => {
+                    println!(
+                        "recorded platform={} source={} firmware={} revision={} at {}",
+                        observation.platform_identity,
+                        observation.source.as_str(),
+                        observation
+                            .firmware_version
+                            .as_deref()
+                            .unwrap_or("unavailable"),
+                        observation
+                            .firmware_revision
+                            .as_deref()
+                            .unwrap_or("unavailable"),
+                        observation.collected_at_ms
+                    );
+                    0
+                }
+                Ok(false) => {
+                    println!("observation already recorded");
+                    0
+                }
+                Err(error) => {
+                    eprintln!("exchange record: {error}");
+                    2
+                }
+            }
+        }
+        ExchangeCommand::Import {
+            file,
+            database,
+            json,
+        } => {
+            let bytes = match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("exchange import: {error}");
+                    return 2;
+                }
+            };
+            let outcome = validate_bytes(&bytes);
+            if !outcome.is_valid() {
+                for error in &outcome.errors {
+                    eprintln!("error [{}] {}: {}", error.code, error.field, error.message);
+                }
+                return 2;
+            }
+            let document = outcome.document.unwrap();
+            let path = database.unwrap_or_else(hardwarescope::config::database_path);
+            let mut storage = match hardwarescope::storage::Storage::open(&path) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("exchange import: {error}");
+                    return 2;
+                }
+            };
+            let file_name = file
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "document.json".into());
+            match storage.import_firmware_document(
+                &document,
+                &file_name,
+                hardwarescope::model::unix_millis(),
+            ) {
+                Ok(hardwarescope::firmware::ImportOutcome::Imported(id)) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"imported": true, "id": id, "duplicate": false})
+                        );
+                    } else {
+                        println!(
+                            "imported document {id} ({} {})",
+                            document.envelope.document_type.as_str(),
+                            document.envelope.document_id
+                        );
+                    }
+                    0
+                }
+                Ok(hardwarescope::firmware::ImportOutcome::Duplicate(id)) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"imported": false, "id": id, "duplicate": true})
+                        );
+                    } else {
+                        println!("document already imported as {id}");
+                    }
+                    0
+                }
+                Err(error) => {
+                    eprintln!("exchange import: {error}");
+                    2
+                }
+            }
+        }
+        ExchangeCommand::History {
+            platform,
+            database,
+            json,
+        } => {
+            let path = database.unwrap_or_else(hardwarescope::config::database_path);
+            let storage = match hardwarescope::storage::Storage::open(&path) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("firmware history: {error}");
+                    return 2;
+                }
+            };
+            let revisions = storage
+                .firmware_revisions(platform.as_deref())
+                .unwrap_or_default();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&revisions).unwrap_or_default()
+                );
+            } else {
+                for revision in revisions {
+                    println!(
+                        "{}\t{}\tfirst={}\tlast={}\tcount={}\tprevious={:?}\tuncertain={:?}..{:?}",
+                        revision.platform_identity,
+                        revision.revision_label,
+                        revision.first_observed_ms,
+                        revision.last_observed_ms,
+                        revision.observation_count,
+                        revision.previous_revision,
+                        revision.transition_uncertain_start_ms,
+                        revision.transition_uncertain_end_ms
+                    );
+                }
+            }
+            0
+        }
+        ExchangeCommand::Discrepancies {
+            platform,
+            database,
+            json,
+        } => {
+            let path = database.unwrap_or_else(hardwarescope::config::database_path);
+            let storage = match hardwarescope::storage::Storage::open(&path) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("firmware discrepancies: {error}");
+                    return 2;
+                }
+            };
+            let platforms = match platform {
+                Some(platform) => vec![platform],
+                None => storage.firmware_platforms().unwrap_or_default(),
+            };
+            let mut rows = Vec::new();
+            for platform in platforms {
+                for row in storage
+                    .firmware_discrepancies(&platform)
+                    .unwrap_or_default()
+                {
+                    rows.push(serde_json::json!({
+                        "platform": platform, "field": row.field,
+                        "local": row.local, "imported": row.imported,
+                        "class": row.class.as_str(), "explanation": row.explanation,
+                    }));
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rows).unwrap_or_default()
+                );
+            } else {
+                for row in &rows {
+                    println!(
+                        "{}\t{}\t{}\tlocal={:?}\timported={:?}\t{}",
+                        row["platform"].as_str().unwrap_or(""),
+                        row["field"].as_str().unwrap_or(""),
+                        row["class"].as_str().unwrap_or(""),
+                        row["local"].as_str(),
+                        row["imported"].as_str(),
+                        row["explanation"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            0
+        }
+        ExchangeCommand::Imports {
+            limit,
+            database,
+            json,
+        } => {
+            let path = database.unwrap_or_else(hardwarescope::config::database_path);
+            let storage = match hardwarescope::storage::Storage::open(&path) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("firmware imports: {error}");
+                    return 2;
+                }
+            };
+            let imports = storage.firmware_imports(limit).unwrap_or_default();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&imports).unwrap_or_default()
+                );
+            } else {
+                for document in imports {
+                    println!(
+                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        document.id,
+                        document.document_type,
+                        document.observation_domain,
+                        document.platform_identity,
+                        document.document_sha256,
+                        document.file_name
+                    );
+                }
+            }
             0
         }
     }

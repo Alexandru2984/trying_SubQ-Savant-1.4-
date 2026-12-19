@@ -11,6 +11,7 @@ const ICON_FILES: &[&str] = &[
     "benchmarks.svg",
     "diagnostics.svg",
     "fleet.svg",
+    "firmware.svg",
     "graphics.svg",
     "history.svg",
     "investigation.svg",
@@ -35,6 +36,7 @@ impl AssetSource for Assets {
             "icons/benchmarks.svg" => Some(include_bytes!("../../assets/icons/benchmarks.svg")),
             "icons/diagnostics.svg" => Some(include_bytes!("../../assets/icons/diagnostics.svg")),
             "icons/fleet.svg" => Some(include_bytes!("../../assets/icons/fleet.svg")),
+            "icons/firmware.svg" => Some(include_bytes!("../../assets/icons/firmware.svg")),
             "icons/graphics.svg" => Some(include_bytes!("../../assets/icons/graphics.svg")),
             "icons/history.svg" => Some(include_bytes!("../../assets/icons/history.svg")),
             "icons/investigation.svg" => {

@@ -26,6 +26,9 @@ database uses an independent schema version.
 - Privacy-preserving export defaults: hostname redacted, no serial numbers, UUIDs, MAC
   addresses or home paths, and explicit missing/redacted field lists.
 - CLI `exchange capabilities|export|validate|legacy` workflows.
+- Persistent firmware intelligence in the local history database (schema v9): platform/firmware observations from real inventory, imported FirmwareScope documents deduplicated by SHA-256, longitudinal revision history with explicitly uncertain transition intervals, and a neutral local/imported discrepancy matrix. Migration from v8 preserves existing recordings.
+- Native GPUI Firmware Intelligence workspace with off-thread read-only queries, request cancellation and loading, empty, failed, stale and ready states, plus platform selection.
+- CLI `exchange record|import|history|discrepancies|imports` workflows with an explicit `--database` override.
 
 ## 0.9.0
 
