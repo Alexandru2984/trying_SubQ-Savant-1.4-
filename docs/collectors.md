@@ -83,6 +83,13 @@ unavailable, not as zero errors. Corrected errors raise attention; uncorrected
 errors are treated as critical hardware-reported evidence. Labels, locations and
 memory types are preserved verbatim when present.
 
+NUMA node memory comes from `/sys/devices/system/node/node*/meminfo`; both the
+real `Node N MemTotal` form and plain `MemTotal` keys are handled. The relative
+distance matrix (`distance`) and CPU list (`cpulist`) are read when present.
+Distances are kernel topology values, not measured latency. Missing or malformed
+values stay unavailable, and Topology links listed logical CPUs back to their
+NUMA node without inferring missing relationships.
+
 | Metric ID | Kind | Unit |
 | --- | --- | --- |
 | `memory.total` | instantaneous | B |

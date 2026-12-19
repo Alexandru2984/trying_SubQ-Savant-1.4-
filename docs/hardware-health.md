@@ -38,10 +38,12 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   when the vendor interface exposes them; missing engines or throttle data are
   listed as unsupported or not sampled. A throttle reason raises attention but
   does not by itself prove a thermal cause. Stale telemetry stays unknown.
-- **Memory:** `MemAvailable`, PSI pressure, swap activity, EDAC ECC counters
-  when exposed, and explicit missing-ECC data otherwise. Uncorrected ECC
-  errors are critical hardware-reported evidence; corrected errors raise
-  attention. Controller and DIMM rows are never summed together.
+- **Memory:** `MemAvailable`, PSI pressure, swap activity, NUMA distance/CPU
+  topology, EDAC ECC counters when exposed, and explicit missing-ECC data
+  otherwise. Uncorrected ECC errors are critical hardware-reported evidence;
+  corrected errors raise attention. Controller and DIMM rows are never summed
+  together. NUMA distances are relative kernel topology values, not measured
+  latency.
 - **Storage:** SMART/NVMe health, critical warning, media errors, sector
   indicators, spare, endurance, temperature, power-on hours and live latency.
 - **Filesystems:** total/available/used capacity per mount with explicit

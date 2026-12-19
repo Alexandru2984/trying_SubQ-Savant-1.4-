@@ -43,6 +43,9 @@ database uses an independent schema version.
   deterministic mount appearance/disappearance, filesystem-type and capacity-state
   events. Storage health reports per-filesystem usage; personal paths are redacted
   and duplicate mount rows are never summed.
+- NUMA distance matrices and CPU lists from sysfs, linked into the topology tree
+  and health evidence. Node meminfo parsing now accepts the kernel's
+  `Node N MemTotal` form as well as plain `MemTotal`.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

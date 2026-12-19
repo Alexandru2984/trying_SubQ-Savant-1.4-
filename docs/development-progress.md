@@ -39,6 +39,8 @@
   from inventory refreshes, with a USB health component.
 - Filesystem capacity/mount-state health, deterministic mount/type/capacity
   events, path redaction and Topology nodes under their block devices.
+- NUMA distance matrix and CPU-list parsing from sysfs, Topology links and
+  Health evidence; node meminfo parsing now accepts `Node N MemTotal`.
 - SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
   recordings, incidents and aggregates remain compatible.
 - Benchmark environment capture, full-run boundaries and structured telemetry links.
@@ -94,16 +96,16 @@ Final 0.8.0 verification and release preparation:
 
 ```text
 cargo test --locked
-  library:     493 passed, 0 failed
+  library:     496 passed, 0 failed
   binary:       81 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       579 passed, 0 failed
+  total:       582 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 71 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 74 tests.
 
 ## Outstanding issues
 

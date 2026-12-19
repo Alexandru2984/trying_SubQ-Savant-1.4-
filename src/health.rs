@@ -822,6 +822,43 @@ fn memory_health(snapshot: &Snapshot) -> ComponentHealth {
         ));
         state = state.max(HealthState::Attention);
     }
+    if snapshot.memory.numa_nodes.is_empty() {
+        component.add_missing("NUMA topology");
+    } else {
+        for node in snapshot.memory.numa_nodes.iter().take(8) {
+            if node.distance.is_empty() {
+                component.add_missing(format!("NUMA distance for node {}", node.node));
+            } else {
+                let maximum = node.distance.iter().copied().max().unwrap_or(0);
+                component.add_evidence(
+                    HealthEvidence::new(
+                        EvidenceNature::HardwareReported,
+                        "memory.numa.distance",
+                        format!(
+                            "NUMA node {} maximum reported distance {}",
+                            node.node, maximum
+                        ),
+                        "/sys/devices/system/node",
+                        Availability::Available,
+                    )
+                    .with_value(Some(maximum as f64), None),
+                );
+            }
+            if let Some(cpulist) = &node.cpulist {
+                component.add_evidence(HealthEvidence::new(
+                    EvidenceNature::HardwareReported,
+                    "memory.numa.cpulist",
+                    format!("NUMA node {} CPUs {}", node.node, cpulist),
+                    "/sys/devices/system/node",
+                    Availability::Available,
+                ));
+            }
+        }
+        component.add_limitation(
+            "NUMA distances are relative kernel topology values, not latency measurements"
+                .to_string(),
+        );
+    }
     if snapshot.memory.edac.is_empty() {
         component.add_missing("ECC capability and error counters (EDAC not exposed)");
     } else {
@@ -1632,6 +1669,37 @@ mod tests {
                 "missing {metric}"
             );
         }
+    }
+
+    #[test]
+    fn numa_distance_and_cpu_lists_are_evidence() {
+        let snapshot = Snapshot {
+            memory: MemorySample {
+                numa_nodes: vec![crate::model::snapshot::NumaMemory {
+                    node: 0,
+                    total_bytes: 100,
+                    free_bytes: 50,
+                    distance: vec![10, 21],
+                    cpulist: Some("0-3".to_string()),
+                }],
+                ..MemorySample::default()
+            },
+            ..Snapshot::default()
+        };
+        let profile = inspect(&Inventory::default(), &snapshot, &HashMap::new(), None);
+        let memory = profile.component("memory").unwrap();
+        assert!(
+            memory
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "memory.numa.distance")
+        );
+        assert!(
+            memory
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "memory.numa.cpulist")
+        );
     }
 
     #[test]

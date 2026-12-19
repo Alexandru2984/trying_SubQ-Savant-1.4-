@@ -274,9 +274,6 @@ impl<'a> Builder<'a> {
                 .push("Topology node limit reached; further devices were omitted".to_string());
             return None;
         }
-        if !self.ids.insert(node.id.clone()) {
-            return Some(node.id);
-        }
         node.label = bounded(&node.label);
         node.details = node
             .details
@@ -288,6 +285,30 @@ impl<'a> Builder<'a> {
             .into_iter()
             .map(|sensor| bounded(&sensor))
             .collect();
+        if !self.ids.insert(node.id.clone()) {
+            // A later collection may enrich an existing node (for example the
+            // NUMA distance matrix after the CPU topology created the node).
+            if let Some(existing) = self
+                .nodes
+                .iter_mut()
+                .find(|existing| existing.id == node.id)
+            {
+                for detail in node.details {
+                    if !existing.details.iter().any(|(key, _)| key == &detail.0) {
+                        existing.details.push(detail);
+                    }
+                }
+                for sensor in node.sensor_ids {
+                    if !existing.sensor_ids.contains(&sensor) {
+                        existing.sensor_ids.push(sensor);
+                    }
+                }
+                if node.availability != Availability::NotSampled {
+                    existing.availability = node.availability;
+                }
+            }
+            return Some(node.id);
+        }
         let id = node.id.clone();
         self.nodes.push(node);
         Some(id)
@@ -645,6 +666,17 @@ impl<'a> Builder<'a> {
 
         for numa in &self.snapshot.memory.numa_nodes {
             let id = format!("numa-{}", numa.node);
+            let distance = if numa.distance.is_empty() {
+                "unavailable".to_string()
+            } else {
+                numa.distance
+                    .iter()
+                    .enumerate()
+                    .take(64)
+                    .map(|(node, value)| format!("{node}:{value}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
             self.add_node(TopologyNode {
                 id: id.clone(),
                 kind: TopologyKind::NumaNode,
@@ -653,11 +685,57 @@ impl<'a> Builder<'a> {
                 details: vec![
                     ("total".to_string(), format!("{} bytes", numa.total_bytes)),
                     ("free".to_string(), format!("{} bytes", numa.free_bytes)),
+                    ("distance".to_string(), distance),
+                    (
+                        "cpulist".to_string(),
+                        numa.cpulist
+                            .clone()
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
                 ],
                 sensor_ids: Vec::new(),
                 availability: Availability::Available,
             });
+            for cpu in numa
+                .cpulist
+                .as_deref()
+                .map(parse_cpu_list)
+                .unwrap_or_default()
+            {
+                self.add_edge(
+                    format!("cpu-logical-{cpu}"),
+                    id.clone(),
+                    TopologyRelation::MemberOfNuma,
+                );
+            }
         }
+        let numa_state = if self.snapshot.memory.numa_nodes.is_empty() {
+            CapabilityState::Unsupported
+        } else if self
+            .snapshot
+            .memory
+            .numa_nodes
+            .iter()
+            .any(|node| !node.distance.is_empty())
+        {
+            CapabilityState::Supported
+        } else {
+            CapabilityState::TemporarilyUnavailable
+        };
+        self.add_capability(
+            "numa.topology",
+            "Memory",
+            numa_state,
+            if numa_state == CapabilityState::Supported {
+                format!(
+                    "{} NUMA node(s) with distance matrix",
+                    self.snapshot.memory.numa_nodes.len()
+                )
+            } else {
+                "NUMA distance matrix is unavailable".to_string()
+            },
+            "/sys/devices/system/node",
+        );
     }
 
     fn cache_parent(&self, shared: &[u32]) -> String {
@@ -1892,6 +1970,8 @@ mod tests {
                     node: 0,
                     total_bytes: 16,
                     free_bytes: 8,
+                    distance: vec![10, 21],
+                    cpulist: Some("0-3".to_string()),
                 }],
                 ..crate::model::snapshot::MemorySample::default()
             },
@@ -2054,13 +2134,28 @@ mod tests {
             source: "fixture".to_string(),
         }];
         let topology = build(&inventory(), &snapshot);
-        assert!(topology.node("numa-0").is_some());
+        let numa = topology.node("numa-0").unwrap();
+        assert!(
+            numa.details
+                .iter()
+                .any(|(key, value)| key == "distance" && value.contains("1:21"))
+        );
+        assert!(
+            numa.details
+                .iter()
+                .any(|(key, value)| key == "cpulist" && value == "0-3")
+        );
         assert!(
             topology
                 .edges
                 .iter()
-                .any(|edge| edge.relation == TopologyRelation::MemberOfNuma)
+                .any(|edge| edge.relation == TopologyRelation::MemberOfNuma
+                    && edge.from == "cpu-logical-0"
+                    && edge.to == "numa-0")
         );
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "numa.topology" && capability.state == CapabilityState::Supported
+        }));
         assert!(topology.node("memory-module-0").is_some());
         assert_eq!(
             topology.node("memory-module-0").unwrap().availability,

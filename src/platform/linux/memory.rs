@@ -170,25 +170,69 @@ pub fn parse_zram_mm_stat(
 }
 
 fn collect_numa_memory() -> Vec<crate::model::snapshot::NumaMemory> {
+    collect_numa_memory_from(std::path::Path::new("/sys/devices/system/node"))
+}
+
+fn parse_numa_distance(text: &str) -> Vec<u32> {
+    text.split_whitespace()
+        .take(1024)
+        .filter_map(|value| value.parse::<u32>().ok())
+        .filter(|value| *value <= 1000)
+        .collect()
+}
+
+fn valid_cpulist(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty()
+        || text.chars().count() > 512
+        || !text
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == ',' || character == '-')
+    {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+fn collect_numa_memory_from(root: &std::path::Path) -> Vec<crate::model::snapshot::NumaMemory> {
     let mut nodes = Vec::new();
-    for entry in crate::platform::linux::sysfs::list_dir("/sys/devices/system/node") {
+    for entry in crate::platform::linux::sysfs::list_dir(root) {
         let Some(node) = entry
             .strip_prefix("node")
             .and_then(|id| id.parse::<u32>().ok())
         else {
             continue;
         };
-        let Ok(contents) =
-            std::fs::read_to_string(format!("/sys/devices/system/node/{entry}/meminfo"))
-        else {
+        let Ok(contents) = std::fs::read_to_string(root.join(&entry).join("meminfo")) else {
             continue;
         };
         let info = parse_meminfo(&contents);
-        if let Some(total) = info.get("MemTotal").copied() {
+        // Node meminfo lines are "Node N MemTotal: ..."; /proc uses "MemTotal".
+        let lookup = |name: &str| {
+            info.get(name).copied().or_else(|| {
+                info.iter()
+                    .find(|(key, _)| key.ends_with(name))
+                    .map(|(_, value)| *value)
+            })
+        };
+        if let Some(total) = lookup("MemTotal") {
+            let distance =
+                crate::platform::linux::sysfs::read_attr(root.join(&entry).join("distance"))
+                    .ok()
+                    .flatten()
+                    .map(|text| parse_numa_distance(&text))
+                    .unwrap_or_default();
+            let cpulist =
+                crate::platform::linux::sysfs::read_attr(root.join(&entry).join("cpulist"))
+                    .ok()
+                    .flatten()
+                    .and_then(|text| valid_cpulist(&text));
             nodes.push(crate::model::snapshot::NumaMemory {
                 node,
                 total_bytes: total,
-                free_bytes: info.get("MemFree").copied().unwrap_or(0),
+                free_bytes: lookup("MemFree").unwrap_or(0),
+                distance,
+                cpulist,
             });
         }
     }
@@ -403,5 +447,45 @@ SwapFree:        1500000 kB
         let text = "some avg10=1.25 avg60=0.50 avg300=0.10 total=1234\nfull avg10=0.75 avg60=0.25 avg300=0.05 total=567\n";
         assert_eq!(parse_pressure(text), (Some(1.25), Some(0.75)));
         assert_eq!(parse_pressure("garbage"), (None, None));
+    }
+
+    #[test]
+    fn numa_distance_and_cpulist_come_from_the_kernel() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        for (node, distance, cpulist) in
+            [("node0", "10 21\n", "0-3\n"), ("node1", "21 10\n", "4-7\n")]
+        {
+            let base = dir.path().join(node);
+            fs::create_dir_all(&base).unwrap();
+            fs::write(
+                base.join("meminfo"),
+                "Node 0 MemTotal: 1000 kB\nNode 0 MemFree: 500 kB\n",
+            )
+            .unwrap();
+            fs::write(base.join("distance"), distance).unwrap();
+            fs::write(base.join("cpulist"), cpulist).unwrap();
+        }
+        let nodes = collect_numa_memory_from(dir.path());
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].node, 0);
+        assert_eq!(nodes[0].distance, vec![10, 21]);
+        assert_eq!(nodes[0].cpulist.as_deref(), Some("0-3"));
+        assert_eq!(nodes[1].distance, vec![21, 10]);
+    }
+
+    #[test]
+    fn invalid_numa_distance_and_cpulist_are_ignored() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("node0");
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("meminfo"), "MemTotal: 1000 kB\nMemFree: 500 kB\n").unwrap();
+        fs::write(base.join("distance"), "10 bad 2000 -1\n").unwrap();
+        fs::write(base.join("cpulist"), "bad;rm -rf\n").unwrap();
+        let nodes = collect_numa_memory_from(dir.path());
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].distance, vec![10]);
+        assert_eq!(nodes[0].cpulist, None);
     }
 }

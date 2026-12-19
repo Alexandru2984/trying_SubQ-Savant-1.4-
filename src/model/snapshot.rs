@@ -245,6 +245,12 @@ pub struct NumaMemory {
     pub node: u32,
     pub total_bytes: u64,
     pub free_bytes: u64,
+    /// Kernel-reported relative distances, indexed by node number.
+    #[serde(default)]
+    pub distance: Vec<u32>,
+    /// CPUs the kernel associates with this node.
+    #[serde(default)]
+    pub cpulist: Option<String>,
 }
 
 /// zram statistics from documented sysfs attributes. These are compressed
