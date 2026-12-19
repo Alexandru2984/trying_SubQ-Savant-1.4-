@@ -31,7 +31,8 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
 
 - **CPU:** maximum hwmon temperature, throttle counter delta, utilization,
   energy-performance preference, advertised/configured/base frequency limits,
-  available frequency steps and missing power domains. These capability values
+  available frequency steps, read-only thermal cooling-device state and missing
+  power domains. Cooling state is evidence, not a fan-control recommendation. These capability values
   are evidence, not a thermal diagnosis.
 - **GPU:** per-adapter temperature, hotspot, utilization, power,
   encoder/decoder engine utilization and hardware-reported throttle reasons

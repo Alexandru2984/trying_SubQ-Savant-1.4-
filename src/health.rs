@@ -588,6 +588,24 @@ fn cpu_health(inventory: &Inventory, snapshot: &Snapshot) -> ComponentHealth {
             Availability::Available,
         ));
     }
+    for cooling in snapshot.cooling_devices.iter().take(8) {
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                "thermal.cooling",
+                format!(
+                    "{} state {:?}/{:?}",
+                    cooling.kind, cooling.current_state, cooling.max_state
+                ),
+                &cooling.source,
+                cooling.availability,
+            )
+            .with_value(cooling.utilization_percent(), Some("%")),
+        );
+    }
+    if snapshot.cooling_devices.is_empty() {
+        component.add_missing("Thermal cooling devices");
+    }
     if snapshot.power_domains.is_empty() {
         component.add_missing("CPU package power domain");
     }
@@ -2034,6 +2052,32 @@ mod tests {
                 .evidence
                 .iter()
                 .any(|evidence| evidence.metric == "memory.numa.cpulist")
+        );
+    }
+
+    #[test]
+    fn cooling_device_state_is_evidence_not_a_fan_control_claim() {
+        let snapshot = Snapshot {
+            cooling_devices: vec![crate::model::snapshot::CoolingDeviceSample {
+                name: "cooling_device0".to_string(),
+                kind: "Processor".to_string(),
+                max_state: Some(10),
+                current_state: Some(3),
+                availability: Availability::Available,
+                source: "fixture".to_string(),
+            }],
+            ..Snapshot::default()
+        };
+        let profile = inspect(&Inventory::default(), &snapshot, &HashMap::new(), None);
+        assert!(
+            profile
+                .component("cpu")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| {
+                    evidence.metric == "thermal.cooling" && evidence.value == Some(30.0)
+                })
         );
     }
 

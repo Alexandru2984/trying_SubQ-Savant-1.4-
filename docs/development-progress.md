@@ -60,6 +60,8 @@
 - NVML GPU ECC mode and volatile/aggregate corrected/uncorrected counters with
   pending-retired-page evidence, explicit unsupported states and
   Metrics/Health/Topology integration.
+- Read-only thermal cooling-device state with Topology nodes/capability, CPU
+  Health evidence and bounded utilization metrics; no fan or policy writes.
 - SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
   recordings, incidents and aggregates remain compatible.
 - Benchmark environment capture, full-run boundaries and structured telemetry links.
@@ -115,16 +117,16 @@ Final 0.8.0 verification and release preparation:
 
 ```text
 cargo test --locked
-  library:     522 passed, 0 failed
+  library:     524 passed, 0 failed
   binary:       81 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       608 passed, 0 failed
+  total:       610 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 100 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 102 tests.
 
 ## Outstanding issues
 

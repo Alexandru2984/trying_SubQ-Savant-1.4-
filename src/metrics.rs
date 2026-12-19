@@ -198,6 +198,32 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
         }
     }
 
+    for cooling in &snapshot.cooling_devices {
+        let id = format!("cooling.{}.utilization", cooling.name);
+        let label = format!("{} utilization", cooling.kind);
+        let metric = match cooling.utilization_percent() {
+            Some(value) => Metric::new(
+                id.as_str(),
+                label,
+                Unit::Percent,
+                MetricKind::Instantaneous,
+                cooling.source.as_str(),
+                Some(value),
+                timestamp_ms,
+            ),
+            None => Metric::unavailable(
+                id.as_str(),
+                label,
+                Unit::Percent,
+                MetricKind::Instantaneous,
+                cooling.source.as_str(),
+                cooling.availability,
+                timestamp_ms,
+            ),
+        };
+        push(&mut metrics, metric);
+    }
+
     for state in snapshot
         .cpu_idle
         .states

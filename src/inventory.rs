@@ -289,6 +289,7 @@ impl Sampler {
                 networks,
                 sensors: sensor_sample.readings,
                 sensor_limits: sensor_sample.limits,
+                cooling_devices: sensor_sample.cooling_devices,
                 gpus,
                 gpu_fresh,
                 gpu_sampled_at_ms: self.last_gpu_ms,

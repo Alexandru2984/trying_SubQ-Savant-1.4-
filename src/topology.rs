@@ -46,10 +46,11 @@ pub enum TopologyKind {
     Battery,
     PowerSupply,
     SensorChip,
+    CoolingDevice,
 }
 
 impl TopologyKind {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::System,
         Self::Cpu,
         Self::CpuPackage,
@@ -74,6 +75,7 @@ impl TopologyKind {
         Self::Battery,
         Self::PowerSupply,
         Self::SensorChip,
+        Self::CoolingDevice,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -102,6 +104,7 @@ impl TopologyKind {
             Self::Battery => "battery",
             Self::PowerSupply => "power_supply",
             Self::SensorChip => "sensor_chip",
+            Self::CoolingDevice => "cooling_device",
         }
     }
 
@@ -131,6 +134,7 @@ impl TopologyKind {
             Self::Battery => "topology.battery",
             Self::PowerSupply => "topology.power_supply",
             Self::SensorChip => "topology.sensor_chip",
+            Self::CoolingDevice => "topology.cooling_device",
         }
     }
 }
@@ -233,6 +237,7 @@ pub fn build(inventory: &Inventory, snapshot: &Snapshot) -> HardwareTopology {
     builder.add_network();
     builder.add_batteries();
     builder.add_sensor_chips();
+    builder.add_cooling_devices();
     builder.add_collector_capabilities();
     builder.finish()
 }
@@ -2000,6 +2005,75 @@ impl<'a> Builder<'a> {
         );
     }
 
+    fn add_cooling_devices(&mut self) {
+        for device in self.snapshot.cooling_devices.iter().take(64) {
+            self.add_node(TopologyNode {
+                id: format!("cooling-{}", device.name),
+                kind: TopologyKind::CoolingDevice,
+                label: if device.kind.is_empty() {
+                    device.name.clone()
+                } else {
+                    format!("{} {}", device.kind, device.name)
+                },
+                parent: Some("system".to_string()),
+                details: vec![
+                    (
+                        "maximum state".to_string(),
+                        device
+                            .max_state
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "current state".to_string(),
+                        device
+                            .current_state
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "utilization".to_string(),
+                        device
+                            .utilization_percent()
+                            .map(|value| format!("{value:.1} %"))
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                ],
+                sensor_ids: Vec::new(),
+                availability: device.availability,
+            });
+        }
+        let state = if self.snapshot.cooling_devices.is_empty() {
+            CapabilityState::NotDetected
+        } else if self
+            .snapshot
+            .cooling_devices
+            .iter()
+            .any(|device| device.availability == Availability::PermissionRestricted)
+        {
+            CapabilityState::PermissionRestricted
+        } else if self
+            .snapshot
+            .cooling_devices
+            .iter()
+            .any(|device| device.availability == Availability::Available)
+        {
+            CapabilityState::Supported
+        } else {
+            CapabilityState::TemporarilyUnavailable
+        };
+        self.add_capability(
+            "thermal.cooling",
+            "Thermal",
+            state,
+            format!(
+                "{} cooling device(s), read-only state",
+                self.snapshot.cooling_devices.len()
+            ),
+            "/sys/class/thermal/cooling_device*",
+        );
+    }
+
     fn add_collector_capabilities(&mut self) {
         for error in &self.inventory.errors {
             self.add_capability(
@@ -2583,6 +2657,14 @@ mod tests {
         let mut snapshot = snapshot();
         snapshot.batteries[0].chemistry = Some("Li-ion".to_string());
         snapshot.gpu_nvml_status = Some("unavailable (library not loaded)".to_string());
+        snapshot.cooling_devices = vec![crate::model::snapshot::CoolingDeviceSample {
+            name: "cooling_device0".to_string(),
+            kind: "Processor".to_string(),
+            max_state: Some(10),
+            current_state: Some(3),
+            availability: Availability::Available,
+            source: "fixture".to_string(),
+        }];
         snapshot.sensor_limits = vec![crate::model::snapshot::SensorLimit {
             sensor_id: "coretemp:Package".to_string(),
             chip: "coretemp".to_string(),
@@ -2628,6 +2710,10 @@ mod tests {
                 .iter()
                 .any(|(key, value)| key == "reported limits" && value.contains("critical"))
         );
+        assert!(topology.node("cooling-cooling_device0").is_some());
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "thermal.cooling" && capability.state == CapabilityState::Supported
+        }));
     }
 
     #[test]

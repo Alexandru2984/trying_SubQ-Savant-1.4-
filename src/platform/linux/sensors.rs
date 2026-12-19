@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::model::snapshot::{SensorCategory, SensorLimit, SensorLimitKind, SensorReading};
+use crate::model::snapshot::{
+    CoolingDeviceSample, SensorCategory, SensorLimit, SensorLimitKind, SensorReading,
+};
 use crate::model::{Availability, Unit};
 use crate::platform::linux::sysfs::{list_dir, read_attr};
 
@@ -400,6 +402,56 @@ pub fn collect_thermal_limits_from(root: &Path) -> Vec<crate::model::snapshot::T
 pub struct SensorSample {
     pub readings: Vec<SensorReading>,
     pub limits: Vec<SensorLimit>,
+    pub cooling_devices: Vec<CoolingDeviceSample>,
+}
+
+/// Read-only thermal cooling-device state from `/sys/class/thermal`.
+pub fn collect_cooling_devices_from(root: &Path) -> Vec<CoolingDeviceSample> {
+    let mut entries = list_dir(root);
+    entries.sort();
+    let mut devices = Vec::new();
+    for entry in entries
+        .into_iter()
+        .filter(|entry| entry.starts_with("cooling_device"))
+        .take(64)
+    {
+        let base = root.join(&entry);
+        let mut permission_denied = false;
+        let mut read_value = |name: &str| match read_attr(base.join(name)) {
+            Ok(Some(text)) => text.trim().parse::<u32>().ok(),
+            Ok(None) => None,
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    permission_denied = true;
+                }
+                None
+            }
+        };
+        let kind = read_attr(base.join("type"))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let max_state = read_value("max_state");
+        let current_state = read_value("cur_state");
+        if kind.is_empty() && max_state.is_none() && current_state.is_none() && !permission_denied {
+            continue;
+        }
+        devices.push(CoolingDeviceSample {
+            name: entry,
+            kind,
+            max_state,
+            current_state,
+            availability: if max_state.is_some() || current_state.is_some() {
+                Availability::Available
+            } else if permission_denied {
+                Availability::PermissionRestricted
+            } else {
+                Availability::Unsupported
+            },
+            source: base.display().to_string(),
+        });
+    }
+    devices
 }
 
 /// Stateless sensor collector (statistics are kept by the history layer).
@@ -428,7 +480,12 @@ impl SensorCollector {
             timestamp_ms,
         ));
         dedupe_ids(&mut readings);
-        SensorSample { readings, limits }
+        let cooling_devices = collect_cooling_devices_from(Path::new("/sys/class/thermal"));
+        SensorSample {
+            readings,
+            limits,
+            cooling_devices,
+        }
     }
 }
 
@@ -477,6 +534,29 @@ mod tests {
             .unwrap();
         assert_eq!(critical.value, Some(100.0));
         assert_eq!(critical.timestamp_ms, 42);
+    }
+
+    #[test]
+    fn cooling_devices_are_read_without_writes() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        for (device, kind, max, current) in [
+            ("cooling_device0", "Processor", "10", "3"),
+            ("cooling_device1", "Fan", "5", "0"),
+        ] {
+            let base = dir.path().join(device);
+            fs::create_dir_all(&base).unwrap();
+            fs::write(base.join("type"), kind).unwrap();
+            fs::write(base.join("max_state"), max).unwrap();
+            fs::write(base.join("cur_state"), current).unwrap();
+        }
+        let devices = collect_cooling_devices_from(dir.path());
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].kind, "Processor");
+        assert_eq!(devices[0].utilization_percent(), Some(30.0));
+        assert_eq!(devices[1].kind, "Fan");
+        assert_eq!(devices[1].utilization_percent(), Some(0.0));
+        assert_eq!(devices[0].availability, Availability::Available);
     }
 
     #[test]

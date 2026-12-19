@@ -109,6 +109,26 @@ pub struct ThermalLimit {
     pub celsius: Option<f64>,
 }
 
+/// One kernel thermal cooling device. Values are read-only: HardwareScope
+/// never writes `cur_state` or changes a fan/thermal policy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoolingDeviceSample {
+    pub name: String,
+    pub kind: String,
+    pub max_state: Option<u32>,
+    pub current_state: Option<u32>,
+    pub availability: Availability,
+    pub source: String,
+}
+
+impl CoolingDeviceSample {
+    pub fn utilization_percent(&self) -> Option<f64> {
+        let max = self.max_state?;
+        let current = self.current_state?;
+        (max > 0).then(|| (current.min(max) as f64 / max as f64 * 100.0).clamp(0.0, 100.0))
+    }
+}
+
 /// One physical core in the topology view.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CpuCoreTopology {
@@ -973,6 +993,8 @@ pub struct Snapshot {
     pub sensors: Vec<SensorReading>,
     #[serde(default)]
     pub sensor_limits: Vec<SensorLimit>,
+    #[serde(default)]
+    pub cooling_devices: Vec<CoolingDeviceSample>,
     pub gpus: Vec<GpuSample>,
     /// Whether GPU telemetry was collected on this tick. When false, `gpus`
     /// holds the most recent valid state and must not be recorded again.

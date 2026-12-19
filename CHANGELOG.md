@@ -71,6 +71,9 @@ database uses an independent schema version.
 - NVML GPU ECC mode and corrected/uncorrected volatile/aggregate counters plus
   pending retired pages, with explicit unsupported states for DRM/hwmon and
   integration into metrics, health and topology capability reporting.
+- Read-only thermal cooling-device state (`type`, `max_state`, `cur_state`) with
+  bounded utilization metrics, Topology nodes/capability and CPU Health
+  evidence. No fan curve or thermal policy is written.
 - Per-swap-area inventory from `/proc/swaps` (partition, file, zram, size, used,
   priority) with Topology nodes, a `memory.swap` capability and Health evidence.
   Device rows are kept separate from aggregate swap counters; paths are redacted

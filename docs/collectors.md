@@ -201,6 +201,11 @@ recommendations. `_alarm`, `_enable` and PWM control attributes are not treated 
 Thermal zones are listed separately with their zone type. They may mirror a hwmon sensor; both
 are kept because they are distinct kernel interfaces, and each retains its provenance.
 
+Thermal cooling devices are read from `/sys/class/thermal/cooling_device*/` (`type`,
+`max_state`, `cur_state`). This is strictly read-only: HardwareScope never writes a cooling
+state, changes a fan curve or alters a thermal policy. The state is exposed as topology nodes
+and metrics with explicit permission/unsupported states.
+
 ## Graphics
 
 | Source | Vendor | Metrics |
