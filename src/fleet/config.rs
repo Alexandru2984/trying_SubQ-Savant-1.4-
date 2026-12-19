@@ -403,6 +403,68 @@ pub struct CollectorConfig {
     pub enrollment_token_ttl_ms: Option<u64>,
     #[serde(default)]
     pub notifications: super::notify::NotificationConfig,
+    /// Optional active/passive high availability settings.
+    #[serde(default)]
+    pub ha: Option<HaSettings>,
+}
+
+/// Shared-storage high availability settings.
+///
+/// Two collector processes point at the same data directory and the same
+/// lease file. The lease is an exclusive `flock`, which the kernel releases
+/// when the leader exits. Metadata in the file is informational; the lock is
+/// authoritative, so an expired-looking timestamp never causes a takeover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HaSettings {
+    pub lease_path: PathBuf,
+    #[serde(default = "default_ha_instance")]
+    pub instance_name: String,
+    #[serde(default = "default_ha_ttl")]
+    pub lease_ttl_ms: u64,
+    #[serde(default = "default_ha_poll")]
+    pub poll_ms: u64,
+}
+
+fn default_ha_instance() -> String {
+    "collector".to_string()
+}
+fn default_ha_ttl() -> u64 {
+    30_000
+}
+fn default_ha_poll() -> u64 {
+    500
+}
+
+impl HaSettings {
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.lease_path.as_os_str().is_empty() {
+            return Err(ConfigError::Invalid(
+                "ha.lease_path must not be empty".into(),
+            ));
+        }
+        if self.instance_name.is_empty()
+            || self.instance_name.len() > 64
+            || !self
+                .instance_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(ConfigError::Invalid(
+                "ha.instance_name must be 1..=64 safe characters".into(),
+            ));
+        }
+        if !(1_000..=300_000).contains(&self.lease_ttl_ms) {
+            return Err(ConfigError::Invalid(
+                "ha.lease_ttl_ms must be 1..=300 seconds".into(),
+            ));
+        }
+        if !(50..=10_000).contains(&self.poll_ms) || self.poll_ms >= self.lease_ttl_ms {
+            return Err(ConfigError::Invalid(
+                "ha.poll_ms must be 50 ms..=10 s and shorter than the lease".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn default_listen() -> String {
@@ -442,6 +504,7 @@ impl Default for CollectorConfig {
             availability_offline_ms: default_availability_offline(),
             enrollment_token_ttl_ms: None,
             notifications: super::notify::NotificationConfig::default(),
+            ha: None,
         }
     }
 }
@@ -528,6 +591,9 @@ impl CollectorConfig {
         self.notifications
             .validate()
             .map_err(ConfigError::Invalid)?;
+        if let Some(ha) = &self.ha {
+            ha.validate()?;
+        }
         Ok(())
     }
 }

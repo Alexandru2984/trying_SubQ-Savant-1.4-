@@ -5,7 +5,10 @@
 //! initiates connections to monitored hosts and never sends them commands.
 
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -15,7 +18,7 @@ use std::time::{Duration, Instant};
 use rustls::ServerConfig;
 
 use super::alerts::{AlertEngine, AlertOutcome};
-use super::config::{CollectorConfig, load_or_create_master_key};
+use super::config::{CollectorConfig, HaSettings, load_or_create_master_key};
 use super::crypto::{
     constant_time_eq, derive_host_key, hmac_sha256_hex, sha256_hex, signing_context,
 };
@@ -47,6 +50,8 @@ pub enum CollectorError {
     Storage(#[from] super::storage::FleetStorageError),
     #[error("collector worker panicked")]
     Worker,
+    #[error("high-availability lease failed: {0}")]
+    Lease(String),
 }
 
 /// Counters exposed for self-observability.
@@ -834,4 +839,296 @@ pub fn health_report(
         }
     }
     Ok(report)
+}
+
+// ------------------------------------------------------------------ HA lease
+
+/// Lease metadata written inside the lock file. It is informational only:
+/// takeover is decided by `flock`, never by this timestamp.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LeaseMetadata {
+    pub instance_name: String,
+    pub acquired_at_ms: u64,
+    pub expires_at_ms: u64,
+    pub pid: u32,
+}
+
+/// Exclusive lease held for the lifetime of a leader.
+struct Lease {
+    file: File,
+    instance_name: String,
+    ttl_ms: u64,
+    last_renew_ms: u64,
+}
+
+impl Lease {
+    /// Try to become leader without blocking.
+    fn try_acquire(
+        path: &Path,
+        instance_name: &str,
+        ttl_ms: u64,
+    ) -> Result<Option<Self>, CollectorError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| CollectorError::Lease(error.to_string()))?;
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(path)
+            .map_err(|error| CollectorError::Lease(error.to_string()))?;
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor is owned by `file` and stays open for the
+        // duration of the call. `flock` is advisory and only affects this
+        // file; no memory is touched.
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if result != 0 {
+            let error = std::io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::EWOULDBLOCK) => Ok(None),
+                _ => Err(CollectorError::Lease(error.to_string())),
+            };
+        }
+        let now = now_ms();
+        let mut lease = Self {
+            file,
+            instance_name: instance_name.to_string(),
+            ttl_ms,
+            last_renew_ms: now,
+        };
+        lease.write_metadata(now)?;
+        Ok(Some(lease))
+    }
+
+    fn write_metadata(&mut self, now: u64) -> Result<(), CollectorError> {
+        let metadata = LeaseMetadata {
+            instance_name: self.instance_name.clone(),
+            acquired_at_ms: now,
+            expires_at_ms: now.saturating_add(self.ttl_ms),
+            pid: std::process::id(),
+        };
+        let text = serde_json::to_vec(&metadata)
+            .map_err(|error| CollectorError::Lease(error.to_string()))?;
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.set_len(0))
+            .and_then(|_| self.file.write_all(&text))
+            .and_then(|_| self.file.sync_data())
+            .map_err(|error| CollectorError::Lease(error.to_string()))?;
+        self.last_renew_ms = now;
+        Ok(())
+    }
+
+    /// Renew when a third of the lease has elapsed.
+    fn maybe_renew(&mut self, now: u64) -> Result<(), CollectorError> {
+        if now.saturating_sub(self.last_renew_ms) >= self.ttl_ms / 3 {
+            self.write_metadata(now)?;
+        }
+        Ok(())
+    }
+
+    fn holder(path: &Path) -> Option<LeaseMetadata> {
+        let text = std::fs::read(path).ok()?;
+        serde_json::from_slice(&text).ok()
+    }
+
+    fn release(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: as above; releasing our own advisory lock.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+/// Observable HA state for the CLI and tests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HaStatus {
+    pub instance_name: String,
+    pub leader: bool,
+    pub leader_instance: Option<String>,
+    pub leader_since_ms: Option<u64>,
+    pub transitions: u64,
+    pub address: Option<SocketAddr>,
+    pub last_error: Option<String>,
+}
+
+/// Handle to an active/passive collector supervisor.
+pub struct HaCollectorHandle {
+    status: Arc<Mutex<HaStatus>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl HaCollectorHandle {
+    pub fn status(&self) -> HaStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Wait until this instance becomes leader.
+    pub fn wait_for_leader(&self, timeout: Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if self.status().leader {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        self.status().leader
+    }
+
+    /// Stop serving, release the lease and join the supervisor.
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Start a collector in active/passive HA mode.
+///
+/// Both instances share the same data directory (SQLite database, master key,
+/// PKI) and lease file, normally on a filesystem with working POSIX locks.
+/// The standby does not bind the listening socket until it holds the lease.
+pub fn start_ha(
+    config: CollectorConfig,
+    storage: Arc<FleetStorage>,
+    master_key: [u8; 32],
+    ha: HaSettings,
+) -> Result<HaCollectorHandle, CollectorError> {
+    config.validate()?;
+    let server_name = config.effective_server_name();
+    let pki = PkiPaths::under(&config.data_dir);
+    transport::ensure_pki(&pki, &server_name)?;
+    let tls = transport::server_config(&pki)?;
+
+    let status = Arc::new(Mutex::new(HaStatus {
+        instance_name: ha.instance_name.clone(),
+        ..HaStatus::default()
+    }));
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_status = Arc::clone(&status);
+    let thread_stop = Arc::clone(&stop);
+    let thread = std::thread::spawn(move || {
+        ha_supervisor(
+            config,
+            storage,
+            master_key,
+            ha,
+            tls,
+            thread_status,
+            thread_stop,
+        );
+    });
+    Ok(HaCollectorHandle {
+        status,
+        stop,
+        thread: Some(thread),
+    })
+}
+
+fn ha_supervisor(
+    config: CollectorConfig,
+    storage: Arc<FleetStorage>,
+    master_key: [u8; 32],
+    ha: HaSettings,
+    tls: Arc<ServerConfig>,
+    status: Arc<Mutex<HaStatus>>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut transitions = 0u64;
+    while !stop.load(Ordering::SeqCst) {
+        match Lease::try_acquire(&ha.lease_path, &ha.instance_name, ha.lease_ttl_ms) {
+            Ok(Some(mut lease)) => {
+                let listener = match TcpListener::bind(&config.listen) {
+                    Ok(listener) => listener,
+                    Err(error) => {
+                        let mut guard = status.lock().unwrap_or_else(|p| p.into_inner());
+                        guard.last_error =
+                            Some(format!("could not bind {}: {error}", config.listen));
+                        drop(lease);
+                        std::thread::sleep(Duration::from_millis(ha.poll_ms));
+                        continue;
+                    }
+                };
+                let _ = listener.set_nonblocking(true);
+                let mut handle = match start_with_listener(
+                    config.clone(),
+                    Arc::clone(&storage),
+                    master_key,
+                    Arc::clone(&tls),
+                    Some(listener),
+                ) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        let mut guard = status.lock().unwrap_or_else(|p| p.into_inner());
+                        guard.last_error = Some(error.to_string());
+                        drop(lease);
+                        std::thread::sleep(Duration::from_millis(ha.poll_ms));
+                        continue;
+                    }
+                };
+                transitions = transitions.saturating_add(1);
+                {
+                    let mut guard = status.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.leader = true;
+                    guard.leader_instance = Some(ha.instance_name.clone());
+                    guard.leader_since_ms = Some(now_ms());
+                    guard.transitions = transitions;
+                    guard.address = Some(handle.address());
+                    guard.last_error = None;
+                }
+                while !stop.load(Ordering::SeqCst) {
+                    let now = now_ms();
+                    if let Err(error) = lease.maybe_renew(now) {
+                        let mut guard = status.lock().unwrap_or_else(|p| p.into_inner());
+                        guard.last_error = Some(error.to_string());
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(ha.poll_ms));
+                }
+                handle.shutdown();
+                lease.release();
+                {
+                    let mut guard = status.lock().unwrap_or_else(|p| p.into_inner());
+                    guard.leader = false;
+                    guard.address = None;
+                }
+            }
+            Ok(None) => {
+                let holder = Lease::holder(&ha.lease_path)
+                    .map(|metadata| metadata.instance_name)
+                    .filter(|name| name != &ha.instance_name);
+                let mut guard = status.lock().unwrap_or_else(|p| p.into_inner());
+                guard.leader = false;
+                guard.address = None;
+                guard.leader_instance = holder;
+                guard.transitions = transitions;
+                guard.last_error = None;
+                drop(guard);
+                std::thread::sleep(Duration::from_millis(ha.poll_ms));
+            }
+            Err(error) => {
+                let mut guard = status.lock().unwrap_or_else(|p| p.into_inner());
+                guard.last_error = Some(error.to_string());
+                drop(guard);
+                std::thread::sleep(Duration::from_millis(ha.poll_ms));
+            }
+        }
+    }
 }

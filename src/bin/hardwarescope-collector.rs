@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use hardwarescope::fleet::agent::install_stop_handler;
@@ -380,15 +379,40 @@ fn run(arguments: Arguments) -> Result<(), String> {
             let storage = Arc::new(open_storage(&loaded)?);
             let master = load_or_create_master_key(&loaded.master_key_path())
                 .map_err(|error| error.to_string())?;
-            let mut handle =
-                collector::start(loaded, storage, master).map_err(|error| error.to_string())?;
-            println!("collector listening on https://{}", handle.address());
             let stop = install_stop_handler();
-            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(100));
+            if let Some(ha) = loaded.ha.clone() {
+                let mut handle = collector::start_ha(loaded, storage, master, ha)
+                    .map_err(|error| error.to_string())?;
+                println!(
+                    "collector HA instance {} started (standby until it holds the lease)",
+                    handle.status().instance_name
+                );
+                let mut reported = false;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    let status = handle.status();
+                    if status.leader != reported {
+                        reported = status.leader;
+                        match status.address {
+                            Some(address) if status.leader => {
+                                println!("collector leader, listening on https://{address}")
+                            }
+                            _ => println!("collector standby"),
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                handle.shutdown();
+                println!("collector stopped");
+            } else {
+                let mut handle =
+                    collector::start(loaded, storage, master).map_err(|error| error.to_string())?;
+                println!("collector listening on https://{}", handle.address());
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                handle.shutdown();
+                println!("collector stopped");
             }
-            handle.shutdown();
-            println!("collector stopped");
         }
         Command::Host { command } => match command {
             HostCommand::List {

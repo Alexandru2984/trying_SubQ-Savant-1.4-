@@ -63,6 +63,10 @@ database uses an independent schema version.
   retries, recorded delivery status and a test command. Disabled by default.
 - Agent self-measurement test for collection time and RSS, and a transmitted-byte counter
   asserted in the multi-host integration test.
+- Active/passive collector high availability on shared storage: an exclusive `flock`
+  lease (authoritative), informational lease metadata, a standby that does not bind the
+  port until it acquires leadership, and failover that preserves the shared database and
+  agent delivery. Documented locking and fencing limits; no quorum.
 - Clock quality negotiation: the agent reports OS clock discipline and the observed
   collector/agent offset in heartbeats; the collector stores it as bounded samples and
   correlation downgrades findings when time quality is insufficient.

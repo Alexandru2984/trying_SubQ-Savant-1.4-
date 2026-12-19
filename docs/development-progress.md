@@ -29,6 +29,9 @@
   samples and correlation uses them.
 - Optional bounded webhook notifications for fleet alerts, disabled by
   default, with dedup, rate limiting, retries, recorded status and test CLI.
+- Active/passive collector HA with a kernel-held `flock` lease on shared
+  storage, informational lease metadata and a standby that serves only after
+  acquiring leadership.
 - `deploy/` example agent/collector configuration and least-privilege systemd
   units.
 - Documentation: `distributed-monitoring.md`, `telemetry-protocol.md`,
@@ -94,12 +97,12 @@ cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
   library:     622 passed, 0 failed
   binary:       95 passed, 0 failed
-  integration:  14 passed, 0 failed
-  total:       731 passed, 0 failed
+  integration:  16 passed, 0 failed
+  total:       733 passed, 0 failed
 GitHub Actions CI                                 passed (run 50482749588, commit c618d45)
 ```
 
-The 0.8.0 baseline had 612 tests. This tree adds 119.
+The 0.8.0 baseline had 612 tests. This tree adds 121.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host
@@ -109,7 +112,9 @@ fire/recovery.
 
 ## Known blockers and limitations
 
-- One collector instance, no HA/replication.
+- One collector writer, with optional active/passive HA on shared storage.
+  There is no quorum, fencing or multi-writer replication; HA depends on
+  correct POSIX locking on the shared filesystem.
 - Clock quality is not yet negotiated; correlation reports it as unknown.
 - The desktop Infrastructure page is read-only and now supports per-host
   remote investigation with metric charts, anomalies, cross-host correlation

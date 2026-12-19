@@ -14,7 +14,7 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | Toolchain | Rust 1.100.0, edition 2024 |
 | GUI | GPUI 0.3.0 behind the default `desktop` feature |
 | Platform | Linux (desktop and headless) |
-| Local suite | 731 tests: 622 library, 95 binary, 14 integration; zero failures |
+| Local suite | 733 tests: 622 library, 95 binary, 16 integration; zero failures |
 | Lints | `cargo clippy --locked --all-targets -- -D warnings` passed |
 | CI | GitHub Actions run `50482749588` passed (Linux build and tests) |
 
@@ -24,7 +24,8 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | --- | --- | --- | --- |
 | Shared core, no collector duplication | Done | Agent uses `inventory::Sampler`; one Cargo package | None |
 | Headless agent without GPUI | Done | `gpui`/`gpui_platform` optional; headless bins built with `--no-default-features` | Desktop feature remains the default |
-| Collector service | Done | `src/fleet/collector.rs`, bounded workers, loopback default | Single instance, no HA |
+| Collector service | Done | `src/fleet/collector.rs`, bounded workers, loopback default | Single writer; HA is active/passive |
+| Collector high availability | Done with documented limit | Exclusive `flock` lease, standby does not bind until leader, shared database/PKI/master key, failover test `tests/fleet_ha.rs` | Requires shared storage with working POSIX locks; no quorum/fencing; validated locally only |
 | Host identity and enrollment | Done | Stable `h_…` identity, single-use hashed tokens, generations | Clone detection is heuristic |
 | Authenticated encrypted transport | Done | rustls TLS + CA verification, HMAC-SHA256, nonce replay cache | No external audit |
 | Host revocation and rotation | Done | Revocation increments generation; re-enrollment rotates | Removal is a separate confirmed action |

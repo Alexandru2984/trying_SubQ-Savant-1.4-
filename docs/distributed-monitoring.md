@@ -175,9 +175,10 @@ Collector: `init`, `config validate`, `run`, `host list|show|revoke|disable|enab
 
 ## Limitations
 
-* One collector instance and one SQLite database; there is no replication or
-  HA story yet. The schema and protocol are versioned to allow a later
-  multi-collector design.
+* One collector SQLite database. Active/passive HA is supported through a
+  shared data directory and an exclusive lease file; there is no multi-writer
+  replication or quorum. See
+  [`docs/collector-high-availability.md`](collector-high-availability.md).
 * Clock quality is negotiated from the agent's OS clock discipline and the
   observed collector/agent wall-clock difference. Correlation uses it instead
   of assuming synchronized clocks; the offset estimate includes network delay.
