@@ -1547,6 +1547,80 @@ impl FleetStorage {
             .map_err(FleetStorageError::from)
     }
 
+    /// Persist the negotiated clock quality as ordinary metric samples so
+    /// correlation and reports can use it without a schema change.
+    pub fn record_clock_quality(
+        &self,
+        host_id: &str,
+        quality: super::protocol::AgentClockQuality,
+        offset_ms: Option<i64>,
+        now: u64,
+    ) -> Result<(), FleetStorageError> {
+        let (value, availability) = match quality {
+            super::protocol::AgentClockQuality::Synchronized => (Some(1.0), "available"),
+            super::protocol::AgentClockQuality::Unsynchronized => (Some(0.0), "available"),
+            super::protocol::AgentClockQuality::Unknown => (None, "not_sampled"),
+        };
+        let connection = self.connection();
+        let batch_id = format!("clock-{now}");
+        connection.execute(
+            "INSERT INTO samples (host_id, metric, device, labels_json, unit, value,
+                availability, source, timestamp_ms, ingested_at_ms, batch_id)
+             VALUES (?1, 'agent.clock.synchronized', NULL, '{}', 'boolean', ?2, ?3,
+                'clock.negotiation', ?4, ?4, ?5)",
+            params![host_id, value, availability, now as i64, batch_id],
+        )?;
+        if let Some(offset) = offset_ms {
+            connection.execute(
+                "INSERT INTO samples (host_id, metric, device, labels_json, unit, value,
+                    availability, source, timestamp_ms, ingested_at_ms, batch_id)
+                 VALUES (?1, 'agent.clock.offset_ms', NULL, '{}', 'milliseconds', ?2,
+                    'available', 'clock.negotiation', ?3, ?3, ?4)",
+                params![host_id, offset as f64, now as i64, batch_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Clock quality from the latest negotiated samples.
+    pub fn host_clock_quality(
+        &self,
+        host_id: &str,
+    ) -> Result<super::correlate::ClockQuality, FleetStorageError> {
+        let connection = self.connection();
+        let synchronized: Option<f64> = connection
+            .query_row(
+                "SELECT value FROM samples WHERE host_id = ?1
+                   AND metric = 'agent.clock.synchronized' AND value IS NOT NULL
+                 ORDER BY timestamp_ms DESC, id DESC LIMIT 1",
+                params![host_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let offset: Option<f64> = connection
+            .query_row(
+                "SELECT value FROM samples WHERE host_id = ?1
+                   AND metric = 'agent.clock.offset_ms' AND value IS NOT NULL
+                 ORDER BY timestamp_ms DESC, id DESC LIMIT 1",
+                params![host_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(match synchronized {
+            Some(value) if value >= 0.5 => match offset.map(f64::abs) {
+                Some(distance) if distance <= 5_000.0 => {
+                    super::correlate::ClockQuality::Synchronized
+                }
+                Some(distance) if distance > 60_000.0 => {
+                    super::correlate::ClockQuality::Unsynchronized
+                }
+                _ => super::correlate::ClockQuality::Unknown,
+            },
+            Some(_) => super::correlate::ClockQuality::Unsynchronized,
+            None => super::correlate::ClockQuality::Unknown,
+        })
+    }
+
     /// Recent alert events across all hosts (for notification delivery).
     pub fn recent_alert_events(
         &self,

@@ -129,6 +129,25 @@ stack details.
   agent-reported timestamps, so a misconfigured agent clock cannot hide a
   sustained condition from the collector.
 
+## Clock quality negotiation
+
+Every heartbeat carries:
+
+* `clock_quality` – `synchronized`, `unsynchronized` or `unknown`, derived from
+  the agent's own OS clock discipline (`adjtimex` status on Linux; a failure is
+  reported as unknown, never assumed synchronized).
+* `clock_offset_ms` – the difference between the collector's `server_time_ms`
+  and the agent's request timestamp. Positive means the agent is behind. It
+  includes network delay, so it is an estimate, not an exact offset.
+
+The collector stores these as ordinary bounded metric samples
+(`agent.clock.synchronized`, `agent.clock.offset_ms`). Correlation classifies
+a host as synchronized only when the OS reports discipline and the observed
+difference is at most five seconds; differences above one minute are
+unsynchronized; anything else is unknown. When clock quality is unknown and the
+correlation window is tighter than the possible skew, findings are downgraded
+to `insufficient_evidence` rather than presented as precise correlations.
+
 ## Duplicate and out-of-order delivery
 
 * `batch_id` is the idempotency key. A retry gets an acknowledgment with

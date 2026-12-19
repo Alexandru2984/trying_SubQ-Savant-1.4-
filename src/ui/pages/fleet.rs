@@ -604,6 +604,58 @@ impl HardwareScopeApp {
             })
             .collect::<Vec<_>>();
 
+        let correlations = investigation
+            .correlations
+            .iter()
+            .take(20)
+            .map(|finding| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(div().text_size(px(11.0)).text_color(theme.text).child(
+                        SharedString::from(format!(
+                            "{} · {}",
+                            finding.relation.as_str(),
+                            finding.hosts.join(", ")
+                        )),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(finding.summary.clone())),
+                    )
+                    .child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                        SharedString::from(format!(
+                            "clock={} supporting={} contradicting={}",
+                            finding.clock_quality.as_str(),
+                            finding.supporting.len(),
+                            finding.contradicting.len()
+                        )),
+                    ))
+                    .when(!finding.supporting.is_empty(), |this| {
+                        this.child(
+                            div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                                SharedString::from(
+                                    finding
+                                        .supporting
+                                        .iter()
+                                        .take(3)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(" · "),
+                                ),
+                            ),
+                        )
+                    })
+            })
+            .collect::<Vec<_>>();
+
         let alerts = investigation
             .alerts
             .iter()
@@ -653,6 +705,31 @@ impl HardwareScopeApp {
             .child(range_row)
             .child(metric_row)
             .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(format!(
+                                "{}: {}",
+                                self.tr("fleet.clock_quality"),
+                                investigation.clock_quality.as_str()
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(format!(
+                                "{} {}..{}",
+                                host_id, investigation.from_ms, investigation.to_ms
+                            ))),
+                    ),
+            )
+            .child(
                 panel(theme)
                     .p_3()
                     .flex()
@@ -664,6 +741,20 @@ impl HardwareScopeApp {
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(tagged_chip(
+                                theme,
+                                if investigation.replay_playing {
+                                    self.tr("fleet.pause")
+                                } else {
+                                    self.tr("fleet.play")
+                                },
+                                "fleet-replay-play",
+                                investigation.replay_playing,
+                                cx.listener(|app, _, _, cx| {
+                                    app.fleet.toggle_replay();
+                                    cx.notify();
+                                }),
+                            ))
                             .child(tagged_chip(
                                 theme,
                                 self.tr("fleet.replay_previous"),
@@ -696,6 +787,8 @@ impl HardwareScopeApp {
                     ),
             )
             .when_some(comparison, |this, comparison| this.child(comparison))
+            .child(section_title(theme, self.tr("fleet.correlations")))
+            .child(div().flex().flex_col().gap_1().children(correlations))
             .child(section_title(theme, self.tr("fleet.anomalies")))
             .child(div().flex().flex_col().gap_1().children(anomalies))
             .child(section_title(theme, self.tr("fleet.alerts")))

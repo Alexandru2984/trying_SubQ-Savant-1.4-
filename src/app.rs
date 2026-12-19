@@ -1129,6 +1129,17 @@ impl HardwareScopeApp {
             changed = true;
         }
 
+        if self.view.page == Page::Fleet
+            && self
+                .fleet
+                .investigation
+                .as_ref()
+                .is_some_and(|investigation| investigation.replay_playing)
+        {
+            self.fleet.replay_tick(400);
+            changed = true;
+        }
+
         changed
     }
 

@@ -178,12 +178,14 @@ Collector: `init`, `config validate`, `run`, `host list|show|revoke|disable|enab
 * One collector instance and one SQLite database; there is no replication or
   HA story yet. The schema and protocol are versioned to allow a later
   multi-collector design.
-* Clock quality is not yet negotiated between agent and collector; correlation
-  reports it as unknown rather than assuming synchronized clocks.
-* The desktop Infrastructure workspace is read-only and now includes a per-host
-  remote investigation (metric chart, anomaly list, timeline anchoring,
-  before/during/after comparison, step replay and verified evidence export).
-  Timed playback and remote benchmark execution are not implemented.
+* Clock quality is negotiated from the agent's OS clock discipline and the
+  observed collector/agent wall-clock difference. Correlation uses it instead
+  of assuming synchronized clocks; the offset estimate includes network delay.
+* The desktop Infrastructure workspace is read-only and includes a per-host
+  remote investigation (metric chart, anomaly list, cross-host correlation
+  findings, timeline anchoring, before/during/after comparison, step and timed
+  replay and verified evidence export). Remote benchmark execution is not
+  implemented.
 * Docker and systemd monitoring require explicit opt-in and, for Docker,
   access to the Docker socket. Unavailable access is reported as unsupported
   instead of broadening privileges.

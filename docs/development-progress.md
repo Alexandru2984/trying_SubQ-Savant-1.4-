@@ -20,7 +20,13 @@
   services and checks; explicit error state when no database is configured.
 - Per-host remote investigation in the Infrastructure workspace: metric
   selection, interactive chart, anomaly list, timeline anchoring,
-  before/during/after statistics, step replay and verified evidence export.
+  before/during/after statistics, step and timed replay and verified evidence
+  export.
+- Cross-host correlation findings (evidence class, hosts, supporting and
+  contradicting observations, clock quality) surfaced in the investigation.
+- Clock quality negotiation: the agent reports OS clock discipline and the
+  observed collector offset in heartbeats; the collector stores bounded
+  samples and correlation uses them.
 - Optional bounded webhook notifications for fleet alerts, disabled by
   default, with dedup, rate limiting, retries, recorded status and test CLI.
 - `deploy/` example agent/collector configuration and least-privilege systemd
@@ -87,13 +93,13 @@ cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
   library:     622 passed, 0 failed
-  binary:       92 passed, 0 failed
+  binary:       95 passed, 0 failed
   integration:  14 passed, 0 failed
-  total:       728 passed, 0 failed
+  total:       731 passed, 0 failed
 GitHub Actions CI                                 passed (run 50480257976, commit 5c926dc)
 ```
 
-The 0.8.0 baseline had 612 tests. This tree adds 116.
+The 0.8.0 baseline had 612 tests. This tree adds 119.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host
@@ -105,10 +111,13 @@ fire/recovery.
 
 - One collector instance, no HA/replication.
 - Clock quality is not yet negotiated; correlation reports it as unknown.
-- The desktop Infrastructure page is read-only. It now supports per-host remote
-  investigation with metric charts, anomalies, timeline anchoring,
-  before/during/after comparison, step replay and evidence export; timed
-  playback and remote benchmark execution are not implemented.
+- The desktop Infrastructure page is read-only and now supports per-host
+  remote investigation with metric charts, anomalies, cross-host correlation
+  findings, timeline anchoring, before/during/after comparison, step and timed
+  replay and evidence export; remote benchmark execution is not implemented.
+- Clock quality is negotiated from the agent's OS clock discipline and the
+  collector/agent wall-clock difference. The offset estimate includes network
+  delay, so it is a quality signal, not an exact time offset.
 - Notification delivery is optional and webhook-only; no email channel is
   implemented.
 - Docker restart counts need inspect (which exposes environment data) and are

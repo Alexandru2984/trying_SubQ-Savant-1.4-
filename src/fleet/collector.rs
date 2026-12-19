@@ -532,6 +532,12 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
                 heartbeat.spool_bytes,
                 heartbeat.dropped_batches,
             );
+            let _ = state.storage.record_clock_quality(
+                &host_id,
+                heartbeat.clock_quality,
+                heartbeat.clock_offset_ms,
+                now,
+            );
             ok_frame(
                 &request_id,
                 ResponseBody::Pong {

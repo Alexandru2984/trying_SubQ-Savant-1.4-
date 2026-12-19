@@ -21,11 +21,11 @@ use super::crypto::{
 use super::docker::DockerClient;
 use super::identity::HostIdentity;
 use super::protocol::{
-    AgentStatus, ClientFrame, ClientMessage, CollectorHealth, ContainerObservation, EnrollRequest,
-    ErrorCode, EventSeverity, Heartbeat, HostEvent, HostInventory, HostRegistration, MetricSample,
-    RequestAuth, ResponseBody, ServerFrame, ServerResult, ServiceCheckObservation,
-    ServiceObservation, TelemetryBatch, decode_server, encode_client, now_ms, read_frame,
-    write_frame,
+    AgentClockQuality, AgentStatus, ClientFrame, ClientMessage, CollectorHealth,
+    ContainerObservation, EnrollRequest, ErrorCode, EventSeverity, Heartbeat, HostEvent,
+    HostInventory, HostRegistration, MetricSample, RequestAuth, ResponseBody, ServerFrame,
+    ServerResult, ServiceCheckObservation, ServiceObservation, TelemetryBatch, decode_server,
+    encode_client, now_ms, read_frame, write_frame,
 };
 use super::service_health;
 use super::spool::{Spool, SpoolLimits};
@@ -117,6 +117,8 @@ pub struct Agent {
     backoff_attempt: u32,
     next_attempt: Instant,
     last_error: Option<String>,
+    clock_quality: AgentClockQuality,
+    clock_offset_ms: Option<i64>,
 }
 
 impl Agent {
@@ -153,6 +155,8 @@ impl Agent {
             backoff_attempt: 0,
             next_attempt: Instant::now(),
             last_error: None,
+            clock_quality: probe_clock_quality(),
+            clock_offset_ms: None,
         })
     }
 
@@ -458,7 +462,10 @@ impl Agent {
         })
     }
 
-    fn send_telemetry(&self, batch: &TelemetryBatch) -> Result<super::protocol::Ack, AgentError> {
+    fn send_telemetry(
+        &mut self,
+        batch: &TelemetryBatch,
+    ) -> Result<super::protocol::Ack, AgentError> {
         let message = ClientMessage::Telemetry(batch.clone());
         let frame = self.authenticated_frame(message)?;
         let response = self.exchange(&frame)?;
@@ -499,6 +506,8 @@ impl Agent {
             spool_batches: stats.batches,
             spool_bytes: stats.bytes,
             dropped_batches: stats.lost_batches,
+            clock_quality: self.clock_quality,
+            clock_offset_ms: self.clock_offset_ms,
         };
         let frame = self.authenticated_frame(ClientMessage::Heartbeat(heartbeat))?;
         let _ = self.exchange(&frame)?;
@@ -622,7 +631,7 @@ impl Agent {
         })
     }
 
-    fn exchange(&self, frame: &ClientFrame) -> Result<ServerFrame, AgentError> {
+    fn exchange(&mut self, frame: &ClientFrame) -> Result<ServerFrame, AgentError> {
         let config = transport::client_config(&self.config.collector.ca_certificate)?;
         let mut stream = transport::connect(
             &self.config.collector.address,
@@ -636,7 +645,12 @@ impl Agent {
             .bytes_sent
             .fetch_add(body.len() as u64 + 4, Ordering::Relaxed);
         let response = read_frame(&mut stream)?;
-        decode_server(&response).map_err(AgentError::from)
+        let response = decode_server(&response)?;
+        // The collector's timestamp is the reference for clock quality. This
+        // estimate includes network delay; it is not an exact offset.
+        self.clock_offset_ms =
+            Some(response.server_time_ms.saturating_sub(frame.sent_at_ms) as i64);
+        Ok(response)
     }
 
     /// Remove reviewed spool loss records.
@@ -1268,6 +1282,34 @@ fn events_from_snapshot(snapshot: &Snapshot) -> Vec<HostEvent> {
         .collect()
 }
 
+/// Query the operating system's clock discipline state.
+///
+/// On Linux this is the read-only `adjtimex(2)` query used by NTP clients.
+/// A failure is reported as unknown rather than assuming synchronization.
+pub fn probe_clock_quality() -> AgentClockQuality {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `timex` is a plain C struct; zeroing it is valid, and
+        // `adjtimex` only reads/writes the provided struct. No privilege is
+        // required for the query and no clock adjustment is requested.
+        let mut timex: libc::timex = unsafe { std::mem::zeroed() };
+        let result = unsafe { libc::adjtimex(&mut timex) };
+        if result < 0 {
+            return AgentClockQuality::Unknown;
+        }
+        let unsynchronized = timex.status & libc::STA_UNSYNC != 0;
+        if unsynchronized || result == libc::TIME_ERROR {
+            AgentClockQuality::Unsynchronized
+        } else {
+            AgentClockQuality::Synchronized
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        AgentClockQuality::Unknown
+    }
+}
+
 /// Resident set size of this process, when the platform exposes it.
 pub fn process_rss_bytes() -> Option<u64> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
@@ -1456,6 +1498,8 @@ mod tests {
             spool_batches: 0,
             spool_bytes: 0,
             dropped_batches: 0,
+            clock_quality: AgentClockQuality::Unknown,
+            clock_offset_ms: None,
         }));
     }
 }

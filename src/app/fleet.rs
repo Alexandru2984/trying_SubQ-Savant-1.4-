@@ -7,6 +7,9 @@
 use std::path::{Path, PathBuf};
 
 use hardwarescope::fleet::alerts::AlertEventRow;
+use hardwarescope::fleet::correlate::{
+    self, ClockQuality, CorrelationFinding, CorrelationWindow, HostObservation,
+};
 use hardwarescope::fleet::evidence::{ExportOptions, InfrastructureEvidence};
 use hardwarescope::fleet::protocol::now_ms;
 use hardwarescope::fleet::report;
@@ -86,6 +89,11 @@ pub struct RemoteInvestigation {
     pub comparison: Option<RemoteComparison>,
     /// Index into `series` for step replay.
     pub replay_position: Option<usize>,
+    pub replay_playing: bool,
+    pub replay_elapsed_ms: u64,
+    pub replay_anchor: Option<usize>,
+    pub correlations: Vec<hardwarescope::fleet::correlate::CorrelationFinding>,
+    pub clock_quality: hardwarescope::fleet::correlate::ClockQuality,
     pub message: Option<String>,
 }
 
@@ -97,6 +105,29 @@ impl RemoteInvestigation {
 
     pub fn chart_points(&self) -> Vec<SeriesPoint> {
         self.series.clone()
+    }
+
+    /// Advance timed replay by elapsed wall time. Stops at the last sample.
+    pub fn advance_replay(&mut self, elapsed_ms: u64) {
+        if !self.replay_playing || self.series.is_empty() {
+            return;
+        }
+        let anchor = self.replay_anchor.unwrap_or(0);
+        self.replay_elapsed_ms = self.replay_elapsed_ms.saturating_add(elapsed_ms);
+        let base = self
+            .series
+            .get(anchor)
+            .map(|point| point.at_ms)
+            .unwrap_or(0);
+        let target = base.saturating_add(self.replay_elapsed_ms);
+        let mut position = self.replay_position.unwrap_or(anchor);
+        while position + 1 < self.series.len() && self.series[position + 1].at_ms <= target {
+            position += 1;
+        }
+        self.replay_position = Some(position);
+        if position + 1 >= self.series.len() {
+            self.replay_playing = false;
+        }
     }
 }
 
@@ -136,6 +167,113 @@ pub fn compare_windows(series: &[SeriesPoint], anchor: u64, window: u64) -> Remo
             anchor.saturating_add(window * 2),
         ),
     }
+}
+
+/// Load evidence-based correlations across every registered host. Findings keep
+/// their evidence class; temporal coincidence is never reported as causation.
+pub fn load_correlations(
+    storage: &FleetStorage,
+    from_ms: u64,
+    to_ms: u64,
+    now: u64,
+) -> (Vec<CorrelationFinding>, ClockQuality) {
+    let hosts = storage.hosts(1_000, None).unwrap_or_default();
+    let mut observations = Vec::new();
+    let mut qualities = Vec::new();
+    for host in hosts.iter().take(200) {
+        if let Ok(quality) = storage.host_clock_quality(&host.host_id) {
+            qualities.push(quality);
+        }
+        for event in storage
+            .events(&host.host_id, Some(from_ms), 1_000)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|event| event.timestamp_ms <= to_ms)
+        {
+            observations.push(HostObservation {
+                host_id: host.host_id.clone(),
+                kind: event.kind,
+                metric: None,
+                timestamp_ms: event.timestamp_ms,
+                value: None,
+                severity: event.severity,
+                message: event.message,
+            });
+        }
+        for alert in storage
+            .alert_history(&host.host_id, 500)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|alert| alert.started_at_ms <= to_ms)
+        {
+            observations.push(HostObservation {
+                host_id: host.host_id.clone(),
+                kind: if alert.ended_at_ms.is_some() {
+                    "alert_recovered".into()
+                } else {
+                    "alert_firing".into()
+                },
+                metric: None,
+                timestamp_ms: alert.started_at_ms,
+                value: alert.value,
+                severity: alert.severity,
+                message: alert.message,
+            });
+        }
+        for anomaly in storage
+            .anomalies(&host.host_id, from_ms, to_ms, 500)
+            .unwrap_or_default()
+        {
+            observations.push(HostObservation {
+                host_id: host.host_id.clone(),
+                kind: "anomaly".into(),
+                metric: Some(anomaly.metric),
+                timestamp_ms: anomaly.timestamp_ms,
+                value: Some(anomaly.value),
+                severity: "warning".into(),
+                message: format!(
+                    "anomaly value {:.3}, expected {:.3} ({})",
+                    anomaly.value, anomaly.expected, anomaly.method
+                ),
+            });
+        }
+        if matches!(
+            storage.availability(&host.host_id, now, 15_000, 60_000),
+            Ok(hardwarescope::fleet::storage::AgentAvailability::Unreachable)
+        ) {
+            observations.push(HostObservation {
+                host_id: host.host_id.clone(),
+                kind: "host_unreachable".into(),
+                metric: None,
+                timestamp_ms: now,
+                value: None,
+                severity: "warning".into(),
+                message:
+                    "no recent authenticated contact; this does not prove the host is powered off"
+                        .into(),
+            });
+        }
+    }
+    let clock_quality = if !qualities.is_empty()
+        && qualities
+            .iter()
+            .all(|quality| *quality == ClockQuality::Synchronized)
+    {
+        ClockQuality::Synchronized
+    } else if qualities.contains(&ClockQuality::Unsynchronized) {
+        ClockQuality::Unsynchronized
+    } else {
+        ClockQuality::Unknown
+    };
+    (
+        correlate::correlate(
+            &observations,
+            &[],
+            clock_quality,
+            CorrelationWindow::default(),
+        ),
+        clock_quality,
+    )
 }
 
 impl FleetUi {
@@ -278,6 +416,7 @@ impl FleetUi {
                 return;
             }
         };
+        let reference_now = self.loaded_at_ms.max(now_ms());
         let Some(investigation) = &mut self.investigation else {
             return;
         };
@@ -334,6 +473,14 @@ impl FleetUi {
             .into_iter()
             .filter(|event| event.timestamp_ms <= investigation.to_ms)
             .collect();
+        let (correlations, clock_quality) = load_correlations(
+            &storage,
+            investigation.from_ms,
+            investigation.to_ms,
+            reference_now,
+        );
+        investigation.correlations = correlations;
+        investigation.clock_quality = clock_quality;
         if let Some(position) = investigation.replay_position {
             investigation.replay_position = if investigation.series.is_empty() {
                 None
@@ -386,6 +533,32 @@ impl FleetUi {
             }
         };
         investigation.replay_position = Some(next);
+    }
+
+    /// Toggle timed replay. Playback follows the stored sample timestamps.
+    pub fn toggle_replay(&mut self) {
+        let Some(investigation) = &mut self.investigation else {
+            return;
+        };
+        if investigation.replay_playing {
+            investigation.replay_playing = false;
+            return;
+        }
+        if investigation.series.is_empty() {
+            return;
+        }
+        let anchor = investigation.replay_position.unwrap_or(0);
+        investigation.replay_position = Some(anchor);
+        investigation.replay_anchor = Some(anchor);
+        investigation.replay_elapsed_ms = 0;
+        investigation.replay_playing = true;
+    }
+
+    /// Advance timed replay by elapsed wall time. Stops at the last sample.
+    pub fn replay_tick(&mut self, elapsed_ms: u64) {
+        if let Some(investigation) = &mut self.investigation {
+            investigation.advance_replay(elapsed_ms);
+        }
     }
 
     /// Export the current investigation as an infrastructure evidence bundle.
@@ -563,6 +736,14 @@ mod tests {
                 )
                 .unwrap();
         }
+        // Ingestion records the current time as last contact, so mark the
+        // simulated hosts as long-silent afterwards.
+        storage
+            .mark_seen(HOST, now.saturating_sub(200_000))
+            .unwrap();
+        storage
+            .mark_seen(HOST_B, now.saturating_sub(200_000))
+            .unwrap();
         path
     }
 
@@ -715,5 +896,105 @@ mod tests {
         let bundle = InfrastructureEvidence::load(&output).unwrap();
         assert_eq!(bundle.hosts.len(), 1);
         assert_eq!(bundle.hosts[0].host_id, HOST);
+    }
+
+    #[test]
+    fn clock_quality_is_negotiated_and_classified() {
+        use hardwarescope::fleet::correlate::ClockQuality;
+        use hardwarescope::fleet::protocol::AgentClockQuality;
+
+        let storage = FleetStorage::in_memory().unwrap();
+        storage
+            .upsert_host(
+                &HostRegistration {
+                    display_name: "clock".into(),
+                    ..Default::default()
+                },
+                HOST,
+                1,
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(
+            storage.host_clock_quality(HOST).unwrap(),
+            ClockQuality::Unknown
+        );
+        storage
+            .record_clock_quality(HOST, AgentClockQuality::Synchronized, Some(120), 2_000)
+            .unwrap();
+        assert_eq!(
+            storage.host_clock_quality(HOST).unwrap(),
+            ClockQuality::Synchronized
+        );
+        storage
+            .record_clock_quality(HOST, AgentClockQuality::Synchronized, Some(120_000), 3_000)
+            .unwrap();
+        assert_eq!(
+            storage.host_clock_quality(HOST).unwrap(),
+            ClockQuality::Unsynchronized
+        );
+        storage
+            .record_clock_quality(HOST, AgentClockQuality::Unsynchronized, None, 4_000)
+            .unwrap();
+        assert_eq!(
+            storage.host_clock_quality(HOST).unwrap(),
+            ClockQuality::Unsynchronized
+        );
+    }
+
+    #[test]
+    fn cross_host_correlation_is_surfaced() {
+        use hardwarescope::fleet::correlate::EvidenceClass;
+        use hardwarescope::fleet::storage::AgentAvailability;
+
+        let directory = TempDir::new().unwrap();
+        let path = database(&directory);
+        let storage = FleetStorage::open_read_only(&path).unwrap();
+        let now = now_ms();
+        assert_eq!(
+            storage.availability(HOST, now, 15_000, 60_000).unwrap(),
+            AgentAvailability::Unreachable
+        );
+        let (findings, clock) = load_correlations(&storage, now - 3_600_000, now, now);
+        assert_eq!(clock, ClockQuality::Unknown);
+        let cross_host = findings
+            .iter()
+            .find(|finding| {
+                finding.relation == EvidenceClass::CrossHostTemporalCorrelation
+                    && finding.hosts.len() == 2
+            })
+            .expect("cross-host temporal correlation");
+        assert!(cross_host.summary.contains("does not prove"));
+    }
+
+    #[test]
+    fn timed_replay_follows_sample_timestamps() {
+        let directory = TempDir::new().unwrap();
+        let path = database(&directory);
+        let mut fleet = FleetUi::new(Some(path));
+        fleet.reload();
+        fleet.open_investigation();
+        fleet.toggle_replay();
+        assert!(fleet.investigation.as_ref().unwrap().replay_playing);
+        fleet.replay_tick(400);
+        assert_eq!(
+            fleet.investigation.as_ref().unwrap().replay_position,
+            Some(0)
+        );
+        fleet.replay_tick(700);
+        assert_eq!(
+            fleet.investigation.as_ref().unwrap().replay_position,
+            Some(1)
+        );
+        fleet.replay_tick(60_000);
+        assert_eq!(
+            fleet.investigation.as_ref().unwrap().replay_position,
+            Some(4)
+        );
+        assert!(!fleet.investigation.as_ref().unwrap().replay_playing);
+        fleet.toggle_replay();
+        assert!(fleet.investigation.as_ref().unwrap().replay_playing);
+        fleet.toggle_replay();
+        assert!(!fleet.investigation.as_ref().unwrap().replay_playing);
     }
 }

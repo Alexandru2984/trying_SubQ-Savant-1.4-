@@ -387,6 +387,34 @@ pub struct Heartbeat {
     pub spool_batches: u64,
     pub spool_bytes: u64,
     pub dropped_batches: u64,
+    /// Agent clock discipline as reported by the local OS.
+    #[serde(default)]
+    pub clock_quality: AgentClockQuality,
+    /// Observed difference between collector and agent wall clocks in
+    /// milliseconds (positive means the agent is behind). Includes network
+    /// delay, so it is an estimate, not an exact offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_offset_ms: Option<i64>,
+}
+
+/// Agent-side clock discipline state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentClockQuality {
+    Synchronized,
+    Unsynchronized,
+    #[default]
+    Unknown,
+}
+
+impl AgentClockQuality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Synchronized => "synchronized",
+            Self::Unsynchronized => "unsynchronized",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// Agent self-observability report.
@@ -685,6 +713,11 @@ impl Heartbeat {
                 "expected_interval_ms",
                 "must be between 1 ms and one day",
             ));
+        }
+        if let Some(offset) = self.clock_offset_ms
+            && offset.unsigned_abs() > 86_400_000
+        {
+            return Err(invalid("clock_offset_ms", "must be within one day"));
         }
         Ok(())
     }
@@ -998,6 +1031,8 @@ mod tests {
             spool_batches: 0,
             spool_bytes: 0,
             dropped_batches: 0,
+            clock_quality: AgentClockQuality::Unknown,
+            clock_offset_ms: None,
         };
         assert!(
             frame(ClientMessage::Heartbeat(heartbeat))

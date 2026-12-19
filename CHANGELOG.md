@@ -63,6 +63,12 @@ database uses an independent schema version.
   retries, recorded delivery status and a test command. Disabled by default.
 - Agent self-measurement test for collection time and RSS, and a transmitted-byte counter
   asserted in the multi-host integration test.
+- Clock quality negotiation: the agent reports OS clock discipline and the observed
+  collector/agent offset in heartbeats; the collector stores it as bounded samples and
+  correlation downgrades findings when time quality is insufficient.
+- Cross-host correlation findings are surfaced in the Fleet investigation page with their
+  evidence class, participating hosts, supporting/contradicting observations and clock quality.
+- Timed remote replay driven by the stored sample timestamps, in addition to step replay.
 
 ### Changed
 

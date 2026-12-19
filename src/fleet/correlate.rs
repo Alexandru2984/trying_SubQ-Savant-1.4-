@@ -44,15 +44,26 @@ impl EvidenceClass {
 }
 
 /// How trustworthy the timestamps are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClockQuality {
     /// Agent and collector clocks are known to be close.
     Synchronized,
     /// No clock information was reported.
+    #[default]
     Unknown,
     /// Agents may differ by more than the correlation window.
     Unsynchronized,
+}
+
+impl ClockQuality {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Synchronized => "synchronized",
+            Self::Unknown => "unknown",
+            Self::Unsynchronized => "unsynchronized",
+        }
+    }
 }
 
 /// One observation from one host.
