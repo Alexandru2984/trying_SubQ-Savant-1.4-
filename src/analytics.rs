@@ -100,6 +100,7 @@ pub enum EventKind {
     Usb,
     Storage,
     Power,
+    Pcie,
 }
 
 impl EventKind {
@@ -115,6 +116,7 @@ impl EventKind {
             Self::Usb => "usb",
             Self::Storage => "storage",
             Self::Power => "power",
+            Self::Pcie => "pcie",
         }
     }
 }

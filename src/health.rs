@@ -1487,6 +1487,24 @@ fn usb_health(inventory: &Inventory) -> ComponentHealth {
 
 fn pcie_health(inventory: &Inventory) -> ComponentHealth {
     let mut component = ComponentHealth::new("pcie", ComponentKind::Pcie, "PCIe error reporting");
+    let mut state = HealthState::Healthy;
+    let degraded = crate::pcie_link::degraded_link_count(&inventory.pci_devices);
+    if degraded > 0 {
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                "pcie.link.degraded",
+                format!("{degraded} PCIe function(s) below reported maximum link"),
+                "/sys/bus/pci/devices/*/current_link_*",
+                Availability::Available,
+            )
+            .with_value(Some(degraded as f64), Some("count")),
+        );
+        component.add_limitation(
+            "A narrower or slower link may be active power management, not a fault".to_string(),
+        );
+        state = HealthState::Attention;
+    }
     let available: Vec<_> = inventory
         .pci_devices
         .iter()
@@ -1503,11 +1521,11 @@ fn pcie_health(inventory: &Inventory) -> ComponentHealth {
         } else {
             "PCIe AER counters are not exposed"
         });
-        return component.with_state(if restricted > 0 {
+        return component.with_state(state.max(if restricted > 0 {
             HealthState::Unknown
         } else {
             HealthState::Unsupported
-        });
+        }));
     }
     let correctable: u64 = available
         .iter()
@@ -1561,9 +1579,9 @@ fn pcie_health(inventory: &Inventory) -> ComponentHealth {
             .to_string(),
     );
     component.with_state(if correctable > 0 || nonfatal > 0 || fatal > 0 {
-        HealthState::Attention
+        state.max(HealthState::Attention)
     } else {
-        HealthState::Healthy
+        state
     })
 }
 
@@ -2250,6 +2268,8 @@ mod tests {
         let inventory = Inventory {
             pci_devices: vec![crate::model::devices::PciDevice {
                 address: "0000:01:00.0".to_string(),
+                current_link_width: Some(1),
+                max_link_width: Some(16),
                 aer: crate::model::devices::PciAerCounters {
                     correctable: [("RxErr".to_string(), 2)].into_iter().collect(),
                     availability: Availability::Available,
@@ -2271,6 +2291,11 @@ mod tests {
             pcie.limitations
                 .iter()
                 .any(|limitation| limitation.contains("cumulative"))
+        );
+        assert!(
+            pcie.evidence
+                .iter()
+                .any(|evidence| evidence.metric == "pcie.link.degraded")
         );
     }
 

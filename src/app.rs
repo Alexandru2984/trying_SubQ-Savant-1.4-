@@ -910,6 +910,10 @@ impl HardwareScopeApp {
                             &self.inventory.disks,
                             &inventory.disks,
                         );
+                    let pcie_changes = hardwarescope::pcie_link::diff_pcie_links(
+                        &self.inventory.pci_devices,
+                        &inventory.pci_devices,
+                    );
                     self.inventory = inventory;
                     self.topology = hardwarescope::topology::build(&self.inventory, &self.snapshot);
                     self.topology_at_ms = self.snapshot.sampled_at_ms;
@@ -945,6 +949,16 @@ impl HardwareScopeApp {
                             kind: hardwarescope::analytics::EventKind::Storage,
                             text: change.summary(),
                             metric: Some(format!("filesystem.{}", change.kind.slug())),
+                        });
+                        self.ingest_incident_event(change.to_incident_event(at_ms));
+                    }
+                    for change in pcie_changes {
+                        let at_ms = unix_millis();
+                        self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                            at_ms,
+                            kind: hardwarescope::analytics::EventKind::Pcie,
+                            text: change.summary(),
+                            metric: Some(format!("pcie.{}.{}", change.address, change.kind.slug())),
                         });
                         self.ingest_incident_event(change.to_incident_event(at_ms));
                     }

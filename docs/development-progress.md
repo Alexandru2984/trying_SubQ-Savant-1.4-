@@ -52,6 +52,8 @@
   module-availability evidence; serial numbers and asset tags remain unretained.
 - PCIe AER counter parsing, Topology details/capability and a non-predictive
   PCIe Health component with explicit unsupported/permission states.
+- PCIe link width/speed change events and degraded-link evidence, with dynamic
+  link changes explicitly treated as possible power management.
 - SQLite schema v8: `health_profiles` and `benchmark_telemetry`; existing
   recordings, incidents and aggregates remain compatible.
 - Benchmark environment capture, full-run boundaries and structured telemetry links.
@@ -107,16 +109,16 @@ Final 0.8.0 verification and release preparation:
 
 ```text
 cargo test --locked
-  library:     514 passed, 0 failed
+  library:     519 passed, 0 failed
   binary:       81 passed, 0 failed
   integration:   5 passed, 0 failed
-  total:       600 passed, 0 failed
+  total:       605 passed, 0 failed
 
 cargo clippy --locked --all-targets -- -D warnings   passed
 GitHub Actions CI                                  passed on b0f6f94 (run 50388942639)
 ```
 
-The 0.7.0 baseline had 508 tests. This tree adds 92 tests.
+The 0.7.0 baseline had 508 tests. This tree adds 97 tests.
 
 ## Outstanding issues
 

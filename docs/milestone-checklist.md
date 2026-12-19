@@ -15,7 +15,7 @@ Superseded 0.7.0 details remain in Git history.
 | Toolchain | Rust 1.100.0, edition 2024 |
 | GUI | GPUI 0.3.0 + gpui_platform 0.3.0 |
 | Platform | Linux (Wayland/X11) |
-| Local suite | 600 tests: 514 library, 81 binary, 5 integration; zero failures |
+| Local suite | 605 tests: 519 library, 81 binary, 5 integration; zero failures |
 | Lints | `cargo clippy --all-targets -D warnings` passed |
 | CI | GitHub Actions run `50388942639` passed on `b0f6f94` (Linux build and tests, 5m00s) |
 

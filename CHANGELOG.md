@@ -65,6 +65,9 @@ database uses an independent schema version.
 - PCIe AER correctable, non-fatal and fatal error counters with bounded parsing,
   explicit unsupported/permission states, Topology details/capability and a
   non-predictive PCIe Health component.
+- PCIe link width/speed change events with degraded-link evidence. Dynamic link
+  changes are explicitly treated as possible power management, not proof of a
+  fault.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

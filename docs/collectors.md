@@ -270,6 +270,12 @@ aggregate the individual counters. Missing files are `unsupported`, empty files
 are `not_sampled` and permission failures stay `permission_restricted`. Counters
 are cumulative hardware-reported errors, not proof of a current fault.
 
+Successive inventories also compare current PCIe link width and speed. Changes
+become incident events; a value below the function's reported maximum is marked
+as degraded, with the explicit limitation that PCIe power management can
+legitimately narrow or slow an idle link. A link change is evidence, not proof
+of a fault.
+
 ## USB inventory
 
 Targeted `/sys/bus/usb/devices/*` reads for devices and hubs (interfaces are skipped):

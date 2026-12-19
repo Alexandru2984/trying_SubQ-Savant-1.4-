@@ -65,9 +65,11 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   not a fault. All-unknown link states stay unknown. State changes also enter
   the incident timeline.
 - **PCIe:** AER correctable, non-fatal and fatal error counters per PCI
-  function, with totals across non-overlapping devices. Non-zero counters raise
-  attention as cumulative hardware-reported evidence; they do not prove a
-  current fault. Missing or permission-restricted AER data stays explicit.
+  function, with totals across non-overlapping devices, plus link width/speed
+  degradation against each function's reported maximum. Non-zero counters or a
+  narrowed link raise attention as hardware-reported evidence; they do not prove
+  a current fault because link power management can reduce width/speed. Missing
+  or permission-restricted AER data stays explicit.
 - **USB:** device/hub inventory, negotiated speed and driver availability.
   Missing speed or driver is listed explicitly; connection and property changes
   also enter the incident timeline.

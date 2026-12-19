@@ -28,6 +28,7 @@ pub mod investigation;
 pub mod metrics;
 pub mod model;
 pub mod network_state;
+pub mod pcie_link;
 pub mod perf;
 pub mod platform;
 pub mod process_history;
