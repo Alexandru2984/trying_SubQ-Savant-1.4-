@@ -46,6 +46,10 @@ database uses an independent schema version.
 - NUMA distance matrices and CPU lists from sysfs, linked into the topology tree
   and health evidence. Node meminfo parsing now accepts the kernel's
   `Node N MemTotal` form as well as plain `MemTotal`.
+- Deterministic battery charge/discharge, AC-transition and appearance/
+  disappearance events with power-state context in the incident timeline.
+  Battery health records status, AC state and estimated remaining time; capacity
+  drift alone does not create events.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

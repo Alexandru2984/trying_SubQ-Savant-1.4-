@@ -2065,6 +2065,21 @@ impl HardwareScopeApp {
             self.topology = hardwarescope::topology::build(&self.inventory, &snapshot);
             self.topology_at_ms = timestamp;
         }
+        if self.snapshot.sampled_at_ms != 0 {
+            let battery_changes = hardwarescope::battery_state::diff_batteries(
+                &self.snapshot.batteries,
+                &snapshot.batteries,
+            );
+            for change in battery_changes {
+                self.timeline.push(hardwarescope::analytics::TimelineEvent {
+                    at_ms: timestamp,
+                    kind: hardwarescope::analytics::EventKind::Power,
+                    text: change.summary(),
+                    metric: Some(format!("battery.{}.{}", change.name, change.kind.slug())),
+                });
+                self.ingest_incident_event(change.to_incident_event(timestamp));
+            }
+        }
         self.snapshot = snapshot;
         events
     }

@@ -1243,6 +1243,34 @@ fn battery_health(snapshot: &Snapshot) -> Vec<ComponentHealth> {
                     .with_value(Some(power), Some("W")),
                 );
             }
+            component.add_evidence(HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                "battery.status",
+                battery.status.clone(),
+                "power_supply",
+                Availability::Available,
+            ));
+            if let Some(ac) = battery.ac_online {
+                component.add_evidence(HealthEvidence::new(
+                    EvidenceNature::HardwareReported,
+                    "battery.ac_online",
+                    format!("AC online: {ac}"),
+                    "power_supply",
+                    Availability::Available,
+                ));
+            }
+            if let Some(remaining) = battery.time_remaining_s {
+                component.add_evidence(
+                    HealthEvidence::new(
+                        EvidenceNature::Estimated,
+                        "battery.time_remaining",
+                        format!("estimated remaining {remaining:.0} s"),
+                        "power_supply",
+                        Availability::Available,
+                    )
+                    .with_value(Some(remaining), Some("s")),
+                );
+            }
             component.with_state(state)
         })
         .collect()
@@ -1739,9 +1767,11 @@ mod tests {
             }],
             batteries: vec![BatterySample {
                 name: "BAT0".to_string(),
+                status: "Discharging".to_string(),
                 chemistry: Some("Li-ion".to_string()),
                 health_percent_estimate: Some(70.0),
                 capacity_percent: Some(80.0),
+                ac_online: Some(false),
                 ..BatterySample::default()
             }],
             ..Snapshot::default()
@@ -1778,6 +1808,22 @@ mod tests {
                 .evidence
                 .iter()
                 .any(|evidence| evidence.metric == "battery.chemistry")
+        );
+        assert!(
+            profile
+                .component("battery-BAT0")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "battery.status")
+        );
+        assert!(
+            profile
+                .component("battery-BAT0")
+                .unwrap()
+                .evidence
+                .iter()
+                .any(|evidence| evidence.metric == "battery.ac_online")
         );
     }
 

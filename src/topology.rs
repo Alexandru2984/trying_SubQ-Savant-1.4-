@@ -1639,6 +1639,20 @@ impl<'a> Builder<'a> {
                             .unwrap_or_else(|| "unavailable".to_string()),
                     ),
                     (
+                        "AC online".to_string(),
+                        battery
+                            .ac_online
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
+                        "time remaining (estimate)".to_string(),
+                        battery
+                            .time_remaining_s
+                            .map(|value| format!("{value:.0} s"))
+                            .unwrap_or_else(|| "unavailable".to_string()),
+                    ),
+                    (
                         "cycles".to_string(),
                         battery
                             .cycle_count

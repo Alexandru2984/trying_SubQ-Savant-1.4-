@@ -99,6 +99,7 @@ pub enum EventKind {
     Network,
     Usb,
     Storage,
+    Power,
 }
 
 impl EventKind {
@@ -113,6 +114,7 @@ impl EventKind {
             Self::Network => "network",
             Self::Usb => "usb",
             Self::Storage => "storage",
+            Self::Power => "power",
         }
     }
 }

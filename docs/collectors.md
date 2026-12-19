@@ -278,6 +278,11 @@ Power is `power_now` (µW) or `current × voltage`. Health is
 positive power value and is an estimate, never a guarantee. `technology` is preserved verbatim
 as optional battery chemistry ("Li-ion", "Li-poly", ...); absence stays unavailable.
 
+Successive samples compare each battery by name. Charging/discharging/full/not-charging
+transitions, AC-online transitions and battery appearance/disappearance become deterministic
+incident events. Capacity drift alone is not an event. A simultaneous AC transition is marked
+as temporal context, never as the cause of a health change.
+
 RAPL average power uses energy deltas over a monotonic interval. Wraparound adds
 `max_energy_range_uj` when the counter decreases. Invalid intervals, missing range information
 and implausible deltas are rejected. Overlapping domains are displayed separately and never

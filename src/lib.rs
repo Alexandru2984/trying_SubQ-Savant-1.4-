@@ -7,6 +7,7 @@ pub mod anomaly;
 pub mod assistant;
 pub mod backup;
 pub mod baseline;
+pub mod battery_state;
 pub mod bench_suite;
 pub mod benchmark;
 pub mod config;

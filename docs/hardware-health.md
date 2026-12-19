@@ -51,7 +51,10 @@ restricted SMART query is `Unknown`, not `Healthy`; a stale GPU reading is
   thresholds. Missing capacity is `Unknown`; mount, filesystem-type and
   capacity-state changes also enter the incident timeline. Paths are redacted
   and duplicate mounts are not summed.
-- **Battery:** estimated full/design capacity, cycles and power.
+- **Battery:** estimated full/design capacity, cycles, power, charge status,
+  AC state and estimated remaining time. Charge/discharge and AC transitions
+  also enter the incident timeline; a simultaneous AC transition is context,
+  not a proven cause.
 - **Network:** interface up/down inventory, virtual-interface count,
   error/drop counters. Link-down or errors raise attention; all-unknown link
   states stay unknown. State changes also enter the incident timeline.
