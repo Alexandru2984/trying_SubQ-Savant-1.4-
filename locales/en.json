@@ -44,6 +44,7 @@
   "health.component.battery": "Battery",
   "health.component.network": "Network",
   "health.component.usb": "USB",
+  "health.component.pcie": "PCIe",
   "health.component.sensors": "Sensors",
   "health.component.power": "Power",
   "health.component.collector": "Collector",

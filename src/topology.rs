@@ -1025,11 +1025,52 @@ impl<'a> Builder<'a> {
                         "maximum link".to_string(),
                         pci_link(device.max_link_speed.as_deref(), device.max_link_width),
                     ),
+                    (
+                        "AER counters".to_string(),
+                        if device.aer.availability == Availability::Available {
+                            format!(
+                                "correctable {} · nonfatal {} · fatal {}",
+                                device.aer.correctable_total(),
+                                device.aer.nonfatal_total(),
+                                device.aer.fatal_total()
+                            )
+                        } else {
+                            format!("{:?}", device.aer.availability)
+                        },
+                    ),
                 ],
                 sensor_ids: Vec::new(),
                 availability: Availability::Available,
             });
         }
+        let aer_state = if self
+            .inventory
+            .pci_devices
+            .iter()
+            .any(|device| device.aer.availability == Availability::Available)
+        {
+            CapabilityState::Supported
+        } else if self
+            .inventory
+            .pci_devices
+            .iter()
+            .any(|device| device.aer.availability == Availability::PermissionRestricted)
+        {
+            CapabilityState::PermissionRestricted
+        } else {
+            CapabilityState::Unsupported
+        };
+        self.add_capability(
+            "pcie.aer",
+            "PCI",
+            aer_state,
+            if aer_state == CapabilityState::Supported {
+                "PCIe AER counters are exposed".to_string()
+            } else {
+                "PCIe AER counters are unavailable or unsupported".to_string()
+            },
+            "/sys/bus/pci/devices/*/aer_dev_*",
+        );
     }
 
     fn add_usb(&mut self) {
@@ -2187,7 +2228,13 @@ mod tests {
 
     #[test]
     fn preserves_pci_and_usb_parents() {
-        let topology = build(&inventory(), &snapshot());
+        let mut inventory = inventory();
+        inventory.pci_devices[1].aer = crate::model::devices::PciAerCounters {
+            correctable: [("RxErr".to_string(), 2)].into_iter().collect(),
+            availability: Availability::Available,
+            ..crate::model::devices::PciAerCounters::default()
+        };
+        let topology = build(&inventory, &snapshot());
         assert_eq!(
             topology.node("pci-0000:01:00.0").unwrap().parent.as_deref(),
             Some("pci-0000:00:00.0")
@@ -2199,6 +2246,17 @@ mod tests {
         assert_eq!(
             topology.node("gpu-0000:01:00.0").unwrap().parent.as_deref(),
             Some("pci-0000:01:00.0")
+        );
+        assert!(topology.capabilities.iter().any(|capability| {
+            capability.id == "pcie.aer" && capability.state == CapabilityState::Supported
+        }));
+        assert!(
+            topology
+                .node("pci-0000:01:00.0")
+                .unwrap()
+                .details
+                .iter()
+                .any(|(key, value)| key == "AER counters" && value.contains("correctable 2"))
         );
     }
 

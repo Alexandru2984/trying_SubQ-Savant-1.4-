@@ -62,6 +62,9 @@ database uses an independent schema version.
 - SMBIOS memory-module bank locator and part number, alongside slot, type,
   rated/configured speed and manufacturer. Serial numbers and asset tags remain
   unretained; the inventory is surfaced in Topology and Health evidence.
+- PCIe AER correctable, non-fatal and fatal error counters with bounded parsing,
+  explicit unsupported/permission states, Topology details/capability and a
+  non-predictive PCIe Health component.
 - Topology workspace with search, kind filters, expandable tree, component
   details, related sensors and bounded JSON export.
 - Evidence-based hardware health profiles for CPU, GPU, memory, storage,

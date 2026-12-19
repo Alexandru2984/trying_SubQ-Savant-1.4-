@@ -76,6 +76,7 @@ pub enum ComponentKind {
     Battery,
     Network,
     Usb,
+    Pcie,
     Sensors,
     Power,
     Collector,
@@ -91,6 +92,7 @@ impl ComponentKind {
             Self::Battery => "health.component.battery",
             Self::Network => "health.component.network",
             Self::Usb => "health.component.usb",
+            Self::Pcie => "health.component.pcie",
             Self::Sensors => "health.component.sensors",
             Self::Power => "health.component.power",
             Self::Collector => "health.component.collector",
@@ -407,6 +409,7 @@ pub fn inspect(
     components.extend(battery_health(snapshot));
     components.push(network_health(inventory, snapshot));
     components.push(usb_health(inventory));
+    components.push(pcie_health(inventory));
     components.push(sensor_health(snapshot));
     components.extend(collector_health(snapshot));
     let mut profile = HealthProfile::new(
@@ -1482,6 +1485,88 @@ fn usb_health(inventory: &Inventory) -> ComponentHealth {
     })
 }
 
+fn pcie_health(inventory: &Inventory) -> ComponentHealth {
+    let mut component = ComponentHealth::new("pcie", ComponentKind::Pcie, "PCIe error reporting");
+    let available: Vec<_> = inventory
+        .pci_devices
+        .iter()
+        .filter(|device| device.aer.availability == Availability::Available)
+        .collect();
+    let restricted = inventory
+        .pci_devices
+        .iter()
+        .filter(|device| device.aer.availability == Availability::PermissionRestricted)
+        .count();
+    if available.is_empty() {
+        component.add_missing(if restricted > 0 {
+            "PCIe AER counters are permission-restricted"
+        } else {
+            "PCIe AER counters are not exposed"
+        });
+        return component.with_state(if restricted > 0 {
+            HealthState::Unknown
+        } else {
+            HealthState::Unsupported
+        });
+    }
+    let correctable: u64 = available
+        .iter()
+        .map(|device| device.aer.correctable_total())
+        .sum();
+    let nonfatal: u64 = available
+        .iter()
+        .map(|device| device.aer.nonfatal_total())
+        .sum();
+    let fatal: u64 = available
+        .iter()
+        .map(|device| device.aer.fatal_total())
+        .sum();
+    component.add_evidence(
+        HealthEvidence::new(
+            EvidenceNature::HardwareReported,
+            "pcie.aer.totals",
+            format!(
+                "{} device(s): correctable {correctable}, nonfatal {nonfatal}, fatal {fatal}",
+                available.len()
+            ),
+            "/sys/bus/pci/devices/*/aer_dev_*",
+            Availability::Available,
+        )
+        .with_value(Some(fatal as f64), Some("count")),
+    );
+    for device in available
+        .iter()
+        .filter(|device| device.aer.has_errors())
+        .take(16)
+    {
+        component.add_evidence(
+            HealthEvidence::new(
+                EvidenceNature::HardwareReported,
+                "pcie.aer.device",
+                format!(
+                    "{}: correctable {}, nonfatal {}, fatal {}",
+                    device.address,
+                    device.aer.correctable_total(),
+                    device.aer.nonfatal_total(),
+                    device.aer.fatal_total()
+                ),
+                format!("/sys/bus/pci/devices/{}/aer_dev_*", device.address),
+                Availability::Available,
+            )
+            .with_value(Some(device.aer.fatal_total() as f64), Some("count")),
+        );
+    }
+    component.add_limitation(
+        "AER counters are cumulative hardware-reported errors; they do not prove a current fault"
+            .to_string(),
+    );
+    component.with_state(if correctable > 0 || nonfatal > 0 || fatal > 0 {
+        HealthState::Attention
+    } else {
+        HealthState::Healthy
+    })
+}
+
 fn sensor_health(snapshot: &Snapshot) -> ComponentHealth {
     let mut component =
         ComponentHealth::new("sensors", ComponentKind::Sensors, "Sensor availability");
@@ -2157,6 +2242,35 @@ mod tests {
                 .limitations
                 .iter()
                 .any(|limitation| limitation.contains("capacity indicator"))
+        );
+    }
+
+    #[test]
+    fn pcie_aer_errors_are_attention_not_a_prediction() {
+        let inventory = Inventory {
+            pci_devices: vec![crate::model::devices::PciDevice {
+                address: "0000:01:00.0".to_string(),
+                aer: crate::model::devices::PciAerCounters {
+                    correctable: [("RxErr".to_string(), 2)].into_iter().collect(),
+                    availability: Availability::Available,
+                    ..crate::model::devices::PciAerCounters::default()
+                },
+                ..crate::model::devices::PciDevice::default()
+            }],
+            ..Inventory::default()
+        };
+        let profile = inspect(&inventory, &Snapshot::default(), &HashMap::new(), None);
+        let pcie = profile.component("pcie").unwrap();
+        assert_eq!(pcie.state, HealthState::Attention);
+        assert!(
+            pcie.evidence
+                .iter()
+                .any(|evidence| evidence.metric == "pcie.aer.device")
+        );
+        assert!(
+            pcie.limitations
+                .iter()
+                .any(|limitation| limitation.contains("cumulative"))
         );
     }
 

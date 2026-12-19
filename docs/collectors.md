@@ -263,6 +263,13 @@ driver, NUMA node, IOMMU group, current/max PCIe speed and width. Configuration 
 opened or written. Class names describe the PCI class only; no marketing device names are
 invented from numeric IDs.
 
+PCIe Advanced Error Reporting counters are read from `aer_dev_correctable`,
+`aer_dev_nonfatal` and `aer_dev_fatal` when present. Entries are bounded, malformed
+lines are ignored and `TOTAL_ERR_*` rows are omitted because they already
+aggregate the individual counters. Missing files are `unsupported`, empty files
+are `not_sampled` and permission failures stay `permission_restricted`. Counters
+are cumulative hardware-reported errors, not proof of a current fault.
+
 ## USB inventory
 
 Targeted `/sys/bus/usb/devices/*` reads for devices and hubs (interfaces are skipped):

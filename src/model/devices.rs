@@ -2,9 +2,42 @@
 //!
 //! No serial numbers, marketing names or raw configuration space are stored.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::Availability;
+
+/// PCIe Advanced Error Reporting counters for one function.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PciAerCounters {
+    pub correctable: BTreeMap<String, u64>,
+    pub nonfatal: BTreeMap<String, u64>,
+    pub fatal: BTreeMap<String, u64>,
+    pub availability: Availability,
+}
+
+impl PciAerCounters {
+    fn total(values: &BTreeMap<String, u64>) -> u64 {
+        values.values().copied().sum()
+    }
+
+    pub fn correctable_total(&self) -> u64 {
+        Self::total(&self.correctable)
+    }
+
+    pub fn nonfatal_total(&self) -> u64 {
+        Self::total(&self.nonfatal)
+    }
+
+    pub fn fatal_total(&self) -> u64 {
+        Self::total(&self.fatal)
+    }
+
+    pub fn has_errors(&self) -> bool {
+        self.correctable_total() > 0 || self.nonfatal_total() > 0 || self.fatal_total() > 0
+    }
+}
 
 /// One PCI function discovered in sysfs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -27,6 +60,8 @@ pub struct PciDevice {
     pub max_link_speed: Option<String>,
     pub current_link_width: Option<u32>,
     pub max_link_width: Option<u32>,
+    #[serde(default)]
+    pub aer: PciAerCounters,
 }
 
 /// One USB device (interfaces are not listed separately).

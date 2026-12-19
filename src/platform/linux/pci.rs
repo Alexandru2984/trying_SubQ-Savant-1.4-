@@ -5,8 +5,79 @@
 
 use std::path::Path;
 
-use crate::model::devices::PciDevice;
+use crate::model::Availability;
+use crate::model::devices::{PciAerCounters, PciDevice};
 use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse};
+
+/// Read-only PCIe AER counter files are small text tables.
+const MAX_AER_BYTES: u64 = 64 * 1024;
+const MAX_AER_ENTRIES: usize = 128;
+
+fn parse_aer_counters(text: &str) -> std::collections::BTreeMap<String, u64> {
+    text.lines()
+        .take(MAX_AER_ENTRIES)
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next()?;
+            // TOTAL_ERR_* already aggregates the entries above it.
+            if name.starts_with("TOTAL") {
+                return None;
+            }
+            let value = fields.next()?.parse::<u64>().ok()?;
+            Some((name.to_string(), value))
+        })
+        .collect()
+}
+
+fn collect_aer(dir: &Path) -> PciAerCounters {
+    let mut counters = PciAerCounters::default();
+    let mut availability = Availability::Unsupported;
+    let mut permission_denied = false;
+    let mut files_present = false;
+    for (file, target) in [
+        ("aer_dev_correctable", 0u8),
+        ("aer_dev_nonfatal", 1),
+        ("aer_dev_fatal", 2),
+    ] {
+        let path = dir.join(file);
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                permission_denied = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
+        files_present = true;
+        if metadata.len() > MAX_AER_BYTES {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let parsed = parse_aer_counters(&text);
+        if !parsed.is_empty() {
+            availability = Availability::Available;
+        } else if availability == Availability::Unsupported {
+            availability = Availability::NotSampled;
+        }
+        match target {
+            0 => counters.correctable = parsed,
+            1 => counters.nonfatal = parsed,
+            _ => counters.fatal = parsed,
+        }
+    }
+    counters.availability = if availability == Availability::Available {
+        Availability::Available
+    } else if permission_denied {
+        Availability::PermissionRestricted
+    } else if files_present {
+        Availability::NotSampled
+    } else {
+        Availability::Unsupported
+    };
+    counters
+}
 
 fn parse_hex_u32(text: &str) -> Option<u32> {
     let trimmed = text.trim();
@@ -154,6 +225,7 @@ pub fn collect_pci_devices_from(root: &Path) -> Vec<PciDevice> {
             max_link_speed: read_attr(dir.join("max_link_speed")).ok().flatten(),
             current_link_width: read_parse(dir.join("current_link_width")),
             max_link_width: read_parse(dir.join("max_link_width")),
+            aer: collect_aer(&dir),
         });
     }
     devices.sort_by(|a, b| a.address.cmp(&b.address));
@@ -184,6 +256,16 @@ mod tests {
         fs::write(gpu.join("max_link_speed"), "16.0 GT/s PCIe\n").unwrap();
         fs::write(gpu.join("current_link_width"), "8\n").unwrap();
         fs::write(gpu.join("max_link_width"), "16\n").unwrap();
+        fs::write(
+            gpu.join("aer_dev_correctable"),
+            "RxErr 2\nBadTLP 0\nTOTAL_ERR_COR 2\n",
+        )
+        .unwrap();
+        fs::write(
+            gpu.join("aer_dev_nonfatal"),
+            "UnsupReq 1\nTOTAL_ERR_NONFATAL 1\n",
+        )
+        .unwrap();
         fs::create_dir_all(dir.path().join("drivers/amdgpu")).unwrap();
         std::os::unix::fs::symlink("../../../drivers/amdgpu", gpu.join("driver")).unwrap();
         fs::create_dir_all(dir.path().join("iommu/12")).unwrap();
@@ -213,6 +295,19 @@ mod tests {
         assert_eq!(gpu.max_link_width, Some(16));
         assert_eq!(gpu.numa_node, Some(0));
         assert_eq!(gpu.parent, None);
+        assert_eq!(gpu.aer.availability, Availability::Available);
+        assert_eq!(gpu.aer.correctable_total(), 2);
+        assert_eq!(gpu.aer.nonfatal_total(), 1);
+        assert_eq!(gpu.aer.fatal_total(), 0);
+        assert!(!gpu.aer.correctable.contains_key("TOTAL_ERR_COR"));
+        assert_eq!(devices[0].aer.availability, Availability::Unsupported);
+    }
+
+    #[test]
+    fn malformed_aer_entries_are_ignored() {
+        let parsed = parse_aer_counters("RxErr bad\nBadTLP 3\nTOTAL_ERR_COR 3\n");
+        assert_eq!(parsed.get("BadTLP"), Some(&3));
+        assert_eq!(parsed.len(), 1);
     }
 
     #[test]
