@@ -1,0 +1,69 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "telemetry_window",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "handoff-telemetry-expected-minimal",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "HardwareScope 0.10.0 handoff fixture",
+    "version": "0.10.0"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "telemetry.windows"
+    ],
+    "optional": []
+  },
+  "provenance": {
+    "sourceId": "hardwarescope-local",
+    "sourceKind": "local_read_only_collection",
+    "collectionMethod": "bounded_metric_aggregation",
+    "collectedAt": "2026-12-20T00:00:00.000Z",
+    "synthetic": true,
+    "notes": "Synthetic minimal fixture for HardwareScope telemetry-unit defect handoff; no private host data."
+  },
+  "payload": {
+    "id": "handoff-telemetry-expected-minimal",
+    "startedAt": "2026-12-20T00:00:00.000Z",
+    "endedAt": "2026-12-20T00:00:01.000Z",
+    "durationMs": 1000,
+    "sampleCount": 3,
+    "missingSamples": 0,
+    "coveragePercent": 100.0,
+    "aggregation": "exact_min_max_mean_from_observed_samples",
+    "units": [
+      "RPM",
+      "count",
+      "load"
+    ],
+    "metrics": [
+      {
+        "name": "cpu.load.1",
+        "unit": "load",
+        "min": 0.0,
+        "max": 1.5,
+        "mean": 0.75,
+        "sampleCount": 3
+      },
+      {
+        "name": "gpu.pci:0000:01:00.0.throttle.active",
+        "unit": "count",
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0,
+        "sampleCount": 3
+      },
+      {
+        "name": "acpi_fan.38c2b9fd4b5b9335.sensor.category.fan.fan-1",
+        "unit": "RPM",
+        "min": 0.0,
+        "max": 2400.0,
+        "mean": 1200.0,
+        "sampleCount": 3
+      }
+    ]
+  }
+}

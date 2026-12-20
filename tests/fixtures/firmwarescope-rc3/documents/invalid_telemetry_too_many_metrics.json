@@ -1,0 +1,1074 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "telemetry_window",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "conformance-telemetry-too-many",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope conformance fixture",
+    "version": "1.0.0-rc.3"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "telemetry.windows"
+    ],
+    "optional": []
+  },
+  "provenance": {
+    "sourceId": "obs-telemetry-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "id": "telemetry-too-many",
+    "startedAt": "2026-12-19T00:00:00.000Z",
+    "endedAt": "2026-12-19T00:00:01.000Z",
+    "durationMs": 1000,
+    "sampleCount": 5,
+    "missingSamples": 0,
+    "coveragePercent": 100.0,
+    "aggregation": "exact_min_max_mean_from_observed_samples",
+    "units": [
+      "%"
+    ],
+    "metrics": [
+      {
+        "name": "metric-0",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-1",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-2",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-3",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-4",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-5",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-6",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-7",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-8",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-9",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-10",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-11",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-12",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-13",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-14",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-15",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-16",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-17",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-18",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-19",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-20",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-21",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-22",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-23",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-24",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-25",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-26",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-27",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-28",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-29",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-30",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-31",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-32",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-33",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-34",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-35",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-36",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-37",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-38",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-39",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-40",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-41",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-42",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-43",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-44",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-45",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-46",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-47",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-48",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-49",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-50",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-51",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-52",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-53",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-54",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-55",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-56",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-57",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-58",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-59",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-60",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-61",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-62",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-63",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-64",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-65",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-66",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-67",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-68",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-69",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-70",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-71",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-72",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-73",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-74",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-75",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-76",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-77",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-78",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-79",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-80",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-81",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-82",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-83",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-84",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-85",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-86",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-87",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-88",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-89",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-90",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-91",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-92",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-93",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-94",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-95",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-96",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-97",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-98",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-99",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-100",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-101",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-102",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-103",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-104",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-105",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-106",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-107",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-108",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-109",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-110",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-111",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-112",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-113",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-114",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-115",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-116",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-117",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-118",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-119",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-120",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-121",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-122",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-123",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-124",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-125",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-126",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-127",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "metric-128",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      }
+    ]
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "telemetry_window",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "conformance-telemetry-duplicate-name",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope conformance fixture",
+    "version": "1.0.0-rc.3"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "telemetry.windows"
+    ],
+    "optional": []
+  },
+  "provenance": {
+    "sourceId": "obs-telemetry-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "id": "telemetry-duplicate-name",
+    "startedAt": "2026-12-19T00:00:00.000Z",
+    "endedAt": "2026-12-19T00:00:01.000Z",
+    "durationMs": 1000,
+    "sampleCount": 5,
+    "missingSamples": 0,
+    "coveragePercent": 100.0,
+    "aggregation": "exact_min_max_mean_from_observed_samples",
+    "units": [
+      "%"
+    ],
+    "metrics": [
+      {
+        "name": "cpu.usage.total",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "cpu.usage.total",
+        "unit": "%",
+        "min": 1.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      }
+    ]
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "firmware_identity",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "conformance-numeric-boundaries",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope conformance fixture",
+    "version": "1.0.0-rc.3"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "firmware.identity"
+    ],
+    "optional": [
+      "future.additive.example"
+    ]
+  },
+  "provenance": {
+    "sourceId": "fw-identity-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "firmwareSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "formatKey": "uefi.fv",
+    "parserVersion": "1.0.0-rc.3",
+    "versionLabel": "synthetic-r2",
+    "manufacturer": "SyntheticBoardCo",
+    "productName": "LabBoard X1",
+    "boardProduct": "SB-X1"
+  },
+  "numericVectors": {
+    "zeroInt": 0,
+    "negZero": -0.0,
+    "floatOne": 1.0,
+    "sciNeg": 1e-06,
+    "sciPos": 1e+16,
+    "max": 1.7976931348623157e+308,
+    "subnormal": 5e-324,
+    "u64Max": 18446744073709551615,
+    "beyondU64": 18446744073709551616,
+    "fraction": 0.1
+  }
+}

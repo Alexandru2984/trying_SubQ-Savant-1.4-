@@ -1,0 +1,1651 @@
+{
+  "schema": "firmwarescope.exchange.canonical-conformance.v1",
+  "contract": "firmwarescope.hardwarescope.exchange.v1",
+  "profile": "firmwarescope.exchange.canonical-json.v1",
+  "description": "Shared canonical JSON golden vectors for Exchange Contract v1. Expected canonical bytes are UTF-8 encoded in expectedCanonical (outer JSON string) and identified by expectedCanonicalSha256 over those bytes. rustCurrent records the observed behavior of independent HardwareScope 0.10.0 dependencies (serde_json 1.0.157 default parser/formatter) for differential reporting; mismatches on rustCurrent are external-side findings unless the Rust implementation is updated.",
+  "limits": {
+    "bytes": 16777216,
+    "depth": 32,
+    "nodes": 60000,
+    "stringBytes": 65536
+  },
+  "vectors": [
+    {
+      "id": "num.zero.int",
+      "category": "number",
+      "inputJson": "0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "integerToken",
+        "value": "0",
+        "exact": true
+      },
+      "expectedCanonical": "0",
+      "expectedCanonicalSha256": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.zero.neg-int-token",
+      "category": "number",
+      "inputJson": "-0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "8000000000000000",
+        "valueText": "-0"
+      },
+      "expectedCanonical": "-0.0",
+      "expectedCanonicalSha256": "c26617c7ccbcaa6631b45d851b8cf56e21d2ca624bdb1193afdbd4b560702cec",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c26617c7ccbcaa6631b45d851b8cf56e21d2ca624bdb1193afdbd4b560702cec",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "JSON -0 is distinguished from integer 0 by serde_json and v1 profile"
+    },
+    {
+      "id": "num.zero.float",
+      "category": "number",
+      "inputJson": "0.0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "0000000000000000",
+        "valueText": "0.0"
+      },
+      "expectedCanonical": "0.0",
+      "expectedCanonicalSha256": "8aed642bf5118b9d3c859bd4be35ecac75b6e873cce34e7b6f554b06f75550d7",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "8aed642bf5118b9d3c859bd4be35ecac75b6e873cce34e7b6f554b06f75550d7",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.zero.neg-float",
+      "category": "number",
+      "inputJson": "-0.0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "8000000000000000",
+        "valueText": "-0.0"
+      },
+      "expectedCanonical": "-0.0",
+      "expectedCanonicalSha256": "c26617c7ccbcaa6631b45d851b8cf56e21d2ca624bdb1193afdbd4b560702cec",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c26617c7ccbcaa6631b45d851b8cf56e21d2ca624bdb1193afdbd4b560702cec",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.zero.exp",
+      "category": "number",
+      "inputJson": "0e0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "0000000000000000",
+        "valueText": "0e0"
+      },
+      "expectedCanonical": "0.0",
+      "expectedCanonicalSha256": "8aed642bf5118b9d3c859bd4be35ecac75b6e873cce34e7b6f554b06f75550d7",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "8aed642bf5118b9d3c859bd4be35ecac75b6e873cce34e7b6f554b06f75550d7",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.zero.neg-exp",
+      "category": "number",
+      "inputJson": "-0e0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "8000000000000000",
+        "valueText": "-0e0"
+      },
+      "expectedCanonical": "-0.0",
+      "expectedCanonicalSha256": "c26617c7ccbcaa6631b45d851b8cf56e21d2ca624bdb1193afdbd4b560702cec",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c26617c7ccbcaa6631b45d851b8cf56e21d2ca624bdb1193afdbd4b560702cec",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.int.one",
+      "category": "number",
+      "inputJson": "1",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "integerToken",
+        "value": "1",
+        "exact": true
+      },
+      "expectedCanonical": "1",
+      "expectedCanonicalSha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.one",
+      "category": "number",
+      "inputJson": "1.0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3ff0000000000000",
+        "valueText": "1.0"
+      },
+      "expectedCanonical": "1.0",
+      "expectedCanonicalSha256": "d0ff5974b6aa52cf562bea5921840c032a860a91a3512f7fe8f768f6bbe005f6",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "d0ff5974b6aa52cf562bea5921840c032a860a91a3512f7fe8f768f6bbe005f6",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.exp.one",
+      "category": "number",
+      "inputJson": "1e0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3ff0000000000000",
+        "valueText": "1e0"
+      },
+      "expectedCanonical": "1.0",
+      "expectedCanonicalSha256": "d0ff5974b6aa52cf562bea5921840c032a860a91a3512f7fe8f768f6bbe005f6",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "d0ff5974b6aa52cf562bea5921840c032a860a91a3512f7fe8f768f6bbe005f6",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.int.hundred",
+      "category": "number",
+      "inputJson": "100",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "integerToken",
+        "value": "100",
+        "exact": true
+      },
+      "expectedCanonical": "100",
+      "expectedCanonicalSha256": "ad57366865126e55649ecb23ae1d48887544976efea46a48eb5d85a6eeb4d306",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "ad57366865126e55649ecb23ae1d48887544976efea46a48eb5d85a6eeb4d306",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.hundred",
+      "category": "number",
+      "inputJson": "100.0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "4059000000000000",
+        "valueText": "100.0"
+      },
+      "expectedCanonical": "100.0",
+      "expectedCanonicalSha256": "43b87f618caab482ebe4976c92bcd6ad308b48055f1c27b4c574f3e31d7683e0",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "43b87f618caab482ebe4976c92bcd6ad308b48055f1c27b4c574f3e31d7683e0",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.exp.hundred",
+      "category": "number",
+      "inputJson": "1e2",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "4059000000000000",
+        "valueText": "1e2"
+      },
+      "expectedCanonical": "100.0",
+      "expectedCanonicalSha256": "43b87f618caab482ebe4976c92bcd6ad308b48055f1c27b4c574f3e31d7683e0",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "43b87f618caab482ebe4976c92bcd6ad308b48055f1c27b4c574f3e31d7683e0",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.int.negative",
+      "category": "number",
+      "inputJson": "-42",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "integerToken",
+        "value": "-42",
+        "exact": true
+      },
+      "expectedCanonical": "-42",
+      "expectedCanonicalSha256": "fec80006df0542549b4cbaafb8987eee00bb49bca396eefe9ac8be5b5928e8f6",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "fec80006df0542549b4cbaafb8987eee00bb49bca396eefe9ac8be5b5928e8f6",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.negative",
+      "category": "number",
+      "inputJson": "-42.0",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "c045000000000000",
+        "valueText": "-42.0"
+      },
+      "expectedCanonical": "-42.0",
+      "expectedCanonicalSha256": "111d4a08b5872bed490cc47f464ef0410e804678523376fc915213055d52133d",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "111d4a08b5872bed490cc47f464ef0410e804678523376fc915213055d52133d",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.fraction",
+      "category": "number",
+      "inputJson": "0.125",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3fc0000000000000",
+        "valueText": "0.125"
+      },
+      "expectedCanonical": "0.125",
+      "expectedCanonicalSha256": "52c003e77e74cbacd60930b997433027175ca60b20b7fbb4ec6073b2c4932bb9",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "52c003e77e74cbacd60930b997433027175ca60b20b7fbb4ec6073b2c4932bb9",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.exact-binary",
+      "category": "number",
+      "inputJson": "1.5",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3ff8000000000000",
+        "valueText": "1.5"
+      },
+      "expectedCanonical": "1.5",
+      "expectedCanonicalSha256": "9f29a130438b81170b92a42650f9a94291ecad60bd47af2a3886e75f7f728725",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "9f29a130438b81170b92a42650f9a94291ecad60bd47af2a3886e75f7f728725",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.decimal-nonrepr",
+      "category": "number",
+      "inputJson": "0.1",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3fb999999999999a",
+        "valueText": "0.1"
+      },
+      "expectedCanonical": "0.1",
+      "expectedCanonicalSha256": "14be4b45f18e0d8c67b4f719b5144eee88497e413709d11d85b096d8e2346310",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "14be4b45f18e0d8c67b4f719b5144eee88497e413709d11d85b096d8e2346310",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.shortest-roundtrip",
+      "category": "number",
+      "inputJson": "525391781.6532393",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "41bf50d7a5a73ab1",
+        "valueText": "525391781.6532393"
+      },
+      "expectedCanonical": "525391781.6532393",
+      "expectedCanonicalSha256": "5621c9c6aa302e122173667406baa256e8a39b3ea607d6ca616cd827d2453a29",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "5621c9c6aa302e122173667406baa256e8a39b3ea607d6ca616cd827d2453a29",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.ulp-parse",
+      "category": "number",
+      "inputJson": "525391781.65323925",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "41bf50d7a5a73ab0",
+        "valueText": "525391781.65323925"
+      },
+      "expectedCanonical": "525391781.65323925",
+      "expectedCanonicalSha256": "3f39cb89a093166a227ae5c8757d1e4f066b1f3022c28304bb1b482adde3ce5e",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "5621c9c6aa302e122173667406baa256e8a39b3ea607d6ca616cd827d2453a29",
+        "matchesExpected": false,
+        "note": "Rust serde_json 1.0.157 (default parser) parsed an adjacent binary64 value; enable float_roundtrip/exact parsing."
+      },
+      "notes": "Known Rust serde_json parser ULP difference; contract expected is correctly rounded IEEE-754 nearest, serialized shortest round-trip"
+    },
+    {
+      "id": "num.float.fixed-m5",
+      "category": "number",
+      "inputJson": "0.00001",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3ee4f8b588e368f1",
+        "valueText": "0.00001"
+      },
+      "expectedCanonical": "0.00001",
+      "expectedCanonicalSha256": "661710915adfa7c40b5dbd6b2122dfa65b1accb57a8b7cdee05423ecfe14b0c7",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "661710915adfa7c40b5dbd6b2122dfa65b1accb57a8b7cdee05423ecfe14b0c7",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.fixed-m5-alt",
+      "category": "number",
+      "inputJson": "1e-5",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3ee4f8b588e368f1",
+        "valueText": "1e-5"
+      },
+      "expectedCanonical": "0.00001",
+      "expectedCanonicalSha256": "661710915adfa7c40b5dbd6b2122dfa65b1accb57a8b7cdee05423ecfe14b0c7",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "661710915adfa7c40b5dbd6b2122dfa65b1accb57a8b7cdee05423ecfe14b0c7",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.sci-m6",
+      "category": "number",
+      "inputJson": "1e-6",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3eb0c6f7a0b5ed8d",
+        "valueText": "1e-6"
+      },
+      "expectedCanonical": "1e-6",
+      "expectedCanonicalSha256": "f465f55ffed8578e62d598c801779430834a6a908a7b2d25b4b6e9cb1e65b68d",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "f465f55ffed8578e62d598c801779430834a6a908a7b2d25b4b6e9cb1e65b68d",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.sci-m7",
+      "category": "number",
+      "inputJson": "1e-7",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3e7ad7f29abcaf48",
+        "valueText": "1e-7"
+      },
+      "expectedCanonical": "1e-7",
+      "expectedCanonicalSha256": "5b33e02f2c5103a05d32f6ba9cb058294452bfbf393967f68bb30c1bdcbbab22",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "5b33e02f2c5103a05d32f6ba9cb058294452bfbf393967f68bb30c1bdcbbab22",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.fixed-15",
+      "category": "number",
+      "inputJson": "1e15",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "430c6bf526340000",
+        "valueText": "1e15"
+      },
+      "expectedCanonical": "1000000000000000.0",
+      "expectedCanonicalSha256": "c02731631f61648f06ba5501a9c68e2b0a9186a934ff45f40ab28eb6f3673021",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c02731631f61648f06ba5501a9c68e2b0a9186a934ff45f40ab28eb6f3673021",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.sci-16",
+      "category": "number",
+      "inputJson": "1e16",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "4341c37937e08000",
+        "valueText": "1e16"
+      },
+      "expectedCanonical": "1e+16",
+      "expectedCanonicalSha256": "a144838520595009e7daf5aff8472573f9ce6a4bcd8c30673675618883464ab0",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "a144838520595009e7daf5aff8472573f9ce6a4bcd8c30673675618883464ab0",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.sci-20",
+      "category": "number",
+      "inputJson": "1e20",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "4415af1d78b58c40",
+        "valueText": "1e20"
+      },
+      "expectedCanonical": "1e+20",
+      "expectedCanonicalSha256": "7c18c9fbdcc8281573e9db9e04f04c3790b10696f3706f0f03fa87427d33e28b",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "7c18c9fbdcc8281573e9db9e04f04c3790b10696f3706f0f03fa87427d33e28b",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.sci-21",
+      "category": "number",
+      "inputJson": "1e21",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "444b1ae4d6e2ef50",
+        "valueText": "1e21"
+      },
+      "expectedCanonical": "1e+21",
+      "expectedCanonicalSha256": "241c4643fa70b1dcde1205b71be4e3bebb17e9f880c8e1a33d0ead6c27271d3c",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "241c4643fa70b1dcde1205b71be4e3bebb17e9f880c8e1a33d0ead6c27271d3c",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.sci-neg4",
+      "category": "number",
+      "inputJson": "1.23e-4",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3f201f31f46ed246",
+        "valueText": "1.23e-4"
+      },
+      "expectedCanonical": "0.000123",
+      "expectedCanonicalSha256": "3aba4dfa0aa049a0c6740bcc9f8c87a4460d158015a9b683300103ea555fd6ca",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "3aba4dfa0aa049a0c6740bcc9f8c87a4460d158015a9b683300103ea555fd6ca",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.exp4",
+      "category": "number",
+      "inputJson": "1.23E+04",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "40c8060000000000",
+        "valueText": "1.23E+04"
+      },
+      "expectedCanonical": "12300.0",
+      "expectedCanonicalSha256": "112fef078efc1a5532b362cc163a6ccb4f725ac89f7e930dce45f7192de7b6c7",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "112fef078efc1a5532b362cc163a6ccb4f725ac89f7e930dce45f7192de7b6c7",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.double-max",
+      "category": "number",
+      "inputJson": "1.7976931348623157e308",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "7fefffffffffffff",
+        "valueText": "1.7976931348623157e308"
+      },
+      "expectedCanonical": "1.7976931348623157e+308",
+      "expectedCanonicalSha256": "c2784e1abd6317452708f3fbf9641c16b959561bc621a1d408c23a20aa2cb585",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c2784e1abd6317452708f3fbf9641c16b959561bc621a1d408c23a20aa2cb585",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.subnormal-min",
+      "category": "number",
+      "inputJson": "5e-324",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "0000000000000001",
+        "valueText": "5e-324"
+      },
+      "expectedCanonical": "5e-324",
+      "expectedCanonicalSha256": "c46e7ca1be4c8734f373a56530787288fa2058d73d07855e9247e949f811a42a",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c46e7ca1be4c8734f373a56530787288fa2058d73d07855e9247e949f811a42a",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.subnormal-normal-boundary",
+      "category": "number",
+      "inputJson": "2.2250738585072014e-308",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "0010000000000000",
+        "valueText": "2.2250738585072014e-308"
+      },
+      "expectedCanonical": "2.2250738585072014e-308",
+      "expectedCanonicalSha256": "8d51a73768cb59d15302f6b0a4c7147a04b0cce9df743b5bf50e31ab87b2d807",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "8d51a73768cb59d15302f6b0a4c7147a04b0cce9df743b5bf50e31ab87b2d807",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.underflow",
+      "category": "number",
+      "inputJson": "1e-400",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "8aed642bf5118b9d3c859bd4be35ecac75b6e873cce34e7b6f554b06f75550d7",
+        "matchesExpected": false,
+        "note": "Rust serde_json 1.0.157 parses 1e-400 as 0.0; exchange v1 profile rejects out-of-range decimal tokens rather than silently underflowing to a different value."
+      },
+      "notes": "Finite decimal outside binary64 representable range is rejected; no silent underflow rounding."
+    },
+    {
+      "id": "num.int.safe-max",
+      "category": "number",
+      "inputJson": "9007199254740991",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "integerToken",
+        "value": "9007199254740991",
+        "exact": true
+      },
+      "expectedCanonical": "9007199254740991",
+      "expectedCanonicalSha256": "f40b423c2dd95ff2b2f027e22208f438cf7242862e5e746860e697308c9add26",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "f40b423c2dd95ff2b2f027e22208f438cf7242862e5e746860e697308c9add26",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.int.unsafe-exact",
+      "category": "number",
+      "inputJson": "9007199254740993",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "integerToken",
+        "value": "9007199254740993",
+        "exact": true
+      },
+      "expectedCanonical": "9007199254740993",
+      "expectedCanonicalSha256": "a1c367c29158357e62a3ff5d3e800fb7698a22396439dbc0a9d4929322afd35d",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "a1c367c29158357e62a3ff5d3e800fb7698a22396439dbc0a9d4929322afd35d",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "Integer tokens are preserved exactly; never rounded to binary64"
+    },
+    {
+      "id": "num.int.u64max",
+      "category": "number",
+      "inputJson": "18446744073709551615",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "integerToken",
+        "value": "18446744073709551615",
+        "exact": true
+      },
+      "expectedCanonical": "18446744073709551615",
+      "expectedCanonicalSha256": "2cdb26265b4dc65e3b44d694f121fd6de99b9e4b8ae7f08d84bfa9537635ae43",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "2cdb26265b4dc65e3b44d694f121fd6de99b9e4b8ae7f08d84bfa9537635ae43",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.int.above-u64",
+      "category": "number",
+      "inputJson": "18446744073709551616",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "43f0000000000000",
+        "valueText": "18446744073709551616"
+      },
+      "expectedCanonical": "1.8446744073709552e+19",
+      "expectedCanonicalSha256": "7e7e9a94b89d2f5e1a317a4896bacf04ce3e6fb1cf2417fcacbd840113196b2f",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "7e7e9a94b89d2f5e1a317a4896bacf04ce3e6fb1cf2417fcacbd840113196b2f",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.int.i64min",
+      "category": "number",
+      "inputJson": "-9223372036854775808",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "integerToken",
+        "value": "-9223372036854775808",
+        "exact": true
+      },
+      "expectedCanonical": "-9223372036854775808",
+      "expectedCanonicalSha256": "85386477f3af47e4a0b308ee3b3a688df16e8b2228105dd7d4dcd42a9807cb78",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "85386477f3af47e4a0b308ee3b3a688df16e8b2228105dd7d4dcd42a9807cb78",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.int.below-i64min",
+      "category": "number",
+      "inputJson": "-9223372036854775809",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "c3e0000000000000",
+        "valueText": "-9223372036854775809"
+      },
+      "expectedCanonical": "-9.223372036854776e+18",
+      "expectedCanonicalSha256": "575c051608ec4b77805a9f4e6ccc302d3e5000b9f1f05b6f6747d7d875d7d84d",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "575c051608ec4b77805a9f4e6ccc302d3e5000b9f1f05b6f6747d7d875d7d84d",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.neg-fraction",
+      "category": "number",
+      "inputJson": "-0.000123",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "bf201f31f46ed246",
+        "valueText": "-0.000123"
+      },
+      "expectedCanonical": "-0.000123",
+      "expectedCanonicalSha256": "c5da901768ca95a3098e28575d1d28e543f1a1c22fd8c04055ed6edeee9877d2",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c5da901768ca95a3098e28575d1d28e543f1a1c22fd8c04055ed6edeee9877d2",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "num.float.roundtrip17",
+      "category": "number",
+      "inputJson": "0.30000000000000004",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "jsonNumberKind": "binary64Token",
+        "binary64Bits": "3fd3333333333334",
+        "valueText": "0.30000000000000004"
+      },
+      "expectedCanonical": "0.30000000000000004",
+      "expectedCanonicalSha256": "06bad31060c1212ae832de4c031f7b31e3b48aed57858294478cb19450cf34ca",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "06bad31060c1212ae832de4c031f7b31e3b48aed57858294478cb19450cf34ca",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.empty",
+      "category": "string",
+      "inputJson": "\"\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "",
+      "expectedCanonical": "\"\"",
+      "expectedCanonicalSha256": "12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "12ae32cb1ec02d01eda3581b127c1fee3b0dc53572ed6baf239721a03d82e126",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.escape-controls",
+      "category": "string",
+      "inputJson": "\"\\u0000\\b\\f\\n\\r\\t\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "\u0000\b\f\n\r\t",
+      "expectedCanonical": "\"\\u0000\\b\\f\\n\\r\\t\"",
+      "expectedCanonicalSha256": "581510de7187a5b13c1630ec5e9cba3b7f0901813203082255c96754cf348382",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "581510de7187a5b13c1630ec5e9cba3b7f0901813203082255c96754cf348382",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.slash",
+      "category": "string",
+      "inputJson": "\"a\\/b\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "a/b",
+      "expectedCanonical": "\"a/b\"",
+      "expectedCanonicalSha256": "f5effa31772a3689cb116700c569f4b72d765290968f099016a899ab6c1e4ee3",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "f5effa31772a3689cb116700c569f4b72d765290968f099016a899ab6c1e4ee3",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.unicode-bmp",
+      "category": "string",
+      "inputJson": "\"caf\\u00e9\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "café",
+      "expectedCanonical": "\"café\"",
+      "expectedCanonicalSha256": "28380feb8724d669bc8d4cf5b5a5bb1adbdc61b81ebd06f3fabc567b4f3b0fc5",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "28380feb8724d669bc8d4cf5b5a5bb1adbdc61b81ebd06f3fabc567b4f3b0fc5",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.unicode-literal",
+      "category": "string",
+      "inputJson": "\"café\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "café",
+      "expectedCanonical": "\"café\"",
+      "expectedCanonicalSha256": "28380feb8724d669bc8d4cf5b5a5bb1adbdc61b81ebd06f3fabc567b4f3b0fc5",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "28380feb8724d669bc8d4cf5b5a5bb1adbdc61b81ebd06f3fabc567b4f3b0fc5",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.unicode-astral",
+      "category": "string",
+      "inputJson": "\"\\uD834\\uDD1E\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "𝄞",
+      "expectedCanonical": "\"𝄞\"",
+      "expectedCanonicalSha256": "c307e216b1eb0dc2c2a67cc0f49fcc0ab719ab24812bc5eb3be72767a8c72c75",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c307e216b1eb0dc2c2a67cc0f49fcc0ab719ab24812bc5eb3be72767a8c72c75",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.unicode-astral-literal",
+      "category": "string",
+      "inputJson": "\"𝄞\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "𝄞",
+      "expectedCanonical": "\"𝄞\"",
+      "expectedCanonicalSha256": "c307e216b1eb0dc2c2a67cc0f49fcc0ab719ab24812bc5eb3be72767a8c72c75",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "c307e216b1eb0dc2c2a67cc0f49fcc0ab719ab24812bc5eb3be72767a8c72c75",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.u2028",
+      "category": "string",
+      "inputJson": "\"\\u2028\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": " ",
+      "expectedCanonical": "\" \"",
+      "expectedCanonicalSha256": "8aa716ff98153a8b537e4e21f27cb75d7ebe92f4754aca11a38ee7a27b714941",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "8aa716ff98153a8b537e4e21f27cb75d7ebe92f4754aca11a38ee7a27b714941",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.del",
+      "category": "string",
+      "inputJson": "\"\\u007f\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "",
+      "expectedCanonical": "\"\"",
+      "expectedCanonicalSha256": "6fe76740e12a93d5598fe685cb6ad3d3c94e44609065a56866b69647772026ec",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "6fe76740e12a93d5598fe685cb6ad3d3c94e44609065a56866b69647772026ec",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "str.quote-backslash",
+      "category": "string",
+      "inputJson": "\"a\\\"b\\\\c\"",
+      "expectedStatus": "accepted",
+      "parsedSemantic": "a\"b\\c",
+      "expectedCanonical": "\"a\\\"b\\\\c\"",
+      "expectedCanonicalSha256": "29e409e74462be098277d1428e52e22cd782e73a9f50b4f4f26e6527ab583eca",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "29e409e74462be098277d1428e52e22cd782e73a9f50b4f4f26e6527ab583eca",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "object.key-order.ascii",
+      "category": "structure",
+      "inputJson": "{\"b\":2,\"a\":1}",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "b": {
+          "jsonNumberKind": "integerToken",
+          "value": "2",
+          "exact": true
+        },
+        "a": {
+          "jsonNumberKind": "integerToken",
+          "value": "1",
+          "exact": true
+        }
+      },
+      "expectedCanonical": "{\"a\":1,\"b\":2}",
+      "expectedCanonicalSha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "object.key-order.unicode",
+      "category": "structure",
+      "inputJson": "{\"\\ue000\":2,\"\\ud800\\udc00\":1,\"é\":3,\"z\":4,\"A\":5,\"\":6}",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "": {
+          "jsonNumberKind": "integerToken",
+          "value": "2",
+          "exact": true
+        },
+        "𐀀": {
+          "jsonNumberKind": "integerToken",
+          "value": "1",
+          "exact": true
+        },
+        "é": {
+          "jsonNumberKind": "integerToken",
+          "value": "3",
+          "exact": true
+        },
+        "z": {
+          "jsonNumberKind": "integerToken",
+          "value": "4",
+          "exact": true
+        },
+        "A": {
+          "jsonNumberKind": "integerToken",
+          "value": "5",
+          "exact": true
+        },
+        "": {
+          "jsonNumberKind": "integerToken",
+          "value": "6",
+          "exact": true
+        }
+      },
+      "expectedCanonical": "{\"\":6,\"A\":5,\"z\":4,\"é\":3,\"\":2,\"𐀀\":1}",
+      "expectedCanonicalSha256": "1cf51046ca7cb3511ad164750a1acb1355b8e74f26692883802b4f9e976d18f9",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "1cf51046ca7cb3511ad164750a1acb1355b8e74f26692883802b4f9e976d18f9",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "object.duplicate-key.last-wins",
+      "category": "structure",
+      "inputJson": "{\"a\":1,\"a\":2,\"b\":3}",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "a": {
+          "jsonNumberKind": "integerToken",
+          "value": "2",
+          "exact": true
+        },
+        "b": {
+          "jsonNumberKind": "integerToken",
+          "value": "3",
+          "exact": true
+        }
+      },
+      "expectedCanonical": "{\"a\":2,\"b\":3}",
+      "expectedCanonicalSha256": "206f7b5543e6f2ef39bf334988fd7097b725caeed16588cd9d785480f2f0f8f6",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "206f7b5543e6f2ef39bf334988fd7097b725caeed16588cd9d785480f2f0f8f6",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "array.order-preserved",
+      "category": "structure",
+      "inputJson": "[3,1,2,{\"z\":0,\"a\":[true,false,null]}]",
+      "expectedStatus": "accepted",
+      "parsedSemantic": [
+        {
+          "jsonNumberKind": "integerToken",
+          "value": "3",
+          "exact": true
+        },
+        {
+          "jsonNumberKind": "integerToken",
+          "value": "1",
+          "exact": true
+        },
+        {
+          "jsonNumberKind": "integerToken",
+          "value": "2",
+          "exact": true
+        },
+        {
+          "z": {
+            "jsonNumberKind": "integerToken",
+            "value": "0",
+            "exact": true
+          },
+          "a": [
+            true,
+            false,
+            null
+          ]
+        }
+      ],
+      "expectedCanonical": "[3,1,2,{\"a\":[true,false,null],\"z\":0}]",
+      "expectedCanonicalSha256": "e42fc4e330f1842c0660dd9d1e8e090f83f0cf769d447231b9e84efd3ea5fa2d",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "e42fc4e330f1842c0660dd9d1e8e090f83f0cf769d447231b9e84efd3ea5fa2d",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "value.null",
+      "category": "structure",
+      "inputJson": "null",
+      "expectedStatus": "accepted",
+      "parsedSemantic": null,
+      "expectedCanonical": "null",
+      "expectedCanonicalSha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "value.bools",
+      "category": "structure",
+      "inputJson": "[true,false]",
+      "expectedStatus": "accepted",
+      "parsedSemantic": [
+        true,
+        false
+      ],
+      "expectedCanonical": "[true,false]",
+      "expectedCanonicalSha256": "153c9dbcc7025ecd7e50ce6d83f1995233dfc636bc869098e3a8d84288fd938a",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "153c9dbcc7025ecd7e50ce6d83f1995233dfc636bc869098e3a8d84288fd938a",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "object.nested",
+      "category": "structure",
+      "inputJson": "{\"outer\":{\"b\":1.0,\"a\":-0},\"list\":[0,-0.0,1e-6]}",
+      "expectedStatus": "accepted",
+      "parsedSemantic": {
+        "outer": {
+          "b": {
+            "jsonNumberKind": "binary64Token",
+            "binary64Bits": "3ff0000000000000",
+            "valueText": "1.0"
+          },
+          "a": {
+            "jsonNumberKind": "integerToken",
+            "value": "0",
+            "exact": true
+          }
+        },
+        "list": [
+          {
+            "jsonNumberKind": "integerToken",
+            "value": "0",
+            "exact": true
+          },
+          {
+            "jsonNumberKind": "binary64Token",
+            "binary64Bits": "8000000000000000",
+            "valueText": "-0.0"
+          },
+          {
+            "jsonNumberKind": "binary64Token",
+            "binary64Bits": "3eb0c6f7a0b5ed8d",
+            "valueText": "1e-06"
+          }
+        ]
+      },
+      "expectedCanonical": "{\"list\":[0,-0.0,1e-6],\"outer\":{\"a\":-0.0,\"b\":1.0}}",
+      "expectedCanonicalSha256": "d21c3c6406d8905ea8a3f12c75755ee5d2f2f5387cf32214b8f2676ffa3e034b",
+      "expectedDiagnostic": null,
+      "rustCurrent": {
+        "status": "accepted",
+        "canonicalSha256": "d21c3c6406d8905ea8a3f12c75755ee5d2f2f5387cf32214b8f2676ffa3e034b",
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": ""
+    },
+    {
+      "id": "invalid.empty",
+      "category": "invalid",
+      "inputJson": "",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.trailing-comma",
+      "category": "invalid",
+      "inputJson": "{\"a\":1,}",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.missing-colon",
+      "category": "invalid",
+      "inputJson": "{\"a\" 1}",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.comment",
+      "category": "invalid",
+      "inputJson": "{\"a\":1/*x*/}",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.trailing-garbage",
+      "category": "invalid",
+      "inputJson": "1 2",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.nan",
+      "category": "invalid",
+      "inputJson": "NaN",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.infinity",
+      "category": "invalid",
+      "inputJson": "Infinity",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.neg-infinity",
+      "category": "invalid",
+      "inputJson": "-Infinity",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.overflow-1e309",
+      "category": "invalid",
+      "inputJson": "1e309",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.leading-zero",
+      "category": "invalid",
+      "inputJson": "01",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.leading-plus",
+      "category": "invalid",
+      "inputJson": "+1",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.dot-start",
+      "category": "invalid",
+      "inputJson": ".1",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.dot-end",
+      "category": "invalid",
+      "inputJson": "1.",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.unknown-escape",
+      "category": "invalid",
+      "inputJson": "\"\\q\"",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.lone-high-surrogate",
+      "category": "invalid",
+      "inputJson": "\"\\ud800\"",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.lone-low-surrogate",
+      "category": "invalid",
+      "inputJson": "\"\\udc00\"",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.bad-surrogate-pair",
+      "category": "invalid",
+      "inputJson": "\"\\ud800\\ud800\"",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.raw-newline-string",
+      "category": "invalid",
+      "inputJson": "\"a\nb\"",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.huge-integer",
+      "category": "invalid",
+      "inputJson": "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "syntax/profile rejection"
+    },
+    {
+      "id": "invalid.utf8-string",
+      "category": "invalid",
+      "inputJson": null,
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "invalid UTF-8 byte in string",
+      "inputBase64": "Iv8i"
+    },
+    {
+      "id": "invalid.bom-prefix",
+      "category": "invalid",
+      "inputJson": null,
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "UTF-8 BOM is rejected",
+      "inputBase64": "77u/eyJhIjoxfQ=="
+    },
+    {
+      "id": "invalid.utf8-in-object-key",
+      "category": "invalid",
+      "inputJson": null,
+      "expectedStatus": "rejected",
+      "parsedSemantic": null,
+      "expectedCanonical": null,
+      "expectedCanonicalSha256": null,
+      "expectedDiagnostic": "invalid_json",
+      "rustCurrent": {
+        "status": "rejected",
+        "canonicalSha256": null,
+        "matchesExpected": true,
+        "note": ""
+      },
+      "notes": "truncated UTF-8 sequence",
+      "inputBase64": "eyLDIjoxfQ=="
+    }
+  ]
+}

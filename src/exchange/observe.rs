@@ -307,6 +307,57 @@ impl TelemetryAggregate {
     }
 }
 
+/// Contract-safe metric identifier. Valid v1 tokens are preserved; anything
+/// else is normalized to `[A-Za-z0-9._:-]` with a short content hash so two
+/// distinct source names cannot silently collapse into one.
+pub fn exchange_metric_name(name: &str) -> String {
+    if super::is_token(name, 128) {
+        return name.to_string();
+    }
+    let mut normalized = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | ':' | '-') {
+            normalized.push(character);
+        } else if !normalized.ends_with('-') {
+            normalized.push('-');
+        }
+    }
+    let normalized = normalized.trim_matches('-');
+    let digest = crate::fleet::crypto::sha256_hex(name.as_bytes());
+    let suffix = &digest[..8];
+    let prefix: String = normalized.chars().take(128 - suffix.len() - 1).collect();
+    if prefix.is_empty() {
+        format!("metric-{suffix}")
+    } else {
+        format!("{prefix}-{suffix}")
+    }
+}
+
+/// Contract-safe, non-empty ASCII unit token for an exchange document.
+///
+/// Display symbols are not contract units: `Count`, `LoadAverage` and `Text`
+/// render as empty strings in the UI, which is invalid in an exchange
+/// document (units are 1..32 characters).
+pub fn exchange_unit(unit: crate::model::Unit) -> &'static str {
+    use crate::model::Unit;
+    match unit {
+        Unit::Percent => "percent",
+        Unit::Celsius => "celsius",
+        Unit::Hertz => "hertz",
+        Unit::Watts => "watt",
+        Unit::Volts => "volt",
+        Unit::Amperes => "ampere",
+        Unit::Rpm => "rpm",
+        Unit::Bytes => "byte",
+        Unit::BytesPerSecond => "byte_per_second",
+        Unit::Joules => "joule",
+        Unit::Seconds => "second",
+        Unit::Count => "count",
+        Unit::LoadAverage => "load",
+        Unit::Text => "text",
+    }
+}
+
 /// Build a `telemetry_window` document from exact aggregates. Percentiles are
 /// omitted because the inputs do not carry exact percentile data.
 pub fn telemetry_window(
@@ -614,6 +665,45 @@ mod tests {
             document["observationDomain"],
             "virtual_machine_configuration"
         );
+    }
+
+    #[test]
+    fn exchange_metric_names_are_tokens_and_do_not_collide() {
+        assert_eq!(exchange_metric_name("cpu.utilization"), "cpu.utilization");
+        let sensor = exchange_metric_name("acpi_fan@38c2b9fd:sensor.category.fan:Fan 1");
+        assert!(super::super::is_token(&sensor, 128), "{sensor}");
+        assert!(sensor.starts_with("acpi_fan-38c2b9fd"));
+        let other = exchange_metric_name("acpi_fan@38c2b9fd:sensor.category.fan:Fan-1");
+        assert_ne!(sensor, other);
+        let long = exchange_metric_name(&"x".repeat(300));
+        assert!(long.len() <= 128);
+        assert!(super::super::is_token(&long, 128));
+    }
+
+    #[test]
+    fn exchange_units_are_never_empty() {
+        use crate::model::Unit;
+        for unit in [
+            Unit::Percent,
+            Unit::Celsius,
+            Unit::Hertz,
+            Unit::Watts,
+            Unit::Volts,
+            Unit::Amperes,
+            Unit::Rpm,
+            Unit::Bytes,
+            Unit::BytesPerSecond,
+            Unit::Joules,
+            Unit::Seconds,
+            Unit::Count,
+            Unit::LoadAverage,
+            Unit::Text,
+        ] {
+            let token = exchange_unit(unit);
+            assert!(!token.is_empty(), "{unit:?}");
+            assert!(token.len() <= 32, "{unit:?}");
+            assert!(token.is_ascii(), "{unit:?}");
+        }
     }
 
     #[test]

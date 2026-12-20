@@ -129,6 +129,10 @@ pub enum ExchangeCommand {
         /// Number of telemetry samples.
         #[arg(long, default_value_t = 3)]
         count: u32,
+        /// Telemetry metric filter (repeatable, prefix match). Required when
+        /// the selected snapshot exceeds the contract's 128-metric limit.
+        #[arg(long = "metric")]
+        metrics: Vec<String>,
     },
     /// Validate one exchange document against contract v1.
     Validate {
@@ -1109,6 +1113,7 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
             output,
             interval,
             count,
+            metrics,
         } => {
             let document = match kind.as_str() {
                 "platform" => {
@@ -1127,17 +1132,49 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                 }
                 "telemetry" => {
                     let snapshot = take_snapshot(interval, count);
-                    let aggregates: Vec<observe::TelemetryAggregate> =
-                        flatten_snapshot(&snapshot, snapshot.sampled_at_ms)
+                    let flattened = flatten_snapshot(&snapshot, snapshot.sampled_at_ms);
+                    let selected: Vec<_> = if metrics.is_empty() {
+                        flattened
+                    } else {
+                        flattened
                             .into_iter()
-                            .map(|metric| {
-                                observe::TelemetryAggregate::from_points(
-                                    &metric.id,
-                                    metric.unit.symbol(),
-                                    &[(snapshot.sampled_at_ms, metric.value)],
-                                )
+                            .filter(|metric| {
+                                metrics.iter().any(|wanted| {
+                                    metric.id == *wanted || metric.id.starts_with(wanted)
+                                })
                             })
-                            .collect();
+                            .collect()
+                    };
+                    if selected.is_empty() {
+                        eprintln!("exchange export: no metrics matched the selection");
+                        return 2;
+                    }
+                    if selected.len() > 128 {
+                        eprintln!(
+                            "exchange export: {} metrics selected but exchange v1 allows 128; pass --metric <prefix> to narrow the export",
+                            selected.len()
+                        );
+                        return 2;
+                    }
+                    let mut used = std::collections::HashSet::new();
+                    let aggregates: Vec<observe::TelemetryAggregate> = selected
+                        .into_iter()
+                        .map(|metric| {
+                            let mut name = observe::exchange_metric_name(&metric.id);
+                            if !used.insert(name.clone()) {
+                                let digest = hardwarescope::fleet::crypto::sha256_hex(
+                                    format!("{}:{}", metric.id, used.len()).as_bytes(),
+                                );
+                                name = format!("{}-{}", &name[..name.len().min(118)], &digest[..8]);
+                                used.insert(name.clone());
+                            }
+                            observe::TelemetryAggregate::from_points(
+                                &name,
+                                observe::exchange_unit(metric.unit),
+                                &[(snapshot.sampled_at_ms, metric.value)],
+                            )
+                        })
+                        .collect();
                     let started = snapshot
                         .sampled_at_ms
                         .saturating_sub(interval.saturating_mul(count.max(1) as u64));
@@ -1204,11 +1241,10 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                 }
             };
             let text = serde_json::to_string_pretty(&document).unwrap_or_default();
-            if let Err(error) = std::fs::write(&output, text) {
-                eprintln!("exchange export: {error}");
-                return 2;
-            }
-            let outcome = validate_bytes(&std::fs::read(&output).unwrap_or_default());
+            // Validate before publishing. An invalid document is never
+            // written as a successful export, and an existing file is not
+            // replaced by invalid content.
+            let outcome = validate_bytes(text.as_bytes());
             if !outcome.is_valid() {
                 eprintln!(
                     "exchange export: produced document failed validation: {:?}",
@@ -1216,12 +1252,20 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                 );
                 return 2;
             }
+            let temporary = output.with_extension("tmp");
+            if let Err(error) = std::fs::write(&temporary, &text) {
+                eprintln!("exchange export: {error}");
+                return 2;
+            }
+            if let Err(error) = std::fs::rename(&temporary, &output) {
+                let _ = std::fs::remove_file(&temporary);
+                eprintln!("exchange export: {error}");
+                return 2;
+            }
             println!(
                 "wrote {} ({} bytes, sha256 {})",
                 output.display(),
-                std::fs::metadata(&output)
-                    .map(|meta| meta.len())
-                    .unwrap_or(0),
+                text.len(),
                 hardwarescope::exchange::document_digest(&document)
             );
             0

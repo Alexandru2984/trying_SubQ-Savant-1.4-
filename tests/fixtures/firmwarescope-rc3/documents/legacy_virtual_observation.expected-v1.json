@@ -1,0 +1,150 @@
+{
+    "capabilities": {
+        "optional": [
+        ],
+        "required": [
+            "exchange.core",
+            "virtual.laboratory"
+        ]
+    },
+    "contractMinor": 0,
+    "contractVersion": 1,
+    "createdAt": "2026-12-19T00:00:00.000Z",
+    "documentId": "legacy-exp-legacy-synthetic",
+    "documentType": "virtual_laboratory_observation",
+    "observationDomain": "virtual_runtime_observation",
+    "payload": {
+        "acpiTables": [
+            {
+                "checksumValid": true,
+                "length": 244,
+                "signature": "FACP"
+            }
+        ],
+        "applicationSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "durationMs": 1234,
+        "effectiveConfig": {
+            "acceleration": "tcg",
+            "cpuCount": 1,
+            "cpuModel": "qemu64",
+            "display": "none",
+            "machine": "q35",
+            "memoryMiB": 256
+        },
+        "experimentId": "exp-legacy-synthetic",
+        "firmwareCodeSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "legacySource": {
+            "exportedAt": "2026-12-19T00:00:00.000Z",
+            "generatedBy": {
+                "name": "FirmwareScope",
+                "version": "0.8.0"
+            },
+            "guestObserved": {
+                "acpiTables": [
+                    {
+                        "checksumValid": true,
+                        "length": 244,
+                        "signature": "FACP"
+                    }
+                ],
+                "smbios": {
+                    "entryFound": true,
+                    "structures": [
+                        {
+                            "strings": [
+                                "QEMU",
+                                "pc-q35"
+                            ],
+                            "type": 1,
+                            "typeName": "System Information"
+                        }
+                    ]
+                }
+            },
+            "hostMeasurements": {
+                "experimentDurationMs": 1234,
+                "serialBytes": 512
+            },
+            "limitations": [
+                "Legacy synthetic fixture."
+            ],
+            "nvramDiff": {
+                "added": 1,
+                "afterCount": 1,
+                "beforeCount": 0,
+                "modified": 0,
+                "ok": true,
+                "removed": 0,
+                "unchanged": 0
+            },
+            "provenance": {
+                "applicationSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "experimentId": "exp-legacy-synthetic",
+                "firmwareCodeSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "isolatedVirtualMachine": true,
+                "qemuVersion": "10.2.1"
+            },
+            "qmpEvents": [
+            ],
+            "schema": "firmwarescope.lab.hardware-scope-observation.v1",
+            "virtualHardwareConfiguration": {
+                "acceleration": "tcg",
+                "cpuCount": 1,
+                "cpuModel": "qemu64",
+                "display": "none",
+                "machine": "q35",
+                "memoryMiB": 256
+            },
+            "warnings": [
+            ]
+        },
+        "limitations": [
+            "Legacy synthetic fixture."
+        ],
+        "nvramDiff": {
+            "added": 1,
+            "afterCount": 1,
+            "beforeCount": 0,
+            "modified": 0,
+            "ok": true,
+            "removed": 0,
+            "unchanged": 0
+        },
+        "qemuVersion": "10.2.1",
+        "qmpEventNames": [
+        ],
+        "serialBytes": 512,
+        "smbios": {
+            "entryFound": true,
+            "structures": [
+                {
+                    "strings": [
+                        "QEMU",
+                        "pc-q35"
+                    ],
+                    "type": 1,
+                    "typeName": "System Information"
+                }
+            ]
+        },
+        "state": "not_recorded",
+        "warnings": [
+        ]
+    },
+    "producer": {
+        "name": "FirmwareScope",
+        "version": "0.8.0"
+    },
+    "provenance": {
+        "collectedAt": "2026-12-19T00:00:00.000Z",
+        "collectionMethod": "legacy_virtual_observation_conversion",
+        "legacySourceCanonicalSha256": "4289aa231b57cd10c78ab59a0b200b23a5f8f7e4c76fd7c47d172d34ebc3d31b",
+        "legacySourceRawSha256": "4bb4bb7b3368551ff8ec498fb83871202680d220e8edebc2127888dd475e4e3e",
+        "legacySourceSchema": "firmwarescope.lab.hardware-scope-observation.v1",
+        "notes": "Converted from firmwarescope.lab.hardware-scope-observation.v1; original source retained in payload.legacySource.",
+        "sourceId": "exp-legacy-synthetic",
+        "sourceKind": "legacy_virtual_observation",
+        "synthetic": false
+    },
+    "schema": "firmwarescope.hardwarescope.exchange.v1"
+}

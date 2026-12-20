@@ -181,6 +181,51 @@ This is real execution of both applications, not synthetic fixture
 acceptance. It is not a claim about the signed distribution package, which
 remains unavailable in this environment.
 
+## rc.3 conformance and corrected defects
+
+FirmwareScope `1.0.0-rc.3` published a frozen clarification of the exchange
+identity profile. Its conformance material was copied read-only from commit
+`11e605b` into `tests/fixtures/firmwarescope-rc3/` (36 files with a SHA-256
+provenance manifest) and is exercised by
+`tests/firmwarescope_rc3_conformance.rs`.
+
+Implemented corrections:
+
+* **Canonical JSON profile** (`firmwarescope.exchange.canonical-json.v1`):
+  UTF-8 byte key ordering, compact output, exact integer tokens, shortest
+  round-trip binary64 with fixed notation for decimal exponents -5..=15 and
+  scientific otherwise, integral floats keeping `.0`, `-0.0` preserved.
+  `serde_json` now uses `float_roundtrip`, and a pre-parse scan rejects numbers
+  that overflow to infinity or underflow to zero with a non-zero mantissa.
+  Result: **80/80 shared canonical vectors pass**, and **32/32 shared document
+  cases pass** (validity, document type and canonical digest).
+* **Telemetry export**: units are non-empty ASCII contract labels
+  (`count`, `load`, `percent`, `celsius`, ...), metric names are unique
+  contract tokens (sensor names are normalized with a content-hash suffix),
+  and the exporter enforces the 128-metric contract limit with an explicit
+  `--metric` selection instead of silently dropping data. The document is
+  validated **before** it is written; a failed export no longer publishes an
+  invalid file. The corrected 99-metric export was accepted by the real
+  FirmwareScope 1.0.0-rc.2 validator with identical canonical digest
+  `2117acdc6da09708aca220512ed60fa526c1bfe983242db59d460783d0099b51`.
+* **Validator parity**: duplicate metric names, non-token metric names,
+  over-limit telemetry/benchmark metrics, empty unit strings and
+  unsupported document types now produce the contract's diagnostic codes
+  (`duplicate_identifier`, `invalid_identifier`, `collection_too_large`,
+  `invalid_string`, `unsupported_document_type`, `invalid_json`).
+* **Legacy conversion** follows the formal mapping: strict required
+  `exportedAt`, `provenance.experimentId` and `generatedBy.name/version`;
+  `state=not_recorded`; the complete original object preserved at
+  `payload.legacySource`; deterministic `documentId`;
+  `legacySourceSchema`/`legacySourceCanonicalSha256`/`legacySourceRawSha256`
+  provenance; curated projections only when present. The converted fixture
+  digest now matches the shared expected value
+  `952cd360688f6c1e6e8be9bf8a7a9e4fd199e8c0967b7120f73e5166c9b53bfc`.
+
+The historical Qt canonical profile used for FirmwareScope evidence manifests
+and signatures is a separate profile and is not claimed here. FirmwareScope's
+C++ validator remains authoritative.
+
 ## Honest gaps
 
 - The JSON Schema is a projection; the C++ validator is authoritative. This

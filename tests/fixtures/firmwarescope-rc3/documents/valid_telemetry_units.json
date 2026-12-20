@@ -1,0 +1,94 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "telemetry_window",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "conformance-telemetry-units-01",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope conformance fixture",
+    "version": "1.0.0-rc.3"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "telemetry.windows"
+    ],
+    "optional": []
+  },
+  "provenance": {
+    "sourceId": "obs-telemetry-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "id": "telemetry-units-01",
+    "startedAt": "2026-12-19T00:00:00.000Z",
+    "endedAt": "2026-12-19T00:00:01.000Z",
+    "durationMs": 1000,
+    "sampleCount": 5,
+    "missingSamples": 0,
+    "coveragePercent": 100.0,
+    "aggregation": "exact_min_max_mean_from_observed_samples",
+    "units": [
+      "%",
+      "Hz",
+      "count",
+      "load",
+      "°C"
+    ],
+    "metrics": [
+      {
+        "name": "cpu.usage.total",
+        "unit": "%",
+        "min": 0.0,
+        "max": 100.0,
+        "mean": 12.5,
+        "sampleCount": 5
+      },
+      {
+        "name": "cpu.frequency.average",
+        "unit": "Hz",
+        "min": 2400000000.0,
+        "max": 3600000000.0,
+        "mean": 3000000000.0,
+        "sampleCount": 5
+      },
+      {
+        "name": "cpu.load.1",
+        "unit": "load",
+        "min": 0.0,
+        "max": 1.5,
+        "mean": 0.75,
+        "sampleCount": 5
+      },
+      {
+        "name": "gpu.pci:0000:01:00.0.throttle.active",
+        "unit": "count",
+        "min": 0,
+        "max": 0,
+        "mean": 0.0,
+        "sampleCount": 5
+      },
+      {
+        "name": "sensor.edge.temperature",
+        "unit": "°C",
+        "min": 35.0,
+        "max": 61.5,
+        "mean": 48.25,
+        "sampleCount": 5
+      },
+      {
+        "name": "cpu.instructions",
+        "unit": "count",
+        "min": 1000,
+        "max": 2000,
+        "mean": 1500.5,
+        "sampleCount": 5
+      }
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "smbios_observations",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "conformance-smbios-observations",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope conformance fixture",
+    "version": "1.0.0-rc.3"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "smbios.observations"
+    ],
+    "optional": []
+  },
+  "provenance": {
+    "sourceId": "fw-identity-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "structures": [
+      {
+        "type": 0,
+        "typeName": "BIOS Information",
+        "length": 24,
+        "strings": [
+          "FixtureVendor",
+          "1.0"
+        ]
+      },
+      {
+        "type": 1,
+        "typeName": "System Information",
+        "length": 27,
+        "strings": [
+          "FixtureManufacturer",
+          "FixtureProduct"
+        ]
+      }
+    ]
+  }
+}

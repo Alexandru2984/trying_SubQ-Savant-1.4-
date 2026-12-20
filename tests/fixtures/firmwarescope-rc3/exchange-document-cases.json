@@ -1,0 +1,622 @@
+{
+  "schema": "firmwarescope.exchange.conformance-cases.v1",
+  "contract": "firmwarescope.hardwarescope.exchange.v1",
+  "profile": "firmwarescope.exchange.canonical-json.v1",
+  "note": "Golden validation expectations for baseline fixtures and additional conformance documents. Expected results implement the frozen v1 contract plus the documented v1 canonicalization clarification; rustCurrent records observed behavior of the immutable HardwareScope 0.10.0 artifact (source HEAD 428ef9d9a118a1d57a40bbfcdcf1f8fce7858a04, packaged binary SHA-256 762910de5044d3d8c25f8fdca42835804fde38ddb76f7b85d210bad181ee733e) for differential reporting.",
+  "cases": [
+    {
+      "id": "baseline.benchmark_metadata",
+      "file": "../benchmark_metadata.json",
+      "documentType": "benchmark_metadata",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "7f48bef6c78ce14ac5c29b165a63179505b909235aed90aa4c2bb0f43aa9f175",
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "7f48bef6c78ce14ac5c29b165a63179505b909235aed90aa4c2bb0f43aa9f175",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.evidence_references",
+      "file": "../evidence_references.json",
+      "documentType": "evidence_references",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "05853758af5fc3f7555a9f552d11b55fcd908f71ebfaa1f0cd8dd28058c10c63",
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "05853758af5fc3f7555a9f552d11b55fcd908f71ebfaa1f0cd8dd28058c10c63",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.firmware_identity",
+      "file": "../firmware_identity.json",
+      "documentType": "firmware_identity",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "574ba7b48aa42f33afffd7129b151192166e01a903083ad9edf58b34ef6c09df",
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "574ba7b48aa42f33afffd7129b151192166e01a903083ad9edf58b34ef6c09df",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.firmware_revision_observations",
+      "file": "../firmware_revision_observations.json",
+      "documentType": "firmware_revision_observations",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "62cf54f0ae22ae497d2f8b0bf0b9fbb22eaa789d27a0fa33d4e574958eb924ac",
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "62cf54f0ae22ae497d2f8b0bf0b9fbb22eaa789d27a0fa33d4e574958eb924ac",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.hardware_observation",
+      "file": "../hardware_observation.json",
+      "documentType": "platform_inventory",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "a60e0ccfc73e4c7bd7556a1fee0d857009694e94febd1331b4d9489fbb814834",
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "a60e0ccfc73e4c7bd7556a1fee0d857009694e94febd1331b4d9489fbb814834",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.incident_summary",
+      "file": "../incident_summary.json",
+      "documentType": "incident_summary",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "5ef9bf6ed6a32a5bb2d67ce61eb638fd054a32c907df1199667c3c492ab5c589",
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "5ef9bf6ed6a32a5bb2d67ce61eb638fd054a32c907df1199667c3c492ab5c589",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.invalid_bad_timestamp",
+      "file": "../invalid_bad_timestamp.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "invalid_timestamp"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "invalid_timestamp"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.invalid_broken_reference",
+      "file": "../invalid_broken_reference.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "broken_reference"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "broken_reference"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.invalid_domain_mismatch",
+      "file": "../invalid_domain_mismatch.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "domain_mismatch"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "domain_mismatch",
+          "domain_mismatch"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.invalid_duplicate_ids",
+      "file": "../invalid_duplicate_ids.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "duplicate_identifier"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "duplicate_identifier"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.invalid_major_version",
+      "file": "../invalid_major_version.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "unsupported_major_version"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "unsupported_major_version"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.invalid_unknown_required_feature",
+      "file": "../invalid_unknown_required_feature.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "unsupported_feature"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "unsupported_feature"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.legacy_virtual_observation",
+      "file": "../legacy_virtual_observation.json",
+      "documentType": "virtual_laboratory_observation",
+      "expectedValid": true,
+      "expectedFromLegacySchema": true,
+      "expectedCanonicalSha256": "952cd360688f6c1e6e8be9bf8a7a9e4fd199e8c0967b7120f73e5166c9b53bfc",
+      "expectedSourceCanonicalSha256": "4289aa231b57cd10c78ab59a0b200b23a5f8f7e4c76fd7c47d172d34ebc3d31b",
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "d17ef86da1247b8748f2d2076cd490334937105ca86d4ccbca1b106acb06fbc3",
+        "errorCodes": [],
+        "digestMatchesExpected": false,
+        "acceptRejectMatchesExpected": true,
+        "note": "Rust converts legacy input to a different normalized payload/provenance shape; digest differs. C++ formal mapping preserves source under payload.legacySource with source canonical digest in provenance."
+      }
+    },
+    {
+      "id": "baseline.telemetry_window",
+      "file": "../telemetry_window.json",
+      "documentType": "telemetry_window",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "1e97ce44facda78251010dc5ab08c3fbfd7947bbf8da041703f881424a08f125",
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "1e97ce44facda78251010dc5ab08c3fbfd7947bbf8da041703f881424a08f125",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "baseline.virtual_laboratory_observation",
+      "file": "../virtual_laboratory_observation.json",
+      "documentType": "virtual_laboratory_observation",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "44510c942f5364f67be25bb0be75a27c9422c2e9d30a264772f89d66ad106d55",
+      "expectedSourceCanonicalSha256": null,
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "44510c942f5364f67be25bb0be75a27c9422c2e9d30a264772f89d66ad106d55",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.hardwarescope_telemetry_expected_minimal",
+      "file": "documents/hardwarescope_telemetry_expected_minimal.json",
+      "documentType": "telemetry_window",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "cf315d3a7e2e6bbf66bcc78ec5d371f18e02978d296a80fb6added0fdd5567f7",
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "cf315d3a7e2e6bbf66bcc78ec5d371f18e02978d296a80fb6added0fdd5567f7",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.hardwarescope_telemetry_invalid_minimal",
+      "file": "documents/hardwarescope_telemetry_invalid_minimal.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "invalid_string",
+        "invalid_identifier"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "invalid_value",
+          "invalid_value"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.invalid_legacy_bad_generatedby",
+      "file": "documents/invalid_legacy_bad_generatedby.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": true,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "wrong_type"
+      ],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "a6594c3653419bd9fce19771e07bf78527b1b0fb85a81d1ce6393d0f497de687",
+        "errorCodes": [],
+        "digestMatchesExpected": false,
+        "acceptRejectMatchesExpected": false,
+        "note": "Observed external HardwareScope 0.10.0 validator/parser difference; see docs/hardwarescope-contract-handoff-rc3.md."
+      }
+    },
+    {
+      "id": "conformance.invalid_legacy_missing_experiment",
+      "file": "documents/invalid_legacy_missing_experiment.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": true,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "missing_field"
+      ],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "da772f2932376653ad65a5b63bd5b6f64c2cbad3d64e19e1f4b33516cdd7d174",
+        "errorCodes": [],
+        "digestMatchesExpected": false,
+        "acceptRejectMatchesExpected": false,
+        "note": "Observed external HardwareScope 0.10.0 validator/parser difference; see docs/hardwarescope-contract-handoff-rc3.md."
+      }
+    },
+    {
+      "id": "conformance.invalid_legacy_missing_timestamp",
+      "file": "documents/invalid_legacy_missing_timestamp.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": true,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "missing_field"
+      ],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "da23f469be5325d56898c842067b323933fbc33a9f39f90437a7ccbd1575499e",
+        "errorCodes": [],
+        "digestMatchesExpected": false,
+        "acceptRejectMatchesExpected": false,
+        "note": "Observed external HardwareScope 0.10.0 validator/parser difference; see docs/hardwarescope-contract-handoff-rc3.md."
+      }
+    },
+    {
+      "id": "conformance.invalid_lone_surrogate",
+      "file": "documents/invalid_lone_surrogate.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "invalid_json"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "malformed_json"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.invalid_telemetry_duplicate_metric_name",
+      "file": "documents/invalid_telemetry_duplicate_metric_name.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "duplicate_identifier"
+      ],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "50e32d7eea9f955c86dd2b6600cebc1332e358c36143b094af5c05e77c9a156f",
+        "errorCodes": [],
+        "digestMatchesExpected": false,
+        "acceptRejectMatchesExpected": false,
+        "note": "Observed external HardwareScope 0.10.0 validator/parser difference; see docs/hardwarescope-contract-handoff-rc3.md."
+      }
+    },
+    {
+      "id": "conformance.invalid_telemetry_empty_unit",
+      "file": "documents/invalid_telemetry_empty_unit.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "invalid_string"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "invalid_value"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.invalid_telemetry_metric_name",
+      "file": "documents/invalid_telemetry_metric_name.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "invalid_identifier"
+      ],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "a86e99187a8ef6a38595492cd9d47537ca7e971b3a11911f131acb51026dac30",
+        "errorCodes": [],
+        "digestMatchesExpected": false,
+        "acceptRejectMatchesExpected": false,
+        "note": "Observed external HardwareScope 0.10.0 validator/parser difference; see docs/hardwarescope-contract-handoff-rc3.md."
+      }
+    },
+    {
+      "id": "conformance.invalid_telemetry_too_many_metrics",
+      "file": "documents/invalid_telemetry_too_many_metrics.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "collection_too_large"
+      ],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "462d6142b876ea6c452d94402a8b9a98772981884dabb1edce1fa90e23097cd7",
+        "errorCodes": [],
+        "digestMatchesExpected": false,
+        "acceptRejectMatchesExpected": false,
+        "note": "Observed external HardwareScope 0.10.0 validator/parser difference; see docs/hardwarescope-contract-handoff-rc3.md."
+      }
+    },
+    {
+      "id": "conformance.invalid_unsupported_document_type",
+      "file": "documents/invalid_unsupported_document_type.json",
+      "documentType": null,
+      "expectedValid": false,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": null,
+      "expectedErrorCodes": [
+        "unsupported_document_type"
+      ],
+      "rustCurrent": {
+        "valid": false,
+        "digest": null,
+        "errorCodes": [
+          "invalid_value"
+        ],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.legacy_virtual_observation.expected-v1",
+      "file": "documents/legacy_virtual_observation.expected-v1.json",
+      "documentType": "virtual_laboratory_observation",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "952cd360688f6c1e6e8be9bf8a7a9e4fd199e8c0967b7120f73e5166c9b53bfc",
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "952cd360688f6c1e6e8be9bf8a7a9e4fd199e8c0967b7120f73e5166c9b53bfc",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.valid_acpi_observations",
+      "file": "documents/valid_acpi_observations.json",
+      "documentType": "acpi_observations",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "001775bf1f04a98f9ef7abf478c85e41e4e14ce33f9629b86caa273459a16d38",
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "001775bf1f04a98f9ef7abf478c85e41e4e14ce33f9629b86caa273459a16d38",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.valid_numeric_boundaries",
+      "file": "documents/valid_numeric_boundaries.json",
+      "documentType": "firmware_identity",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "fe93a52c7fa06ac99434d0c2c527e1f0ab622d51a85d7c40e040010492274088",
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "fe93a52c7fa06ac99434d0c2c527e1f0ab622d51a85d7c40e040010492274088",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.valid_smbios_observations",
+      "file": "documents/valid_smbios_observations.json",
+      "documentType": "smbios_observations",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "a0bef55c168fe4174d57e94ddf45e2e3f2883fcffbaa79ac32fc44ab6c17d154",
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "a0bef55c168fe4174d57e94ddf45e2e3f2883fcffbaa79ac32fc44ab6c17d154",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.valid_telemetry_units",
+      "file": "documents/valid_telemetry_units.json",
+      "documentType": "telemetry_window",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "fd94b5d460adb3d72492e8524487c0341a76c338d7263dc15d99ae0035c78660",
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "fd94b5d460adb3d72492e8524487c0341a76c338d7263dc15d99ae0035c78660",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    },
+    {
+      "id": "conformance.valid_unicode_metadata",
+      "file": "documents/valid_unicode_metadata.json",
+      "documentType": "firmware_identity",
+      "expectedValid": true,
+      "expectedFromLegacySchema": false,
+      "expectedCanonicalSha256": "2a6388b1aeb4371ec7b9963dd30617ab51945d9ff770cc0f04ccfea13e077e63",
+      "expectedErrorCodes": [],
+      "rustCurrent": {
+        "valid": true,
+        "digest": "2a6388b1aeb4371ec7b9963dd30617ab51945d9ff770cc0f04ccfea13e077e63",
+        "errorCodes": [],
+        "digestMatchesExpected": true,
+        "acceptRejectMatchesExpected": true,
+        "note": ""
+      }
+    }
+  ]
+}

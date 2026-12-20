@@ -47,6 +47,10 @@ database uses an independent schema version.
 - Owner grant verification in the Infrastructure workspace when the grant file and owner public key are explicitly configured: each request is labelled valid, missing, invalid signature, file error or not configured. The collector never sees the grant; no grant is created by the GUI.
 - Documented multi-machine HA acceptance runbook with explicit topology, shared-storage locking requirements, failover procedure, evidence to collect and what a pass would not prove.
 - Firmware-aware deterministic assistant questions: reported firmware revisions overlapping an incident and imported FirmwareScope metadata/hypotheses. Local observations are classified as source-reported, imported documents as not independently verified; imported text remains data, never instructions.
+- Exchange canonical JSON profile `firmwarescope.exchange.canonical-json.v1`: exact integer tokens, shortest round-trip binary64 with fixed/scientific thresholds, UTF-8 key ordering, and rejection of overflow/underflow numeric tokens. 80/80 shared canonical vectors and 32/32 shared document cases pass against the rc.3 conformance material (FirmwareScope commit `11e605b`, recorded hashes).
+- Telemetry export now emits non-empty contract unit labels, unique token metric names and at most 128 metrics (with explicit `--metric` selection), and validates before atomically publishing. The real FirmwareScope validator accepts the corrected export with matching canonical digest.
+- Formal legacy virtual-observation conversion with strict required fields, `state=not_recorded`, preserved `payload.legacySource`, deterministic identity and source digests; the converted fixture digest matches the shared expected value.
+- Validator parity fixes for duplicate/non-token metric names, collection limits, empty unit strings and unsupported document types.
 - Honest grant/status labels in the Infrastructure workspace, derived from the observed benchmark lifecycle: the collector never claims to have seen the owner signature or key.
 
 ## 0.9.0

@@ -84,6 +84,16 @@ impl Diagnostic {
     }
 }
 
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "[{}] {}: {}",
+            self.code, self.field, self.message
+        )
+    }
+}
+
 /// Document types in contract v1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -291,11 +301,23 @@ pub fn validate_bytes(bytes: &[u8]) -> Outcome {
             return outcome;
         }
     };
+    if text.starts_with('\u{feff}') {
+        outcome.errors.push(Diagnostic::error(
+            "invalid_utf8",
+            "$",
+            "UTF-8 BOM is not accepted",
+        ));
+        return outcome;
+    }
+    if let Err(error) = check_number_ranges(text) {
+        outcome.errors.push(error);
+        return outcome;
+    }
     let value: Value = match serde_json::from_str(text) {
         Ok(value) => value,
         Err(error) => {
             outcome.errors.push(Diagnostic::error(
-                "malformed_json",
+                "invalid_json",
                 "$",
                 format!("JSON is malformed: {error}"),
             ));
@@ -454,7 +476,7 @@ fn parse_envelope(value: &Value, outcome: &mut Outcome) -> Option<Envelope> {
         Some(kind) => kind,
         None => {
             outcome.errors.push(Diagnostic::error(
-                "invalid_value",
+                "unsupported_document_type",
                 "documentType",
                 format!("unknown document type {document_type_text:?}"),
             ));
@@ -1189,7 +1211,39 @@ fn validate_telemetry(payload: &Map<String, Value>, outcome: &mut Outcome) {
         outcome,
     );
     optional_string(payload, "aggregation", "payload.aggregation", 128, outcome);
-    string_array(payload.get("units"), "payload.units", 64, 32, outcome);
+    if let Some(units) = payload.get("units") {
+        match units.as_array() {
+            Some(items) => {
+                if items.len() > 64 {
+                    outcome.errors.push(Diagnostic::error(
+                        "collection_too_large",
+                        "payload.units",
+                        "at most 64 units are accepted",
+                    ));
+                }
+                for (index, item) in items.iter().enumerate() {
+                    match item.as_str() {
+                        Some(text) if !text.is_empty() && text.len() <= 32 => {}
+                        Some(_) => outcome.errors.push(Diagnostic::error(
+                            "invalid_string",
+                            format!("payload.units[{index}]"),
+                            "must be 1..=32 characters",
+                        )),
+                        None => outcome.errors.push(Diagnostic::error(
+                            "wrong_type",
+                            format!("payload.units[{index}]"),
+                            "must be a string",
+                        )),
+                    }
+                }
+            }
+            None => outcome.errors.push(Diagnostic::error(
+                "wrong_type",
+                "payload.units",
+                "must be an array",
+            )),
+        }
+    }
     let Some(metrics) = payload.get("metrics").and_then(Value::as_array) else {
         outcome.errors.push(Diagnostic::error(
             "missing_field",
@@ -1198,13 +1252,14 @@ fn validate_telemetry(payload: &Map<String, Value>, outcome: &mut Outcome) {
         ));
         return;
     };
-    if metrics.len() > 512 {
+    if metrics.len() > 128 {
         outcome.errors.push(Diagnostic::error(
-            "too_many_items",
+            "collection_too_large",
             "payload.metrics",
-            "too many metrics",
+            "telemetry metrics exceed the contract limit of 128",
         ));
     }
+    let mut metric_names = BTreeSet::new();
     for (index, metric) in metrics.iter().enumerate() {
         let Some(metric) = metric.as_object() else {
             outcome.errors.push(Diagnostic::error(
@@ -1215,8 +1270,41 @@ fn validate_telemetry(payload: &Map<String, Value>, outcome: &mut Outcome) {
             continue;
         };
         let base = format!("payload.metrics[{index}]");
-        required_string(metric, "name", &format!("{base}.name"), 128, outcome);
-        required_string(metric, "unit", &format!("{base}.unit"), 32, outcome);
+        let name = required_string(metric, "name", &format!("{base}.name"), 128, outcome);
+        if let Some(name) = name {
+            if !is_token(&name, 128) {
+                outcome.errors.push(Diagnostic::error(
+                    "invalid_identifier",
+                    format!("{base}.name"),
+                    "metric name must match [A-Za-z0-9._:-]",
+                ));
+            }
+            if !metric_names.insert(name) {
+                outcome.errors.push(Diagnostic::error(
+                    "duplicate_identifier",
+                    format!("{base}.name"),
+                    "metric names must be unique",
+                ));
+            }
+        }
+        match metric.get("unit") {
+            Some(Value::String(unit)) if !unit.is_empty() && unit.len() <= 32 => {}
+            Some(Value::String(_)) => outcome.errors.push(Diagnostic::error(
+                "invalid_string",
+                format!("{base}.unit"),
+                "must be 1..=32 characters",
+            )),
+            Some(_) => outcome.errors.push(Diagnostic::error(
+                "wrong_type",
+                format!("{base}.unit"),
+                "must be a string",
+            )),
+            None => outcome.errors.push(Diagnostic::error(
+                "missing_field",
+                format!("{base}.unit"),
+                "is required",
+            )),
+        }
         for key in ["min", "max", "mean"] {
             optional_number(metric, key, &format!("{base}.{key}"), outcome);
         }
@@ -1245,11 +1333,11 @@ fn validate_benchmark(payload: &Map<String, Value>, outcome: &mut Outcome) {
         ));
     }
     if let Some(windows) = payload.get("windows").and_then(Value::as_array) {
-        if windows.len() > 256 {
+        if windows.len() > 128 {
             outcome.errors.push(Diagnostic::error(
                 "too_many_items",
                 "payload.windows",
-                "too many windows",
+                "benchmark windows exceed the contract limit of 128",
             ));
         }
         for (index, window) in windows.iter().enumerate() {
@@ -1278,22 +1366,31 @@ fn validate_benchmark(payload: &Map<String, Value>, outcome: &mut Outcome) {
         }
     }
     if let Some(metrics) = payload.get("metrics").and_then(Value::as_array) {
-        if metrics.len() > 512 {
+        if metrics.len() > 128 {
             outcome.errors.push(Diagnostic::error(
                 "too_many_items",
                 "payload.metrics",
-                "too many metrics",
+                "benchmark metrics exceed the contract limit of 128",
             ));
         }
         for (index, metric) in metrics.iter().enumerate() {
             if let Some(metric) = metric.as_object() {
-                required_string(
+                let name = required_string(
                     metric,
                     "name",
                     &format!("payload.metrics[{index}].name"),
                     128,
                     outcome,
                 );
+                if let Some(name) = name
+                    && !is_token(&name, 128)
+                {
+                    outcome.errors.push(Diagnostic::error(
+                        "invalid_identifier",
+                        format!("payload.metrics[{index}].name"),
+                        "metric name must match [A-Za-z0-9._:-]",
+                    ));
+                }
                 required_string(
                     metric,
                     "unit",
@@ -1800,28 +1897,213 @@ pub fn valid_timestamp(value: &str) -> bool {
     }
 }
 
-/// Canonical JSON used for HardwareScope identity digests: object keys are
-/// sorted lexicographically, array order is preserved and no whitespace is
-/// emitted. This is an identity digest format, not a signature format.
+/// Canonical JSON for the Exchange v1 identity profile
+/// (`firmwarescope.exchange.canonical-json.v1`): UTF-8 key order, compact
+/// output, exact integer tokens and shortest round-trip binary64 with fixed
+/// notation for decimal exponents -5..=15.
 pub fn canonical_json(value: &Value) -> Vec<u8> {
-    serde_json::to_vec(&canonical_value(value)).unwrap_or_default()
+    let mut output = String::new();
+    write_canonical(value, &mut output);
+    output.into_bytes()
 }
 
-/// Recursively rebuild a value with sorted object keys.
-pub fn canonical_value(value: &Value) -> Value {
+fn write_canonical(value: &Value, output: &mut String) {
     match value {
+        Value::Null => output.push_str("null"),
+        Value::Bool(true) => output.push_str("true"),
+        Value::Bool(false) => output.push_str("false"),
+        Value::Number(number) => output.push_str(&canonical_number(number)),
+        Value::String(text) => {
+            output.push_str(&serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into()));
+        }
+        Value::Array(items) => {
+            output.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                write_canonical(item, output);
+            }
+            output.push(']');
+        }
         Value::Object(object) => {
             let mut entries: Vec<(&String, &Value)> = object.iter().collect();
             entries.sort_by(|left, right| left.0.cmp(right.0));
-            let mut sorted = Map::new();
-            for (key, item) in entries {
-                sorted.insert(key.clone(), canonical_value(item));
+            output.push('{');
+            for (index, (key, item)) in entries.into_iter().enumerate() {
+                if index > 0 {
+                    output.push(',');
+                }
+                output.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".into()));
+                output.push(':');
+                write_canonical(item, output);
             }
-            Value::Object(sorted)
+            output.push('}');
         }
-        Value::Array(items) => Value::Array(items.iter().map(canonical_value).collect()),
-        other => other.clone(),
     }
+}
+
+fn canonical_number(number: &serde_json::Number) -> String {
+    if number.is_u64() || number.is_i64() {
+        return number.to_string();
+    }
+    format_binary64(number.as_f64().unwrap_or(0.0))
+}
+
+/// Shortest round-trip binary64 text using the Exchange v1 formatting rules.
+pub fn format_binary64(value: f64) -> String {
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0.0".to_string()
+        } else {
+            "0.0".to_string()
+        };
+    }
+    if !value.is_finite() {
+        // Exchange documents reject non-finite numbers; this fallback keeps
+        // the function total for internal use.
+        return "null".to_string();
+    }
+    let scientific = format!("{value:e}");
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .unwrap_or((scientific.as_str(), "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let negative = mantissa.starts_with('-');
+    let mantissa = mantissa.trim_start_matches('-');
+    let digits: String = mantissa
+        .chars()
+        .filter(|character| *character != '.')
+        .collect();
+    let digits = digits.trim_end_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    let mut output = String::new();
+    if negative {
+        output.push('-');
+    }
+    if (-5..=15).contains(&exponent) {
+        let point = exponent + 1;
+        if point <= 0 {
+            output.push_str("0.");
+            for _ in 0..(-point) {
+                output.push('0');
+            }
+            output.push_str(digits);
+        } else if point as usize >= digits.len() {
+            output.push_str(digits);
+            for _ in 0..(point as usize - digits.len()) {
+                output.push('0');
+            }
+            output.push_str(".0");
+        } else {
+            output.push_str(&digits[..point as usize]);
+            output.push('.');
+            output.push_str(&digits[point as usize..]);
+        }
+    } else {
+        let mut characters = digits.chars();
+        output.push(characters.next().unwrap_or('0'));
+        let rest: String = characters.collect();
+        if !rest.is_empty() {
+            output.push('.');
+            output.push_str(&rest);
+        }
+        output.push('e');
+        if exponent >= 0 {
+            output.push('+');
+        }
+        output.push_str(&exponent.to_string());
+    }
+    output
+}
+
+/// Reject numeric tokens that overflow to infinity or underflow to zero when
+/// the mantissa is non-zero. Both would silently change a value.
+pub fn check_number_ranges(text: &str) -> Result<(), Diagnostic> {
+    let bytes = text.as_bytes();
+    let mut index = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'"' => {
+                in_string = true;
+                index += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = index;
+                index += 1;
+                while index < bytes.len()
+                    && matches!(bytes[index], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                {
+                    index += 1;
+                }
+                let token = &text[start..index];
+                let value: f64 = token.parse().unwrap_or(0.0);
+                if !value.is_finite() {
+                    return Err(Diagnostic::error(
+                        "number_out_of_range",
+                        "$",
+                        format!("number {token:?} overflows binary64"),
+                    ));
+                }
+                let mantissa = token.split(['e', 'E']).next().unwrap_or(token);
+                let non_zero = mantissa.bytes().any(|digit| matches!(digit, b'1'..=b'9'));
+                if value == 0.0 && non_zero {
+                    return Err(Diagnostic::error(
+                        "number_out_of_range",
+                        "$",
+                        format!("number {token:?} underflows binary64"),
+                    ));
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Parse one JSON value under the Exchange v1 bounds and return its canonical
+/// bytes. Used by conformance tests and by document identity checks.
+pub fn canonical_exchange_json(bytes: &[u8]) -> Result<Vec<u8>, Diagnostic> {
+    if bytes.len() > MAX_BYTES {
+        return Err(Diagnostic::error(
+            "too_large",
+            "$",
+            "document exceeds 16 MiB",
+        ));
+    }
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Diagnostic::error("invalid_utf8", "$", "document is not UTF-8"))?;
+    if text.starts_with('\u{feff}') {
+        return Err(Diagnostic::error(
+            "invalid_utf8",
+            "$",
+            "UTF-8 BOM is not accepted",
+        ));
+    }
+    check_number_ranges(text)?;
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| Diagnostic::error("invalid_json", "$", error.to_string()))?;
+    let mut nodes = 0usize;
+    let mut errors = Vec::new();
+    check_bounds(&value, "$", 0, &mut nodes, &mut errors);
+    if let Some(error) = errors.into_iter().next() {
+        return Err(error);
+    }
+    Ok(canonical_json(&value))
 }
 
 /// Result of converting a legacy virtual observation.
@@ -1847,8 +2129,18 @@ pub fn convert_legacy_bytes(bytes: &[u8]) -> Result<LegacyConversion, Diagnostic
             "document exceeds 16 MiB",
         ));
     }
-    let value: Value = serde_json::from_slice(bytes)
-        .map_err(|error| Diagnostic::error("malformed_json", "$", error.to_string()))?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| Diagnostic::error("invalid_utf8", "$", "document is not UTF-8"))?;
+    if text.starts_with('\u{feff}') {
+        return Err(Diagnostic::error(
+            "invalid_utf8",
+            "$",
+            "UTF-8 BOM is not accepted",
+        ));
+    }
+    check_number_ranges(text)?;
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| Diagnostic::error("invalid_json", "$", error.to_string()))?;
     let mut nodes = 0;
     let mut errors = Vec::new();
     check_bounds(&value, "$", 0, &mut nodes, &mut errors);
@@ -1865,65 +2157,248 @@ pub fn convert_legacy_bytes(bytes: &[u8]) -> Result<LegacyConversion, Diagnostic
             "not a legacy HardwareScope observation",
         ));
     }
+    // Required legacy fields: missing values are rejected, never defaulted.
     let exported_at = object
         .get("exportedAt")
         .and_then(Value::as_str)
-        .filter(|value| valid_timestamp(value))
-        .unwrap_or("1970-01-01T00:00:00.000Z")
-        .to_string();
-    let provenance = object.get("provenance").and_then(Value::as_object);
+        .ok_or_else(|| Diagnostic::error("missing_field", "exportedAt", "is required"))?;
+    if !valid_timestamp(exported_at) {
+        return Err(Diagnostic::error(
+            "invalid_timestamp",
+            "exportedAt",
+            "must be strict UTC ISO-8601 ending in Z",
+        ));
+    }
+    let provenance = match object.get("provenance") {
+        None => {
+            return Err(Diagnostic::error(
+                "missing_field",
+                "provenance",
+                "is required",
+            ));
+        }
+        Some(value) => value
+            .as_object()
+            .ok_or_else(|| Diagnostic::error("wrong_type", "provenance", "must be an object"))?,
+    };
     let experiment_id = provenance
-        .and_then(|value| value.get("experimentId"))
+        .get("experimentId")
         .and_then(Value::as_str)
-        .unwrap_or("legacy-experiment")
-        .to_string();
-    let document_id = format!("legacy-{}", sanitize_identifier(&experiment_id));
-    let generated_by = object.get("generatedBy").and_then(Value::as_object);
-    let producer = json!({
-        "name": generated_by.and_then(|value| value.get("name")).and_then(Value::as_str).unwrap_or("FirmwareScope"),
-        "version": generated_by.and_then(|value| value.get("version")).and_then(Value::as_str).unwrap_or("unknown"),
-    });
-    let configuration = object
-        .get("virtualHardwareConfiguration")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let guest = object.get("guestObserved").cloned().unwrap_or(Value::Null);
-    let measurements = object
-        .get("hostMeasurements")
-        .cloned()
-        .unwrap_or(Value::Null);
-    let nvram = object.get("nvramDiff").cloned().unwrap_or(Value::Null);
-    let qmp = object
-        .get("qmpEvents")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
-    let warnings = object.get("warnings").cloned().unwrap_or_else(|| json!([]));
-    let limitations = object
-        .get("limitations")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
+        .filter(|value| is_token(value, 128))
+        .ok_or_else(|| {
+            Diagnostic::error(
+                "missing_field",
+                "provenance.experimentId",
+                "a valid experiment identifier is required",
+            )
+        })?;
+    let generated_by = match object.get("generatedBy") {
+        None => {
+            return Err(Diagnostic::error(
+                "missing_field",
+                "generatedBy",
+                "is required",
+            ));
+        }
+        Some(value) => value
+            .as_object()
+            .ok_or_else(|| Diagnostic::error("wrong_type", "generatedBy", "must be an object"))?,
+    };
+    let producer_name = generated_by
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .ok_or_else(|| Diagnostic::error("missing_field", "generatedBy.name", "is required"))?;
+    let producer_version = generated_by
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty() && value.len() <= 64)
+        .ok_or_else(|| Diagnostic::error("missing_field", "generatedBy.version", "is required"))?;
 
-    let payload = json!({
-        "experimentId": experiment_id,
-        "state": "imported",
-        "firmwareCodeSha256": provenance.and_then(|value| value.get("firmwareCodeSha256")).cloned().unwrap_or(Value::Null),
-        "applicationSha256": provenance.and_then(|value| value.get("applicationSha256")).cloned().unwrap_or(Value::Null),
-        "qemuVersion": provenance.and_then(|value| value.get("qemuVersion")).cloned().unwrap_or(Value::Null),
-        "durationMs": measurements.get("experimentDurationMs").cloned().unwrap_or(Value::Null),
-        "serialBytes": measurements.get("serialBytes").cloned().unwrap_or(Value::Null),
-        "processCleanedUp": true,
-        "markersFound": [],
-        "markersMissing": [],
-        "phases": [],
-        "acpiTables": guest.get("acpiTables").cloned().unwrap_or_else(|| json!([])),
-        "smbios": guest.get("smbios").cloned().unwrap_or(Value::Null),
-        "effectiveConfig": configuration,
-        "nvramDiff": nvram,
-        "qmpEventNames": qmp,
-        "warnings": warnings,
-        "limitations": limitations,
-    });
-    let document = json!({
+    // Optional fields must have the documented JSON types.
+    for key in [
+        "hostMeasurements",
+        "guestObserved",
+        "virtualHardwareConfiguration",
+        "nvramDiff",
+        "staticObservations",
+        "comparison",
+        "staticRuntimeCorrelation",
+        "integrity",
+        "redaction",
+    ] {
+        if let Some(value) = object.get(key)
+            && !value.is_object()
+        {
+            return Err(Diagnostic::error("wrong_type", key, "must be an object"));
+        }
+    }
+    if let Some(events) = object.get("qmpEvents") {
+        let Some(events) = events.as_array() else {
+            return Err(Diagnostic::error(
+                "wrong_type",
+                "qmpEvents",
+                "must be an array",
+            ));
+        };
+        if events.len() > 1024 {
+            return Err(Diagnostic::error(
+                "collection_too_large",
+                "qmpEvents",
+                "too many events",
+            ));
+        }
+        for event in events {
+            let valid = match event {
+                Value::String(text) => !text.is_empty() && text.len() <= 256,
+                Value::Object(map) => map
+                    .get("event")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| !text.is_empty() && text.len() <= 256),
+                _ => false,
+            };
+            if !valid {
+                return Err(Diagnostic::error(
+                    "invalid_value",
+                    "qmpEvents",
+                    "entries must be strings or objects with an event name",
+                ));
+            }
+        }
+    }
+    for key in ["warnings", "limitations"] {
+        if let Some(items) = object.get(key) {
+            let Some(items) = items.as_array() else {
+                return Err(Diagnostic::error("wrong_type", key, "must be an array"));
+            };
+            if items.len() > 256
+                || items
+                    .iter()
+                    .any(|item| item.as_str().is_none_or(|text| text.len() > 1024))
+            {
+                return Err(Diagnostic::error(
+                    "invalid_value",
+                    key,
+                    "invalid string list",
+                ));
+            }
+        }
+    }
+    for (key, value) in [
+        ("firmwareCodeSha256", provenance.get("firmwareCodeSha256")),
+        ("applicationSha256", provenance.get("applicationSha256")),
+    ] {
+        if let Some(value) = value {
+            let valid = value.as_str().is_some_and(|text| {
+                text.len() == 64
+                    && text
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            });
+            if !valid {
+                return Err(Diagnostic::error(
+                    "invalid_sha256",
+                    format!("provenance.{key}"),
+                    "must be lowercase 64-hex",
+                ));
+            }
+        }
+    }
+    if let Some(measurements) = object.get("hostMeasurements").and_then(Value::as_object) {
+        for (key, value) in measurements {
+            if let Value::Number(number) = value {
+                let Some(number) = number.as_f64() else {
+                    return Err(Diagnostic::error(
+                        "invalid_value",
+                        key,
+                        "must be a finite number",
+                    ));
+                };
+                if !number.is_finite() || number.abs() > 1e15 {
+                    return Err(Diagnostic::error(
+                        "invalid_value",
+                        format!("hostMeasurements.{key}"),
+                        "must be finite and in range",
+                    ));
+                }
+            }
+        }
+    }
+
+    let document_id = format!(
+        "legacy-{}",
+        experiment_id.chars().take(121).collect::<String>()
+    );
+    let source_canonical = canonical_json(&value);
+    let source_canonical_sha256 = crate::fleet::crypto::sha256_hex(&source_canonical);
+    let source_raw_sha256 = crate::fleet::crypto::sha256_hex(bytes);
+
+    let mut payload = Map::new();
+    payload.insert("experimentId".into(), json!(experiment_id));
+    payload.insert("state".into(), json!("not_recorded"));
+    payload.insert("legacySource".into(), value.clone());
+    for (target, source) in [
+        ("firmwareCodeSha256", provenance.get("firmwareCodeSha256")),
+        ("applicationSha256", provenance.get("applicationSha256")),
+        ("qemuVersion", provenance.get("qemuVersion")),
+    ] {
+        if let Some(value) = source {
+            payload.insert(target.into(), value.clone());
+        }
+    }
+    let measurements = object.get("hostMeasurements").and_then(Value::as_object);
+    for (target, source) in [
+        ("durationMs", "experimentDurationMs"),
+        ("preparationMs", "preparationMs"),
+        ("qemuStartupMs", "qemuStartupMs"),
+        ("timeToFirstMarkerMs", "timeToFirstMarkerMs"),
+        ("serialBytes", "serialBytes"),
+        ("qemuExitCode", "qemuExitCode"),
+    ] {
+        if let Some(value) = measurements.and_then(|map| map.get(source)) {
+            payload.insert(target.into(), value.clone());
+        }
+    }
+    let guest = object.get("guestObserved").and_then(Value::as_object);
+    for (target, source) in [
+        ("markersFound", "markersFound"),
+        ("markersMissing", "markersMissing"),
+        ("acpiTables", "acpiTables"),
+        ("smbios", "smbios"),
+        ("phases", "phases"),
+    ] {
+        if let Some(value) = object
+            .get(source)
+            .or_else(|| guest.and_then(|map| map.get(source)))
+        {
+            payload.insert(target.into(), value.clone());
+        }
+    }
+    if let Some(value) = object.get("virtualHardwareConfiguration") {
+        payload.insert("effectiveConfig".into(), value.clone());
+    }
+    if let Some(value) = object.get("nvramDiff") {
+        payload.insert("nvramDiff".into(), value.clone());
+    }
+    if let Some(events) = object.get("qmpEvents").and_then(Value::as_array) {
+        let names: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                Value::String(text) => Some(text.clone()),
+                Value::Object(map) => map.get("event").and_then(Value::as_str).map(str::to_string),
+                _ => None,
+            })
+            .take(128)
+            .collect();
+        payload.insert("qmpEventNames".into(), json!(names));
+    }
+    for key in ["warnings", "limitations"] {
+        if let Some(value) = object.get(key) {
+            payload.insert(key.into(), value.clone());
+        }
+    }
+
+    let mut document = json!({
         "schema": SCHEMA,
         "contractVersion": CONTRACT_VERSION,
         "contractMinor": CONTRACT_MINOR,
@@ -1931,7 +2406,7 @@ pub fn convert_legacy_bytes(bytes: &[u8]) -> Result<LegacyConversion, Diagnostic
         "observationDomain": ObservationDomain::VirtualRuntimeObservation.as_str(),
         "documentId": document_id,
         "createdAt": exported_at,
-        "producer": producer,
+        "producer": {"name": producer_name, "version": producer_version},
         "capabilities": {
             "required": ["exchange.core", DocumentType::VirtualLaboratoryObservation.feature()],
             "optional": []
@@ -1941,34 +2416,32 @@ pub fn convert_legacy_bytes(bytes: &[u8]) -> Result<LegacyConversion, Diagnostic
             "sourceKind": "legacy_virtual_observation",
             "collectionMethod": "legacy_virtual_observation_conversion",
             "collectedAt": exported_at,
-            "synthetic": true,
-            "notes": "Converted from firmwarescope.lab.hardware-scope-observation.v1; virtual laboratory data only."
+            "synthetic": false,
+            "notes": "Converted from firmwarescope.lab.hardware-scope-observation.v1; original source retained in payload.legacySource.",
+            "legacySourceSchema": LEGACY_SCHEMA,
+            "legacySourceCanonicalSha256": source_canonical_sha256,
+            "legacySourceRawSha256": source_raw_sha256,
         },
-        "payload": payload
+        "payload": Value::Object(payload)
     });
-    Ok(LegacyConversion {
-        original_sha256: crate::fleet::crypto::sha256_hex(bytes),
-        document,
-    })
-}
-
-fn sanitize_identifier(value: &str) -> String {
-    let sanitized: String = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | ':' | '-') {
-                character
-            } else {
-                '-'
+    if let Some(map) = document.as_object_mut() {
+        for key in ["integrity", "redaction"] {
+            if let Some(value) = object.get(key) {
+                map.insert(key.into(), value.clone());
             }
-        })
-        .collect();
-    let sanitized = if sanitized.is_empty() {
-        "legacy".to_string()
-    } else {
-        sanitized
-    };
-    sanitized.chars().take(100).collect()
+        }
+    }
+    // The converted envelope must itself satisfy the normal v1 validator.
+    let converted = serde_json::to_vec(&document)
+        .map_err(|error| Diagnostic::error("invalid_json", "$", error.to_string()))?;
+    let outcome = validate_bytes(&converted);
+    if let Some(error) = outcome.errors.into_iter().next() {
+        return Err(error);
+    }
+    Ok(LegacyConversion {
+        document,
+        original_sha256: source_raw_sha256,
+    })
 }
 
 /// SHA-256 identity digest of a document. This is not a signature.

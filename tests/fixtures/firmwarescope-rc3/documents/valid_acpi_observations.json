@@ -1,0 +1,43 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "documentType": "acpi_observations",
+  "observationDomain": "synthetic_fixture",
+  "documentId": "conformance-acpi-observations",
+  "createdAt": "2026-12-19T00:00:00.000Z",
+  "producer": {
+    "name": "FirmwareScope conformance fixture",
+    "version": "1.0.0-rc.3"
+  },
+  "capabilities": {
+    "required": [
+      "exchange.core",
+      "acpi.observations"
+    ],
+    "optional": []
+  },
+  "provenance": {
+    "sourceId": "fw-identity-synthetic-01",
+    "sourceKind": "synthetic_fixture",
+    "collectionMethod": "deterministic_test_fixture",
+    "collectedAt": "2026-12-19T00:00:00.000Z",
+    "synthetic": true
+  },
+  "payload": {
+    "tables": [
+      {
+        "signature": "FACP",
+        "length": 244,
+        "checksumValid": true,
+        "source": "conformance_fixture"
+      },
+      {
+        "signature": "APIC",
+        "length": 120,
+        "checksumValid": true,
+        "source": "conformance_fixture"
+      }
+    ]
+  }
+}

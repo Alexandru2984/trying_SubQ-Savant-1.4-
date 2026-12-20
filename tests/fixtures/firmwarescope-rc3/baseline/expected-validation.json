@@ -1,0 +1,24 @@
+{
+  "schema": "firmwarescope.hardwarescope.exchange.expected-validation.v1",
+  "contract": "firmwarescope.hardwarescope.exchange.v1",
+  "contractVersion": 1,
+  "contractMinor": 0,
+  "note": "Golden validation expectations for the synthetic metadata-only fixtures. These are not live HardwareScope Rust application artifacts and do not substitute for a real cross-application round trip.",
+  "cases": [
+    { "file": "benchmark_metadata.json", "valid": true, "documentType": "benchmark_metadata", "fromLegacySchema": false },
+    { "file": "evidence_references.json", "valid": true, "documentType": "evidence_references", "fromLegacySchema": false },
+    { "file": "firmware_identity.json", "valid": true, "documentType": "firmware_identity", "fromLegacySchema": false },
+    { "file": "firmware_revision_observations.json", "valid": true, "documentType": "firmware_revision_observations", "fromLegacySchema": false },
+    { "file": "hardware_observation.json", "valid": true, "documentType": "platform_inventory", "fromLegacySchema": false },
+    { "file": "incident_summary.json", "valid": true, "documentType": "incident_summary", "fromLegacySchema": false },
+    { "file": "telemetry_window.json", "valid": true, "documentType": "telemetry_window", "fromLegacySchema": false },
+    { "file": "virtual_laboratory_observation.json", "valid": true, "documentType": "virtual_laboratory_observation", "fromLegacySchema": false },
+    { "file": "legacy_virtual_observation.json", "valid": true, "documentType": "virtual_laboratory_observation", "fromLegacySchema": true },
+    { "file": "invalid_major_version.json", "valid": false, "diagnosticCode": "unsupported_major_version" },
+    { "file": "invalid_bad_timestamp.json", "valid": false, "diagnosticCode": "invalid_timestamp" },
+    { "file": "invalid_broken_reference.json", "valid": false, "diagnosticCode": "broken_reference" },
+    { "file": "invalid_domain_mismatch.json", "valid": false, "diagnosticCode": "domain_mismatch" },
+    { "file": "invalid_unknown_required_feature.json", "valid": false, "diagnosticCode": "unsupported_feature" },
+    { "file": "invalid_duplicate_ids.json", "valid": false, "diagnosticCode": "duplicate_identifier" }
+  ]
+}
