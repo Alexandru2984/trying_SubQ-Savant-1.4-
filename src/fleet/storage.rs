@@ -1241,7 +1241,7 @@ impl FleetStorage {
 
     /// Apply retention to samples, events and batches.
     pub fn apply_retention(&self, days: u32, now: u64) -> Result<usize, FleetStorageError> {
-        let cutoff = now.saturating_sub(days as u64 * 24 * 60 * 60 * 1000) as i64;
+        let cutoff = now.saturating_sub(days.max(1) as u64 * 24 * 60 * 60 * 1000) as i64;
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         let mut removed = 0;

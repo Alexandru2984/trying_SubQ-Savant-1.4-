@@ -408,7 +408,8 @@ impl Storage {
         &self.path
     }
 
-    fn schema_version(&self) -> Result<u32, StorageError> {
+    /// Current `PRAGMA user_version` of the opened database.
+    pub fn schema_version(&self) -> Result<u32, StorageError> {
         Ok(self
             .connection
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?
@@ -457,12 +458,16 @@ impl Storage {
             transaction.commit()?;
         }
         if version < 2 {
-            // Metric/time-range queries for historical analysis.
-            self.connection.execute_batch(
+            // Metric/time-range queries for historical analysis. Transactional
+            // like every other step so an interruption cannot leave an index
+            // without its version marker.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
                 "CREATE INDEX IF NOT EXISTS samples_session_metric_time
                      ON samples (session_id, metric_id, timestamp_ms);
                  PRAGMA user_version = 2;",
             )?;
+            transaction.commit()?;
         }
         if version < 3 {
             // The explicit index duplicated the PRIMARY KEY index
@@ -806,12 +811,16 @@ impl Storage {
 
     /// Mark sessions left active by a previous crash as interrupted.
     ///
+    /// The end time is deliberately left unknown (`NULL`): the process cannot
+    /// know when the crashed recording actually stopped, and inventing
+    /// `started_at_ms` would fabricate a zero-length session.
+    ///
     /// This must only be called by the process that owns the application
     /// profile, after acquiring the profile lock, so that a concurrent reader
     /// or exporter can never change a live recording's lifecycle.
     pub fn recover_interrupted_sessions(&mut self) -> Result<usize, StorageError> {
         Ok(self.connection.execute(
-            "UPDATE sessions SET status = 'interrupted', ended_at_ms = COALESCE(ended_at_ms, started_at_ms) WHERE status = 'active'",
+            "UPDATE sessions SET status = 'interrupted' WHERE status = 'active'",
             [],
         )?)
     }
@@ -1007,8 +1016,12 @@ impl Storage {
     }
 
     /// Delete sessions (and cascade their samples) older than the retention.
+    ///
+    /// The window is clamped to at least one day, exactly like
+    /// [`Storage::retention_preview`], so a zero or bogus value can never
+    /// delete every finished session while the preview shows none.
     pub fn apply_retention(&mut self, days: u32, now_ms: u64) -> Result<usize, StorageError> {
-        let cutoff = now_ms.saturating_sub(days as u64 * 86_400_000);
+        let cutoff = now_ms.saturating_sub(days.max(1) as u64 * 86_400_000);
         let deleted = self.connection.execute(
             "DELETE FROM sessions WHERE started_at_ms < ?1 AND status != 'active'",
             [cutoff as i64],
@@ -3506,12 +3519,54 @@ mod tests {
         }
         let mut owner = Storage::open(&path).unwrap();
         assert_eq!(owner.recover_interrupted_sessions().unwrap(), 1);
-        assert_eq!(
-            owner.sessions().unwrap()[0].status,
-            SessionStatus::Interrupted
-        );
+        let sessions = owner.sessions().unwrap();
+        assert_eq!(sessions[0].status, SessionStatus::Interrupted);
+        // The true end time is unknown after a crash; it must not be invented.
+        assert_eq!(sessions[0].ended_at_ms, None);
         // Recovery is idempotent.
         assert_eq!(owner.recover_interrupted_sessions().unwrap(), 0);
+    }
+
+    #[test]
+    fn failed_migration_does_not_advance_the_schema_version_and_can_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.sqlite3");
+        {
+            let connection = Connection::open(&path).unwrap();
+            // A plausible legacy file whose `samples` table is missing.
+            connection
+                .execute_batch(
+                    "PRAGMA user_version = 1;
+                     CREATE TABLE sessions (id INTEGER PRIMARY KEY);",
+                )
+                .unwrap();
+        }
+        let error = Storage::open(&path).err().expect("migration must fail");
+        assert!(!error.to_string().is_empty());
+        {
+            let connection = Connection::open(&path).unwrap();
+            let version: i64 = connection
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, 1, "a failed step must not advance the version");
+        }
+        // Repair the missing table and reopen: migrations resume from v1.
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE samples (
+                         session_id INTEGER NOT NULL,
+                         metric_id TEXT NOT NULL,
+                         timestamp_ms INTEGER NOT NULL,
+                         value REAL,
+                         PRIMARY KEY (session_id, metric_id, timestamp_ms)
+                     );",
+                )
+                .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(storage.schema_version().unwrap(), SCHEMA_VERSION);
     }
 
     #[test]
@@ -3744,6 +3799,33 @@ mod tests {
             "the bounded queue must report overflow: {status:?}"
         );
         assert_eq!(status.samples_written + status.batches_dropped, submitted);
+    }
+
+    #[test]
+    fn zero_day_retention_is_clamped_and_matches_the_preview() {
+        let mut storage = Storage::in_memory().unwrap();
+        let now = 10_000_000_000u64;
+        let recent = storage
+            .start_session("recent", now - 3_600_000, 1000)
+            .unwrap();
+        storage
+            .finish_session(recent, SessionStatus::Completed, now - 3_500_000)
+            .unwrap();
+        let old = storage.start_session("old", 1_000, 1000).unwrap();
+        storage
+            .finish_session(old, SessionStatus::Completed, 2_000)
+            .unwrap();
+
+        // A zero/bogus window behaves like one day everywhere: the one-hour-old
+        // session is not eligible, so preview and deletion agree.
+        let preview = storage.retention_preview(0, now).unwrap();
+        assert_eq!(preview.sessions.len(), 1);
+        assert_eq!(preview.sessions[0].label, "old");
+        let deleted = storage.apply_retention(0, now).unwrap();
+        assert_eq!(deleted, 1);
+        let remaining = storage.sessions().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].label, "recent");
     }
 
     #[test]
