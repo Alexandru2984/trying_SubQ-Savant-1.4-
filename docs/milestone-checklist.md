@@ -1,13 +1,13 @@
 # Milestone checklist
 
-Current milestone: **HardwareScope 0.9.0** (Distributed Infrastructure Monitoring).
-Baseline: verified 0.8.0 at `76c00a2` (612 tests).
+Current milestone: **HardwareScope 0.10.0** (Unified Hardware and Firmware Intelligence).
+Baseline: verified 0.9.0 at `52581e1` (743 tests).
 
 ## Project state
 
 | Item | Value |
 | --- | --- |
-| Version | `0.9.0` (`Cargo.toml`, `Cargo.lock`) |
+| Version | `0.10.0` (`Cargo.toml`, `Cargo.lock`) |
 | Telemetry protocol | `1` |
 | Collector schema | `fleet.db` version `2` |
 | Desktop history schema | `11` (v9 firmware intelligence, v10 campaigns, v11 hypotheses; migrations preserve data) |

@@ -1,6 +1,6 @@
 [package]
 name = "hardwarescope"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 rust-version = "1.100"
 description = "Native hardware monitoring, diagnostics, benchmarking and incident investigation for Linux"
@@ -27,7 +27,7 @@ name = "hardwarescope-collector"
 path = "src/bin/hardwarescope-collector.rs"
 
 [dependencies]
-anyhow = "1.0.105"
+anyhow = { version = "1.0.105", optional = true }
 clap = { version = "4.6.10", features = ["derive"] }
 csv = "1.4.0"
 directories = "6.0.0"
@@ -49,8 +49,8 @@ serde_json = "1.0.157"
 sha2 = "0.11.3"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system", "disk", "network"] }
 thiserror = "2.0.21"
-tracing = "0.1.45"
-tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tracing = { version = "0.1.45", optional = true }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"], optional = true }
 zstd = "0.14.5"
 
 wgpu = { version = "31", optional = true, default-features = false, features = ["vulkan", "wgsl"] }
@@ -73,6 +73,6 @@ inherits = "release"
 default = ["desktop"]
 # GPUI desktop application. Headless agent and collector builds use
 # `--no-default-features` so no rendering stack is compiled for servers.
-desktop = ["dep:gpui", "dep:gpui_platform", "dep:ksni"]
+desktop = ["dep:gpui", "dep:gpui_platform", "dep:ksni", "dep:anyhow", "dep:tracing", "dep:tracing-subscriber"]
 # Optional GPU compute correctness fixture (never enabled in mandatory CI).
 gpu-compute = ["dep:wgpu", "dep:pollster"]

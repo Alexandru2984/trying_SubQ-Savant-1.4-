@@ -4,8 +4,7 @@
 
 - Target: **HardwareScope 0.10.0** — Unified Hardware and Firmware Intelligence.
 - Baseline: verified 0.9.0 at `52581e1` (743 tests).
-- Current tree: 0.10.0 development on `main`; version stays `0.9.0` until the
-  0.10.0 release gates pass.
+- Current tree: 0.10.0 on `main`.
 
 ## 0.10.0 stages
 
@@ -16,8 +15,8 @@
 | 3. Real hardware observation export and metadata import | Done | Platform/telemetry/benchmark export; local schema v9 persists observations, imports (SHA-256 dedupe), revision history and discrepancies; CLI record/import/history; migration test from v8 |
 | 4. Firmware intelligence and cross-domain investigation | Done with documented limit | Native GPUI Firmware workspace; discrepancy matrix; firmware context and evidence bundle sections; persistent analyst hypotheses with cross-domain supporting/contradicting/contextual links, derived status, local resolution states, Investigation panel and CLI. Collector-only evidence classes are reported as unverified rather than assumed valid |
 | 5. Distributed benchmark GPUI and authorization lifecycle | Partial | Infrastructure dashboard plus typed submit/cancel form over the authenticated management endpoint; owner-signed grant backend and replay protection preserved | GPUI does not create owner grants; cancellation is limited to queued requests |
-| 6. Fleet reliability, privacy, persistence and recovery | Not started | |
-| 7. Actual interoperability acceptance, performance and release | Partial | Real FirmwareScope validator acceptance done; full round trip and release pending |
+| 6. Fleet reliability, privacy, persistence and recovery | Done with documented limit | Reconnect, spool replay/loss, duplicates, clock skew, migrations, certificate errors, revocation, rate limits, interrupted jobs and restart tests; two-instance HA on shared storage | Real multi-machine HA acceptance remains blocked on an authorized environment |
+| 7. Actual interoperability acceptance, performance and release | Done with documented limit | Real FirmwareScope 0.9.0 validator acceptance; golden fixtures; performance and feature matrix in `docs/performance-0.10.0.md`; 0.10.0 release archive produced | FirmwareScope -> HardwareScope live export needs a recorded experiment result that does not exist at `665fcae` |
 
 ## Implemented for 0.9.0
 
