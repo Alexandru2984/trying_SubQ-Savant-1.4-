@@ -453,6 +453,98 @@ pub fn restore_backup(
     outcome
 }
 
+/// Read-only verification of a backup directory.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BackupInspection {
+    pub manifest: BackupManifest,
+    pub database_schema_version: Option<u32>,
+}
+
+/// Verify a backup without writing anything: manifest bounds, payload sizes and
+/// SHA-256 digests, settings validity and database integrity/schema.
+///
+/// This is the inspection/dry-run counterpart of [`restore_backup`]. It proves
+/// content integrity, not authenticity or factual correctness.
+pub fn inspect_backup(backup: &Path) -> Result<BackupInspection, BackupError> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let manifest = read_manifest(backup)?;
+    for file in &manifest.files {
+        let path = backup.join(&file.name);
+        let limit = BackupManifest::allowed_limit(&file.name);
+        let mut source = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Ok(source) => source,
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(BackupError::NotRegular(file.name.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = source.metadata()?;
+        if !metadata.is_file() {
+            return Err(BackupError::NotRegular(file.name.clone()));
+        }
+        if metadata.len() > limit {
+            return Err(BackupError::TooLarge {
+                name: file.name.clone(),
+            });
+        }
+        if metadata.len() != file.bytes {
+            return Err(BackupError::SizeMismatch {
+                name: file.name.clone(),
+                actual: metadata.len(),
+                declared: file.bytes,
+            });
+        }
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let read = source.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            total += read as u64;
+            if total > file.bytes {
+                return Err(BackupError::SizeMismatch {
+                    name: file.name.clone(),
+                    actual: total,
+                    declared: file.bytes,
+                });
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if digest != file.sha256 {
+            return Err(BackupError::Integrity {
+                name: file.name.clone(),
+            });
+        }
+    }
+    if manifest.files.iter().any(|file| file.name == SETTINGS_NAME) {
+        validate_settings(&backup.join(SETTINGS_NAME))?;
+    }
+    let mut database_schema_version = None;
+    if manifest.files.iter().any(|file| file.name == DATABASE_NAME) {
+        let path = backup.join(DATABASE_NAME);
+        validate_database(&path)?;
+        let connection = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        database_schema_version = u32::try_from(version).ok();
+    }
+    Ok(BackupInspection {
+        manifest,
+        database_schema_version,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,6 +655,49 @@ mod tests {
         assert!(matches!(
             backup_again,
             Err(BackupError::DestinationNotEmpty)
+        ));
+    }
+
+    #[test]
+    fn inspection_verifies_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup");
+        let manifest = create_backup(&profile, &backup, 1).unwrap();
+        let before: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        let inspection = inspect_backup(&backup).unwrap();
+        assert_eq!(inspection.manifest, manifest);
+        assert_eq!(
+            inspection.database_schema_version,
+            Some(crate::storage::SCHEMA_VERSION)
+        );
+        let after: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            before.len(),
+            after.len(),
+            "inspection must not create files"
+        );
+    }
+
+    #[test]
+    fn inspection_rejects_tampered_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup");
+        create_backup(&profile, &backup, 1).unwrap();
+        let database = backup.join(DATABASE_NAME);
+        let mut bytes = std::fs::read(&database).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&database, bytes).unwrap();
+        assert!(matches!(
+            inspect_backup(&backup),
+            Err(BackupError::Integrity { .. })
         ));
     }
 

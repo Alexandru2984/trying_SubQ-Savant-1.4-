@@ -47,6 +47,19 @@ pub enum Command {
     Metrics,
     /// Inspect which read-only collector interfaces are available.
     Collectors,
+    /// Print a bounded local support report (version, collectors, profile and
+    /// database health, known limitations).
+    Doctor {
+        /// Emit JSON instead of text.
+        #[arg(long)]
+        json: bool,
+        /// Profile directory to inspect instead of the active one.
+        #[arg(long)]
+        profile: Option<std::path::PathBuf>,
+        /// Database file to inspect instead of the active profile database.
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
     /// Query read-only SMART/NVMe health for one block device, e.g. `nvme0n1`.
     Smart {
         /// Device name or absolute /dev path.
@@ -95,6 +108,11 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect, create or restore a local profile backup.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
     /// FirmwareScope exchange contract v1 workflows.
     Exchange {
         #[command(subcommand)]
@@ -133,6 +151,41 @@ pub enum EvidenceFormat {
     Json,
     Csv,
     Html,
+}
+
+/// Backup CLI operations.
+#[derive(Debug, Subcommand)]
+pub enum BackupCommand {
+    /// Verify a backup directory without writing anything.
+    Inspect {
+        /// Backup directory created by HardwareScope.
+        directory: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a backup of a profile directory.
+    Create {
+        #[arg(long)]
+        profile: std::path::PathBuf,
+        /// New destination directory; it must not exist.
+        #[arg(long)]
+        destination: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore a backup into a new isolated directory (never the active one).
+    Restore {
+        #[arg(long)]
+        backup: std::path::PathBuf,
+        /// New target directory; it must not exist.
+        #[arg(long)]
+        target: std::path::PathBuf,
+        /// Verify only, writing nothing.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Exchange contract CLI operations.
@@ -568,23 +621,8 @@ fn interface_available(path: &str) -> bool {
 }
 
 fn print_collectors() {
-    let checks = [
-        ("/proc/stat", "CPU accounting"),
-        ("/proc/meminfo", "memory"),
-        ("/proc/diskstats", "storage activity"),
-        ("/proc/net/dev", "network activity"),
-        ("/proc/loadavg", "load average"),
-        ("/sys/class/hwmon", "temperature/fan/voltage sensors"),
-        ("/sys/class/thermal", "thermal zones"),
-        ("/sys/class/drm", "graphics adapters"),
-        ("/sys/class/powercap", "RAPL energy domains"),
-        ("/sys/class/power_supply", "battery/AC"),
-        ("/sys/class/dmi/id", "DMI firmware inventory"),
-        ("/proc/pressure/memory", "memory pressure"),
-        ("/proc/driver/nvidia", "NVIDIA driver (NVML)"),
-    ];
     println!("Read-only collector interfaces:");
-    for (path, label) in checks {
+    for (path, label) in hardwarescope::doctor::COLLECTOR_INTERFACES {
         println!(
             "  {:<28} {:<32} {}",
             path,
@@ -599,6 +637,107 @@ fn print_collectors() {
     println!(
         "\nNVML library loading and GPU wake policy are handled by the GUI; this check does not wake a suspended GPU."
     );
+}
+
+fn print_doctor(
+    json: bool,
+    profile: Option<std::path::PathBuf>,
+    database: Option<std::path::PathBuf>,
+) -> i32 {
+    let explicit_profile = profile.is_some();
+    let report = match profile {
+        Some(profile) => {
+            let database = database.unwrap_or_else(|| profile.join("hardwarescope.sqlite3"));
+            hardwarescope::doctor::build_report(&profile, &database)
+        }
+        None => hardwarescope::doctor::build_default_report(database.as_deref()),
+    };
+    if json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(json) => println!("{json}"),
+            Err(error) => {
+                eprintln!("could not render support report: {error}");
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    println!("HardwareScope {} support report", report.app.version);
+    println!(
+        "  build          desktop={} gpu-compute={} {}/{}",
+        report.build.desktop_feature,
+        report.build.gpu_compute_feature,
+        report.build.os,
+        report.build.architecture
+    );
+    println!(
+        "  exchange       contract v{}.{} ({} bytes max)",
+        report.app.exchange_contract_version,
+        report.app.exchange_contract_minor,
+        report.app.exchange_max_bytes
+    );
+    println!(
+        "  settings       {}{}",
+        report.settings.status,
+        report
+            .settings
+            .error
+            .as_deref()
+            .map(|error| format!(" ({error})"))
+            .unwrap_or_default()
+    );
+    if report.database.present {
+        println!(
+            "  database       {} bytes, schema {}, integrity {}, sessions {}",
+            report.database.bytes,
+            report
+                .database
+                .schema_version
+                .map(|version| version.to_string())
+                .unwrap_or_else(|| "unknown".to_string()),
+            report.database.integrity,
+            report
+                .database
+                .sessions
+                .map(|sessions| sessions.to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        );
+        if let Some(detail) = &report.database.detail {
+            println!("                 {detail}");
+        }
+    } else {
+        println!("  database       not created yet");
+    }
+    let available = report
+        .collectors
+        .iter()
+        .filter(|entry| entry.available)
+        .count();
+    println!(
+        "  collectors     {}/{} interfaces available",
+        available,
+        report.collectors.len()
+    );
+    for entry in report.collectors.iter().filter(|entry| !entry.available) {
+        println!(
+            "                 unavailable: {} ({})",
+            entry.path, entry.purpose
+        );
+    }
+    println!(
+        "  profile        {}",
+        if explicit_profile {
+            "explicit"
+        } else {
+            "active"
+        }
+    );
+    println!("  known limitations:");
+    for limitation in &report.limitations {
+        println!("    - {limitation}");
+    }
+    0
 }
 
 fn print_smart(device: &str) -> i32 {
@@ -1245,6 +1384,136 @@ fn run_evidence_verify(file: &Path, trusted_key: &str, json: bool) -> i32 {
     }
 }
 
+fn run_backup(command: BackupCommand) -> i32 {
+    use hardwarescope::backup;
+
+    match command {
+        BackupCommand::Inspect { directory, json } => match backup::inspect_backup(&directory) {
+            Ok(inspection) => {
+                if json {
+                    match serde_json::to_string_pretty(&inspection) {
+                        Ok(rendered) => println!("{rendered}"),
+                        Err(error) => {
+                            eprintln!("could not render inspection: {error}");
+                            return 1;
+                        }
+                    }
+                } else {
+                    let manifest = &inspection.manifest;
+                    println!("Backup {} v{}", manifest.format, manifest.version);
+                    println!("  application   {}", manifest.app_version);
+                    println!("  created_at_ms {}", manifest.created_at_ms);
+                    println!(
+                        "  database schema {}",
+                        inspection
+                            .database_schema_version
+                            .map(|version| version.to_string())
+                            .unwrap_or_else(|| "not included".to_string())
+                    );
+                    for file in &manifest.files {
+                        println!("  {:<24} {} bytes  {}", file.name, file.bytes, file.sha256);
+                    }
+                    println!("  integrity     verified (content hashes and database check)");
+                }
+                0
+            }
+            Err(error) => {
+                eprintln!("backup inspection failed: {error}");
+                1
+            }
+        },
+        BackupCommand::Create {
+            profile,
+            destination,
+            json,
+        } => {
+            match backup::create_backup(&profile, &destination, hardwarescope::model::unix_millis())
+            {
+                Ok(manifest) => {
+                    if json {
+                        match serde_json::to_string_pretty(&manifest) {
+                            Ok(rendered) => println!("{rendered}"),
+                            Err(error) => {
+                                eprintln!("could not render manifest: {error}");
+                                return 1;
+                            }
+                        }
+                    } else {
+                        println!(
+                            "Created backup with {} file(s) at the requested destination.",
+                            manifest.files.len()
+                        );
+                    }
+                    0
+                }
+                Err(error) => {
+                    eprintln!("backup creation failed: {error}");
+                    1
+                }
+            }
+        }
+        BackupCommand::Restore {
+            backup: backup_dir,
+            target,
+            dry_run,
+            json,
+        } => {
+            if dry_run {
+                return match backup::inspect_backup(&backup_dir) {
+                    Ok(inspection) => {
+                        if json {
+                            match serde_json::to_string_pretty(&inspection) {
+                                Ok(rendered) => println!("{rendered}"),
+                                Err(error) => {
+                                    eprintln!("could not render inspection: {error}");
+                                    return 1;
+                                }
+                            }
+                        } else {
+                            println!(
+                                "Dry run: backup is valid for restore (database schema {}).",
+                                inspection
+                                    .database_schema_version
+                                    .map(|version| version.to_string())
+                                    .unwrap_or_else(|| "not included".to_string())
+                            );
+                        }
+                        0
+                    }
+                    Err(error) => {
+                        eprintln!("backup verification failed: {error}");
+                        1
+                    }
+                };
+            }
+            let active = hardwarescope::config::profile_dir();
+            match backup::restore_backup(&backup_dir, &target, Some(&active)) {
+                Ok(manifest) => {
+                    if json {
+                        match serde_json::to_string_pretty(&manifest) {
+                            Ok(rendered) => println!("{rendered}"),
+                            Err(error) => {
+                                eprintln!("could not render manifest: {error}");
+                                return 1;
+                            }
+                        }
+                    } else {
+                        println!(
+                            "Restored {} file(s) into the requested isolated directory.",
+                            manifest.files.len()
+                        );
+                    }
+                    0
+                }
+                Err(error) => {
+                    eprintln!("restore failed: {error}");
+                    1
+                }
+            }
+        }
+    }
+}
+
 fn run_exchange(command: ExchangeCommand) -> i32 {
     use hardwarescope::exchange::observe;
     use hardwarescope::exchange::{convert_legacy_bytes, validate_bytes};
@@ -1871,6 +2140,11 @@ pub fn run(command: Command) -> i32 {
         } => print_snapshot(interval, count, json),
         Command::Metrics => print_metrics(),
         Command::Collectors => print_collectors(),
+        Command::Doctor {
+            json,
+            profile,
+            database,
+        } => return print_doctor(json, profile, database),
         Command::Smart { device } => return print_smart(&device),
         Command::Replay {
             scenario,
@@ -1889,6 +2163,7 @@ pub fn run(command: Command) -> i32 {
             trusted_key,
             json,
         } => return run_evidence_verify(&file, &trusted_key, json),
+        Command::Backup { command } => return run_backup(command),
         Command::Exchange { command } => return run_exchange(command),
         Command::Campaign { command } => return run_campaign(command),
         Command::Hypothesis { command } => return run_hypothesis(command),

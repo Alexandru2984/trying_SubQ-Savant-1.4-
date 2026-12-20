@@ -15,6 +15,7 @@ pub mod config;
 pub mod correlation;
 pub mod destination;
 pub mod diagnostics;
+pub mod doctor;
 pub mod evidence;
 pub mod exchange;
 pub mod export;
