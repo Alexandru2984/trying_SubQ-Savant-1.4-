@@ -14,7 +14,7 @@ Baseline: verified 0.9.0 at `52581e1` (743 tests).
 | Toolchain | Rust 1.100.0, edition 2024 |
 | GUI | GPUI 0.3.0 behind the default `desktop` feature |
 | Platform | Linux (desktop and headless) |
-| Local suite | 810 tests: 670 library, 104 binary, 36 integration; zero failures |
+| Local suite | 811 tests: 671 library, 104 binary, 36 integration; zero failures |
 | Lints | `cargo clippy --locked --all-targets -- -D warnings` passed |
 | CI | GitHub Actions run `50487685770` passed (Linux build and tests) |
 

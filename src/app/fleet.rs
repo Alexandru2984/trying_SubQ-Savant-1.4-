@@ -55,6 +55,9 @@ pub struct FleetUi {
     pub management_token_file: Option<PathBuf>,
     pub management_message: Option<String>,
     pub management_pending: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Optional owner grant file and public key for read-only verification.
+    pub grant_file: Option<PathBuf>,
+    pub owner_public_key: Option<String>,
     pub investigation: Option<RemoteInvestigation>,
 }
 
@@ -336,6 +339,29 @@ impl FleetUi {
         self.management_server_name = server_name.unwrap_or_else(|| "localhost".to_string());
         self.management_ca_certificate = ca_certificate;
         self.management_token_file = token_file;
+    }
+
+    /// Configure the optional read-only owner grant view.
+    pub fn configure_authorization(
+        &mut self,
+        grant_file: Option<PathBuf>,
+        owner_public_key: Option<String>,
+    ) {
+        self.grant_file = grant_file;
+        self.owner_public_key = owner_public_key;
+    }
+
+    /// Grant status for one request, verified against the configured owner
+    /// public key. Never creates a grant.
+    pub fn grant_status_for(
+        &self,
+        request_id: &str,
+    ) -> hardwarescope::fleet::benchmark_auth::GrantStatus {
+        hardwarescope::fleet::benchmark_auth::grant_status(
+            request_id,
+            self.grant_file.as_deref(),
+            self.owner_public_key.as_deref(),
+        )
     }
 
     /// Typed request that the current form would submit.

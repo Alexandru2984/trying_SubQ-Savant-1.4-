@@ -507,6 +507,66 @@ pub fn clear_in_flight(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
+/// Visible status of an owner grant for one request. The collector can only
+/// report lifecycle; this check reads the owner's grant file when the desktop
+/// is explicitly configured with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantStatus {
+    NotConfigured,
+    NoGrant,
+    Valid,
+    InvalidSignature,
+    FileError,
+}
+
+impl GrantStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotConfigured => "not_configured",
+            Self::NoGrant => "no_grant",
+            Self::Valid => "valid",
+            Self::InvalidSignature => "invalid_signature",
+            Self::FileError => "file_error",
+        }
+    }
+}
+
+/// Check whether the owner's grant file contains a valid signature for a
+/// request. This never creates or modifies a grant.
+pub fn grant_status(
+    request_id: &str,
+    authorization_file: Option<&Path>,
+    owner_public_key: Option<&str>,
+) -> GrantStatus {
+    let (Some(path), Some(public)) = (authorization_file, owner_public_key) else {
+        return GrantStatus::NotConfigured;
+    };
+    let Ok(key) = parse_public_key(public) else {
+        return GrantStatus::FileError;
+    };
+    let grants = match load_grants(path) {
+        Ok(grants) => grants,
+        Err(_) => return GrantStatus::FileError,
+    };
+    let Some(grant) = grants.iter().find(|grant| grant.request_id == request_id) else {
+        return GrantStatus::NoGrant;
+    };
+    let job = BenchmarkJob {
+        request_id: grant.request_id.clone(),
+        workload: grant.workload.clone(),
+        duration_ms: grant.duration_ms,
+        threads: grant.threads,
+        storage_file_bytes: grant.storage_file_bytes,
+        issued_at_ms: grant.issued_at_ms,
+        expires_at_ms: grant.expires_at_ms,
+        nonce: grant.nonce.clone(),
+    };
+    match grant.verify(&job, &key) {
+        Ok(()) => GrantStatus::Valid,
+        Err(_) => GrantStatus::InvalidSignature,
+    }
+}
+
 /// Hash of the authorization request used in logs (no key material).
 pub fn request_fingerprint(job: &BenchmarkJob) -> String {
     sha256_hex(job.signing_text().as_bytes())
@@ -696,6 +756,64 @@ mod tests {
             .unwrap();
         }
         assert!(load_grants(&path).unwrap().len() <= MAX_GRANTS);
+    }
+
+    #[test]
+    fn grant_status_is_checked_not_assumed() {
+        let directory = TempDir::new().unwrap();
+        let (key, public) = key(&directory);
+        let policy = policy(&directory, &public);
+        let job = job("n_status");
+        assert_eq!(
+            grant_status(
+                &job.request_id,
+                Some(&policy.authorization_file),
+                Some(&public)
+            ),
+            GrantStatus::NoGrant
+        );
+        append_grant(&policy.authorization_file, BenchmarkGrant::sign(&job, &key)).unwrap();
+        assert_eq!(
+            grant_status(
+                &job.request_id,
+                Some(&policy.authorization_file),
+                Some(&public)
+            ),
+            GrantStatus::Valid
+        );
+        assert_eq!(
+            grant_status("other", Some(&policy.authorization_file), Some(&public)),
+            GrantStatus::NoGrant
+        );
+        assert_eq!(
+            grant_status(&job.request_id, None, Some(&public)),
+            GrantStatus::NotConfigured
+        );
+        // A modified grant no longer verifies.
+        let mut grants = load_grants(&policy.authorization_file).unwrap();
+        grants[0].duration_ms += 1;
+        std::fs::write(
+            &policy.authorization_file,
+            serde_json::to_vec(&grants).unwrap(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                &policy.authorization_file,
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            grant_status(
+                &job.request_id,
+                Some(&policy.authorization_file),
+                Some(&public)
+            ),
+            GrantStatus::InvalidSignature
+        );
     }
 
     #[test]

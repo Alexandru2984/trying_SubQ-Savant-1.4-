@@ -483,6 +483,12 @@ pub struct Settings {
     /// DNS name in the management server certificate (default localhost).
     #[serde(default)]
     pub fleet_management_server_name: Option<String>,
+    /// Optional owner grant file (read-only) for displaying grant status.
+    #[serde(default)]
+    pub fleet_grant_file: Option<std::path::PathBuf>,
+    /// Owner Ed25519 public key (hex) used to verify grants for display.
+    #[serde(default)]
+    pub fleet_owner_public_key: Option<String>,
 }
 
 impl Default for Settings {
@@ -530,6 +536,8 @@ impl Default for Settings {
             fleet_management_token_file: None,
             fleet_management_ca_certificate: None,
             fleet_management_server_name: None,
+            fleet_grant_file: None,
+            fleet_owner_public_key: None,
         };
         settings.validate();
         settings

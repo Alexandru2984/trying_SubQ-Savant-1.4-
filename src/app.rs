@@ -599,6 +599,10 @@ impl HardwareScopeApp {
             settings.fleet_management_ca_certificate.clone(),
             settings.fleet_management_token_file.clone(),
         );
+        fleet.configure_authorization(
+            settings.fleet_grant_file.clone(),
+            settings.fleet_owner_public_key.clone(),
+        );
         let firmware = FirmwareUi::default();
         let mut app = Self {
             view: ViewState::from_settings(&settings),

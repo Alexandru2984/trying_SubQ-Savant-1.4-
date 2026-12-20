@@ -352,6 +352,24 @@ impl HardwareScopeApp {
                 .enumerate()
                 .map(|(index, row)| {
                     let request_id = row.request_id.clone();
+                    let owner_grant = self.fleet.grant_status_for(&row.request_id);
+                    let (grant_key, grant_color) = match owner_grant {
+                        hardwarescope::fleet::benchmark_auth::GrantStatus::Valid => {
+                            ("fleet.owner_grant_valid", theme.success)
+                        }
+                        hardwarescope::fleet::benchmark_auth::GrantStatus::NoGrant => {
+                            ("fleet.owner_grant_not_found", theme.warning)
+                        }
+                        hardwarescope::fleet::benchmark_auth::GrantStatus::InvalidSignature => {
+                            ("fleet.owner_grant_invalid", theme.danger)
+                        }
+                        hardwarescope::fleet::benchmark_auth::GrantStatus::FileError => {
+                            ("fleet.owner_grant_file_error", theme.danger)
+                        }
+                        hardwarescope::fleet::benchmark_auth::GrantStatus::NotConfigured => {
+                            ("fleet.owner_grant_not_configured", theme.text_faint)
+                        }
+                    };
                     let status_color = match row.status.as_str() {
                         "completed" => theme.success,
                         "running" => theme.accent,
@@ -384,6 +402,7 @@ impl HardwareScopeApp {
                                 .text_color(theme.text_faint)
                                 .child(self.tr(grant_display_key(&row.status))),
                         )
+                        .child(badge(theme, self.tr(grant_key), grant_color))
                         .child(div().text_size(px(10.5)).text_color(theme.text).child(
                             SharedString::from(format!(
                                 "{} · {} ms · {} thread(s)",
