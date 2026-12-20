@@ -57,6 +57,7 @@ database uses an independent schema version.
 - Distributed benchmark workspace now shows lifecycle progress (queued/expiring, running elapsed vs requested, interrupted runtime), aggregate running/interrupted counts, owner-grant verification counts, and refuses cancellation of running or terminal requests with an explicit reason. Grant status is verified against the owner's configured public key and grant file; the collector still never sees the grant.
 - Portable evidence bundles now include analyst hypotheses with their supporting/contradicting/contextual cross-domain links. The hypotheses section is hashed separately and only added when present, so older v2 bundles keep validating.
 - Optional Ed25519 evidence signatures over the manifest digest with an explicit trusted public key. Verification distinguishes absent, invalid, valid-untrusted and valid-trusted states plus signer/trusted fingerprints, under a signature domain separate from benchmark authorization. CLI `evidence-sign` and `evidence-verify`.
+- Corrupt spool batches are now quarantined (retained for inspection) instead of blocking all later telemetry delivery. The agent records a dropped-batch counter and continues with the next queued batch.
 - Honest grant/status labels in the Infrastructure workspace, derived from the observed benchmark lifecycle: the collector never claims to have seen the owner signature or key.
 
 ## 0.9.0

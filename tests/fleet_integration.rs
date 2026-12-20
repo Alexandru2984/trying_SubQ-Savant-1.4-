@@ -411,3 +411,37 @@ fn collector_config_is_loopback_by_default() {
     let config = CollectorConfig::default();
     assert!(config.listen.starts_with("127.0.0.1:"));
 }
+
+#[test]
+fn corrupt_spool_batch_is_quarantined_and_later_batches_deliver() {
+    let harness = Harness::start();
+    let config = harness.agent_config("alpha");
+    let spool_directory = config.spool_dir.clone();
+    let mut agent = Agent::load(config, Arc::new(AgentCounters::default())).unwrap();
+    let token = harness.token();
+    agent.enroll(&token).unwrap();
+
+    // The corrupt file is older than the valid batch, so it is encountered
+    // first during delivery.
+    std::fs::write(spool_directory.join("batch-b_corrupt.json"), b"{broken").unwrap();
+    agent
+        .queue_batch(&agent_batch(&agent, "b_good", 1, 10.0, 2_000))
+        .unwrap();
+    let report = agent.deliver_pending().unwrap();
+    assert_eq!(report.delivered, 1, "{report:?}");
+    assert!(agent.metrics().dropped_batches >= 1);
+    let quarantined = std::fs::read_dir(&spool_directory)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("corrupt-b_corrupt")
+        });
+    assert!(
+        quarantined,
+        "the corrupt file must be retained for inspection"
+    );
+    assert!(!spool_directory.join("batch-b_corrupt.json").exists());
+}

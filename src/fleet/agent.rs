@@ -423,8 +423,25 @@ impl Agent {
         let mut duplicates = 0;
         let pending = self.spool.pending()?;
         for entry in pending.iter().take(DELIVERY_BATCH_LIMIT) {
-            let Some(batch) = self.spool.read(&entry.batch_id)? else {
-                continue;
+            let batch = match self.spool.read(&entry.batch_id) {
+                Ok(Some(batch)) => batch,
+                Ok(None) => continue,
+                Err(super::spool::SpoolError::Malformed(message)) => {
+                    // One unreadable file must not block all later telemetry.
+                    let quarantined = self.spool.quarantine(&entry.batch_id).ok().flatten();
+                    self.counters
+                        .dropped_batches
+                        .fetch_add(1, Ordering::Relaxed);
+                    self.last_error = Some(format!(
+                        "quarantined corrupt spool batch {}: {message}{}",
+                        entry.batch_id,
+                        quarantined
+                            .map(|path| format!(" ({})", path.display()))
+                            .unwrap_or_default()
+                    ));
+                    continue;
+                }
+                Err(error) => return Err(AgentError::Spool(error)),
             };
             match self.send_telemetry(&batch) {
                 Ok(ack) => {

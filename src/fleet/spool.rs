@@ -13,6 +13,7 @@ use super::protocol::{TelemetryBatch, now_ms};
 
 const BATCH_PREFIX: &str = "batch-";
 const LOST_PREFIX: &str = "lost-";
+const CORRUPT_PREFIX: &str = "corrupt-";
 const SUFFIX: &str = ".json";
 const MAX_LOSS_RECORDS: usize = 256;
 
@@ -51,6 +52,7 @@ pub struct SpoolStats {
     pub oldest_ms: Option<u64>,
     pub lost_records: u64,
     pub lost_batches: u64,
+    pub quarantined: u64,
 }
 
 /// Result of pushing a batch.
@@ -183,6 +185,21 @@ impl Spool {
         }
     }
 
+    /// Move an unreadable batch out of the delivery queue so one corrupt file
+    /// cannot block all later telemetry. The file is retained for inspection.
+    pub fn quarantine(&mut self, batch_id: &str) -> Result<Option<PathBuf>, SpoolError> {
+        validate_batch_id(batch_id)?;
+        let path = self.batch_path(batch_id);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let target = self
+            .directory
+            .join(format!("{CORRUPT_PREFIX}{batch_id}-{}{SUFFIX}", now_ms()));
+        fs::rename(&path, &target).map_err(|error| SpoolError::Io(path, error))?;
+        Ok(Some(target))
+    }
+
     /// Enforce age, count and byte limits, recording every discarded batch.
     pub fn enforce(&self, now: u64) -> Result<Vec<String>, SpoolError> {
         let mut dropped = Vec::new();
@@ -258,12 +275,21 @@ impl Spool {
                 entry::name_matches(&name, LOST_PREFIX, SUFFIX).then_some(())
             })
             .count() as u64;
+        let quarantined = fs::read_dir(&self.directory)
+            .map_err(|error| SpoolError::Io(self.directory.clone(), error))?
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                entry::name_matches(&name, CORRUPT_PREFIX, SUFFIX).then_some(())
+            })
+            .count() as u64;
         Ok(SpoolStats {
             batches: entries.len() as u64,
             bytes: entries.iter().map(|entry| entry.bytes).sum(),
             oldest_ms: entries.first().map(|entry| entry.created_ms),
             lost_records,
             lost_batches: lost_records,
+            quarantined,
         })
     }
 
@@ -450,6 +476,20 @@ mod tests {
         ));
         fs::write(directory.path().join("batch-b_9.json"), b"{broken").unwrap();
         assert!(matches!(spool.read("b_9"), Err(SpoolError::Malformed(_))));
+    }
+
+    #[test]
+    fn corrupt_batches_are_quarantined_and_retained() {
+        let directory = TempDir::new().unwrap();
+        let mut spool = Spool::open(directory.path(), limits(10, 1_000_000)).unwrap();
+        fs::write(directory.path().join("batch-b_9.json"), b"{broken").unwrap();
+        assert!(matches!(spool.read("b_9"), Err(SpoolError::Malformed(_))));
+        let quarantined = spool.quarantine("b_9").unwrap().unwrap();
+        assert!(quarantined.exists());
+        assert!(!directory.path().join("batch-b_9.json").exists());
+        assert!(spool.pending().unwrap().is_empty());
+        assert_eq!(spool.stats().unwrap().quarantined, 1);
+        assert_eq!(spool.quarantine("b_9").unwrap(), None);
     }
 
     #[test]
