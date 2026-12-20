@@ -2,87 +2,56 @@
 
 ## Milestone
 
-- Target: **HardwareScope 0.10.0** — Unified Hardware and Firmware Intelligence.
-- Baseline: verified 0.9.0 at `52581e1` (743 tests).
-- Current tree: 0.10.0 on `main`.
+- Target: **HardwareScope 1.0.0-rc.1** — production readiness and reliability engineering.
+- Baseline: verified 0.10.0 at `c096c20` (828 tests).
+- Current tree: `1.0.0-rc.1` on `main`.
 
-## 0.10.0 stages
+## 1.0.0-rc.1 stages
 
 | Stage | Status | Evidence |
 | --- | --- | --- |
-| 1. Baseline audit and FirmwareScope contract inspection | Done | FirmwareScope repo at `665fcae` inspected read-only; 0.9.0 package SHA-256 re-verified |
-| 2. Rust exchange implementation and golden fixtures | Done | `src/exchange/`; 8 valid, 6 invalid fixtures agree; legacy conversion; `tests/firmwarescope_contract.rs` |
-| 3. Real hardware observation export and metadata import | Done | Platform/telemetry/benchmark export; local schema v9 persists observations, imports (SHA-256 dedupe), revision history and discrepancies; CLI record/import/history; migration test from v8 |
-| 4. Firmware intelligence and cross-domain investigation | Done with documented limit | Native GPUI Firmware workspace; discrepancy matrix; firmware context and evidence bundle sections; persistent analyst hypotheses with cross-domain supporting/contradicting/contextual links, derived status, local resolution states, Investigation panel and CLI. Collector-only evidence classes are reported as unverified rather than assumed valid |
-| 5. Distributed benchmark GPUI and authorization lifecycle | Partial | Infrastructure dashboard plus typed submit/cancel form over the authenticated management endpoint; owner-signed grant backend and replay protection preserved | GPUI does not create owner grants; cancellation is limited to queued requests |
-| 6. Fleet reliability, privacy, persistence and recovery | Done with documented limit | Reconnect, spool replay/loss, duplicates, clock skew, migrations, certificate errors, revocation, rate limits, interrupted jobs and restart tests; two-instance HA on shared storage | Real multi-machine HA acceptance remains blocked on an authorized environment |
-| 7. Actual interoperability acceptance, performance and release | Done | Forward acceptance by the C++ validator and reverse acceptance of a real C++ `interop export` through the Rust validator/store (matching canonical SHA-256); golden fixtures; performance and feature matrix; 0.10.0 release archive | FirmwareScope was built from the immutable commit in a temp copy because the signed package was unavailable; no multi-machine HA claim |
+| 1. Baseline audit and dependency map | Done | Clean tree; 828 baseline tests reproduced (679 library, 106 binary, 43 integration) |
+| 2. Reliability fixes | Done | Retention window clamp, honest interrupted-session end time, transactional v2 migration; regression tests |
+| 3. Storage and backup qualification | Done | Read-only `inspect_backup`, CLI create/inspect/restore dry-run, active-profile refusal, tamper rejection; `tests/support_cli.rs` |
+| 4. Diagnostics and support report | Done | `src/doctor.rs`: version, build features, collector interfaces, settings validity, database integrity/schema/sessions, known limitations; text and JSON |
+| 5. FirmwareScope contract preservation | Done | 80/80 canonical vectors, 32/32 document cases, 9 contract tests, 3 rc3 conformance tests |
+| 6. Documentation reconciliation | Done | README, CHANGELOG, milestone checklist, release readiness, FirmwareScope handoff |
+| 7. Performance and packaging | Done | Release measurements in `docs/performance-1.0.0-rc.1.md`; archive and SHA-256 in `dist/` |
 
-## Implemented for 0.9.0
+## Implemented architecture (unchanged)
 
-- `src/fleet/` shared distributed core: versioned protocol, host identity,
-  HMAC authentication, TLS transport, agent, collector, multi-host storage,
-  bounded spool, alerting, correlation, capacity reports and evidence bundles.
-- Headless binaries `hardwarescope-agent` and `hardwarescope-collector`; GPUI is
-  an optional default `desktop` feature so server builds compile no GUI stack.
-- Docker (read-only GET only), systemd (opt-in bounded `systemctl show`) and
-  explicit service health checks (HTTP/HTTPS/TCP, no redirects or scanning).
-- GPUI Infrastructure workspace (`Page::Fleet`) reading the collector database
-  read-only, with host totals, availability, alerts, events, containers,
-  services and checks; explicit error state when no database is configured.
-- Per-host remote investigation in the Infrastructure workspace: metric
-  selection, interactive chart, anomaly list, timeline anchoring,
-  before/during/after statistics, step and timed replay and verified evidence
-  export.
-- Cross-host correlation findings (evidence class, hosts, supporting and
-  contradicting observations, clock quality) surfaced in the investigation.
-- Clock quality negotiation: the agent reports OS clock discipline and the
-  observed collector offset in heartbeats; the collector stores bounded
-  samples and correlation uses them.
-- Optional bounded webhook notifications for fleet alerts, disabled by
-  default, with dedup, rate limiting, retries, recorded status and test CLI.
-- Active/passive collector HA with a kernel-held `flock` lease on shared
-  storage, informational lease metadata and a standby that serves only after
-  acquiring leadership.
-- Local-owner-authorized remote benchmark requests: typed bounded jobs relayed
-  by the collector, Ed25519 owner grants verified by the agent, a local policy
-  allow-list and limits, replay protection and bounded result submission. The
-  protocol still has no shell, file or service command.
-- Collector schema v2 with transactionally migrated benchmark request rows.
-- `deploy/` example agent/collector configuration and least-privilege systemd
-  units.
-- Documentation: `distributed-monitoring.md`, `telemetry-protocol.md`,
-  `agent-collector-security.md`, `agent-deployment.md`,
-  `docker-systemd-monitoring.md`, `service-health-monitoring.md`,
-  `fleet-alerting.md`, `infrastructure-evidence.md`.
+- One Cargo package: the `hardwarescope` library plus `hardwarescope`,
+  `hardwarescope-agent` and `hardwarescope-collector` binaries.
+- Layering: `platform` (raw Linux interfaces) → `model` (metrics, snapshots) →
+  `sampling` → `history`/`storage`/`report`/`benchmark` → `ui` (GPUI) and `cli`.
+- The UI never reads `/proc` or `/sys` directly.
+- Distributed mode is optional: agents initiate outbound TLS only, the
+  collector stores SQLite, and the desktop reads `fleet.db` read-only.
 
 ## Active development task
 
-0.9.0 implementation and verification are complete. Remaining work is owner
-decisions (licensing, public release, production deployment authorization) and
-the documented limitations below.
+The locally actionable RC work is complete. Remaining items are owner or
+external gates (see `docs/milestone-checklist.md`) and the documented
+limitations in `docs/release-readiness-1.0.0-rc.1.md`.
 
 ## Next concrete steps
 
-1. Owner review of the distributed design and the deployment artifacts.
-2. Owner decision on licensing before any public release.
-3. Optional follow-ups: collector HA, clock-quality negotiation, remote
-   replay/benchmark workspace, notification delivery, and alerting on
-   statistical anomaly events.
+1. Owner review of the RC, documentation and acceptance checklist.
+2. Owner decision on licensing, signing and public distribution.
+3. Optional external acceptance: multi-machine HA, physical desktop and
+   FirmwareScope script update.
+4. Promote to 1.0.0 only after owner approval.
 
 ## Key files
 
+- `src/doctor.rs`, `src/cli.rs`, `src/backup.rs`, `src/storage.rs`
 - `src/fleet/{protocol,identity,crypto,config,transport,storage,spool,agent,collector}.rs`
-- `src/fleet/{alerts,correlate,report,evidence,docker,systemd,service_health}.rs`
 - `src/bin/hardwarescope-agent.rs`, `src/bin/hardwarescope-collector.rs`
-- `src/app/fleet.rs`, `src/ui/pages/fleet.rs`
-- `tests/fleet_integration.rs`, `tests/fleet_cli.rs`
-- `deploy/`, `docs/distributed-monitoring.md`, `docs/telemetry-protocol.md`
+- `tests/support_cli.rs`, `tests/fleet_integration.rs`, `tests/firmwarescope_contract.rs`
+- `docs/release-readiness-1.0.0-rc.1.md`, `docs/checkpoint.md`
 
 ## Architectural decisions
 
-- One Cargo package: the collectors are already one library, so extra
-  binaries reuse it instead of duplicating hardware code or inventing crates.
 - One collector process and one SQLite database for homelab/small-VPS scale;
   no broker, Kubernetes or external database.
 - Agents only initiate outbound TLS connections. The protocol has no command
@@ -103,8 +72,9 @@ the documented limitations below.
 
 - Telemetry protocol: 1 (`PROTOCOL_VERSION`).
 - Collector fleet database schema: 3 (`FLEET_SCHEMA_VERSION`).
-- Desktop local history schema: 11 (firmware intelligence v9, campaigns v10, hypotheses v11; migrations preserve existing data).
-- Application version: 0.9.0.
+- Desktop local history schema: 11.
+- FirmwareScope exchange contract: v1.0.
+- Application version: 1.0.0-rc.1.
 
 ## Verified results
 
@@ -112,37 +82,25 @@ the documented limitations below.
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     679 passed, 0 failed
+  library:     687 passed, 0 failed
   binary:      106 passed, 0 failed
-  integration:  43 passed, 0 failed
-  total:       828 passed, 0 failed
-GitHub Actions CI                                 passed (run 50673965399, commit fca2909)
+  integration:  46 passed, 0 failed
+  total:       839 passed, 0 failed
 ```
 
-The 0.9.0 baseline had 743 tests. This tree adds 85.
-
-The multi-host integration test uses a real TLS collector and agents on
-loopback with temporary databases: enrollment, unauthorized rejection, host
-isolation, duplicate suppression, revocation, collector restart, bounded
-offline spooling and reconnection, invalid payload rejection, and alert
-fire/recovery.
+The 0.10.0 baseline had 828 tests. This tree adds 11 (4 support-report,
+2 backup inspection, 1 retention clamp, 1 migration resume, 3 CLI integration).
 
 ## Known blockers and limitations
 
 - One collector writer, with optional active/passive HA on shared storage.
-  There is no quorum, fencing or multi-writer replication; HA depends on
-  correct POSIX locking on the shared filesystem.
-- Clock quality is not yet negotiated; correlation reports it as unknown.
-- The desktop Infrastructure page is read-only and now supports per-host
-  remote investigation with metric charts, anomalies, cross-host correlation
-  findings, timeline anchoring, before/during/after comparison, step and timed
-  replay and evidence export; remote benchmark execution is not implemented.
-- Clock quality is negotiated from the agent's OS clock discipline and the
-  collector/agent wall-clock difference. The offset estimate includes network
-  delay, so it is a quality signal, not an exact time offset.
-- Notification delivery is optional and webhook-only; no email channel is
-  implemented.
+  There is no quorum, fencing or multi-writer replication.
+- Real multi-machine HA acceptance needs an authorized environment.
+- Clock quality is a bounded estimate; the offset includes network delay.
+- The desktop Infrastructure page is read-only for collector data; the
+  authenticated management endpoint handles typed benchmark submission.
+- Notification delivery is optional and webhook-only.
 - Docker restart counts need inspect (which exposes environment data) and are
   therefore absent.
-- Statistical anomaly events are stored but are not yet alert-rule metrics.
-- The local assistant runtime remains owner-blocked and unchanged.
+- The local assistant runtime remains owner-blocked.
+- Licensing, production signing and public distribution are owner decisions.

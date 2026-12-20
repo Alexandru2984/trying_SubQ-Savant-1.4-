@@ -18,7 +18,7 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
-## Implemented in 0.10.0
+## Implemented in 1.0.0-rc.1
 
 | Area | What is implemented |
 | --- | --- |
@@ -64,11 +64,13 @@ and privacy-conscious diagnostic reports.
 | Performance reports | Benchmark environment capture, structured telemetry-window links, compatible-run comparison, environment-difference reporting, exact telemetry window statistics and text/CSV/HTML/JSON exports |
 | Percentile semantics | Exact nearest-rank bucket percentiles from retained raw samples, bounded rebuild p95, and explicitly unavailable continuous p95 |
 | CLI | `inventory`, `snapshot`, `metrics`, `collectors`, `smart` reusing the same collectors as the GUI |
-| Tests | 612 automated tests (524 library + 83 binary + 5 integration), including GPUI TestAppContext entity tests, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCIe AER/link changes and USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels and keyboard incident-card activation, benchmark telemetry window charts, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison, hwmon and cooling-device limits, battery chemistry and charge-state events, EDAC ECC counters, swap-area inventory, SMBIOS memory-module inventory, CPU frequency capability parsing, GPU engine utilization, throttle reasons, power/thermal limits and ECC counters, NUMA distance/CPU topology, filesystem byte/inode capacity, network utilization and USB/filesystem state-change events, local inference validation and investigation workflows |
+| Tests | 839 automated tests (687 library + 106 binary + 46 integration), including GPUI TestAppContext entity tests, a real-TLS multi-host simulation and CLI backup/support workflows, covering parsers, calculations, CPU/memory diagnostics, storage lifecycle and migration, recording ownership, IME input handling, export safety, SMART, PCIe AER/link changes and USB trees, reports, alerts, notifications, benchmarks, interactive charts, accessibility labels and keyboard incident-card activation, benchmark telemetry window charts, UI state, localization, anomaly statistics, incident merging, evidence bundles, replay determinism, topology construction, health profiling/history comparison, hwmon and cooling-device limits, battery chemistry and charge-state events, EDAC ECC counters, swap-area inventory, SMBIOS memory-module inventory, CPU frequency capability parsing, GPU engine utilization, throttle reasons, power/thermal limits and ECC counters, NUMA distance/CPU topology, filesystem byte/inode capacity, network utilization and USB/filesystem state-change events, local inference validation and investigation workflows |
 
-> **0.10.0 status:** this is the unified hardware-intelligence, distributed-monitoring and firmware-interoperability milestone on Linux. The
+> **1.0.0-rc.1 status:** this is the production-readiness and reliability-engineering release candidate on Linux. The
 > completion matrix in [docs/milestone-checklist.md](docs/milestone-checklist.md) records every
-> gate with its evidence. Distributed monitoring is optional: the standalone desktop
+> gate with its evidence, and [docs/release-readiness-1.0.0-rc.1.md](docs/release-readiness-1.0.0-rc.1.md)
+> distinguishes locally verified capabilities from pending owner/external acceptance.
+> Distributed monitoring is optional: the standalone desktop
 > application remains fully usable without a collector. Statistical anomalies are relative to
 > configured baselines, not hardware safety limits; correlations are temporal, not causal;
 > health states are evidence summaries, not failure predictions. No language-model runtime is

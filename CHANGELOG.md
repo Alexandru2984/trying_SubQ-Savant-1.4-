@@ -4,7 +4,45 @@ All notable changes to HardwareScope are documented here. The project follows
 semantic versioning for its own application releases while the persisted
 database uses an independent schema version.
 
-## Unreleased (0.10.0 development)
+## 1.0.0-rc.1
+
+Release candidate for production readiness. No hardware-access behavior was
+broadened; the protocol still has no command, shell, file-transfer or
+service-management message.
+
+### Added
+
+- `hardwarescope doctor [--json] [--profile DIR] [--database FILE]`: a bounded,
+  privacy-conscious local support report covering application version, exchange
+  contract version, build features, collector-interface availability, settings
+  validity, database schema/integrity/session count and known limitations. It
+  never spawns tools, reads credentials or prints host-identifying paths.
+- `hardwarescope backup inspect|create|restore`: read-only backup verification,
+  consistent online backup creation and isolated restoration. `restore
+  --dry-run` verifies manifest bounds, payload sizes, SHA-256 hashes, settings
+  validity and database integrity without writing anything.
+- `backup::inspect_backup` returning the manifest plus the database schema
+  version of a verified backup.
+
+### Fixed
+
+- `Storage::apply_retention` used the raw day count while `retention_preview`
+  clamped it to at least one day. A zero/bogus window could therefore delete
+  every finished session even though the preview showed none. Both now use the
+  same clamped window; the fleet database retention is clamped as well.
+- Crash recovery marked interrupted sessions with `ended_at_ms =
+  started_at_ms`, fabricating a zero-length session. The end time now stays
+  unknown (`NULL`).
+- Schema migration step v2 ran outside a transaction, unlike every other step.
+  All steps are now transactional, and a failed migration provably does not
+  advance `user_version` and can resume on the next open.
+
+### Changed
+
+- Version `1.0.0-rc.1`; documentation reconciled with the actual suite and
+  milestone state.
+
+## 0.10.0
 
 ### Added
 
