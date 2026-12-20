@@ -43,6 +43,9 @@ pub struct FleetUi {
     pub error: Option<String>,
     pub loaded_at_ms: u64,
     /// Remote investigation for the selected host, when opened.
+    pub benchmarks: Vec<hardwarescope::fleet::storage::BenchmarkRequestRow>,
+    pub benchmark_result: Option<String>,
+    pub selected_benchmark: Option<String>,
     pub investigation: Option<RemoteInvestigation>,
 }
 
@@ -294,6 +297,8 @@ impl FleetUi {
         self.containers.clear();
         self.services.clear();
         self.checks.clear();
+        self.benchmarks.clear();
+        self.benchmark_result = None;
         let Some(path) = self.database_path.clone() else {
             self.error = Some("No collector database is configured.".into());
             return;
@@ -351,6 +356,12 @@ impl FleetUi {
         self.containers = storage.containers(&selected).unwrap_or_default();
         self.services = storage.services(&selected).unwrap_or_default();
         self.checks = storage.service_checks(&selected).unwrap_or_default();
+        self.benchmarks = storage
+            .benchmark_requests(Some(&selected), 100)
+            .unwrap_or_default();
+        if let Some(request) = &self.selected_benchmark {
+            self.benchmark_result = storage.benchmark_result(request).unwrap_or_default();
+        }
     }
 
     /// Open the remote investigation for the selected host with a one-hour
@@ -617,6 +628,16 @@ impl FleetUi {
         }
     }
 
+    /// Select one benchmark request and load its bounded result summary.
+    pub fn select_benchmark(&mut self, request_id: &str) {
+        self.selected_benchmark = Some(request_id.to_string());
+        self.benchmark_result = self
+            .database_path
+            .as_ref()
+            .and_then(|path| FleetStorage::open_read_only(path).ok())
+            .and_then(|storage| storage.benchmark_result(request_id).ok().flatten());
+    }
+
     pub fn selected_summary(&self) -> Option<&HostSummary> {
         let selected = self.selected.as_ref()?;
         self.hosts
@@ -743,6 +764,27 @@ mod tests {
             .unwrap();
         storage
             .mark_seen(HOST_B, now.saturating_sub(200_000))
+            .unwrap();
+        let job = hardwarescope::fleet::protocol::BenchmarkJob {
+            request_id: "req_gui_1".into(),
+            workload: "cpu_integer".into(),
+            duration_ms: 200,
+            threads: 1,
+            storage_file_bytes: 0,
+            issued_at_ms: now.saturating_sub(2_000),
+            expires_at_ms: now.saturating_add(600_000),
+            nonce: "nonce_gui_1".into(),
+        };
+        storage.enqueue_benchmark_request(HOST, &job).unwrap();
+        storage
+            .complete_benchmark_request(
+                &job.request_id,
+                HOST,
+                "completed",
+                Some("{\"throughput_ops_per_sec\":1234.5}"),
+                None,
+                now,
+            )
             .unwrap();
         path
     }
@@ -965,6 +1007,24 @@ mod tests {
             })
             .expect("cross-host temporal correlation");
         assert!(cross_host.summary.contains("does not prove"));
+    }
+
+    #[test]
+    fn benchmark_requests_and_results_are_visible_read_only() {
+        let directory = TempDir::new().unwrap();
+        let path = database(&directory);
+        let mut fleet = FleetUi::new(Some(path));
+        fleet.reload();
+        assert_eq!(fleet.benchmarks.len(), 1);
+        assert_eq!(fleet.benchmarks[0].status, "completed");
+        fleet.select_benchmark("req_gui_1");
+        assert!(
+            fleet
+                .benchmark_result
+                .as_deref()
+                .unwrap()
+                .contains("throughput_ops_per_sec")
+        );
     }
 
     #[test]

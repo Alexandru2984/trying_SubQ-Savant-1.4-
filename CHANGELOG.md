@@ -29,6 +29,9 @@ database uses an independent schema version.
 - Persistent firmware intelligence in the local history database (schema v9): platform/firmware observations from real inventory, imported FirmwareScope documents deduplicated by SHA-256, longitudinal revision history with explicitly uncertain transition intervals, and a neutral local/imported discrepancy matrix. Migration from v8 preserves existing recordings.
 - Native GPUI Firmware Intelligence workspace with off-thread read-only queries, request cancellation and loading, empty, failed, stale and ready states, plus platform selection.
 - CLI `exchange record|import|history|discrepancies|imports` workflows with an explicit `--database` override.
+- Firmware metadata section in portable evidence bundles: observed platform/firmware identity, imported document references (metadata only), revision history and the neutral discrepancy matrix. The section is opt-in and hashed separately, so pre-existing v2 bundles keep validating.
+- Firmware context in the Investigation workspace for the selected incident, with explicit source and observation-domain labels and one-hour window boundaries.
+- Read-only remote benchmark dashboard in the Infrastructure workspace: per-host request status, expiry, errors, bounded result inspection and an explicit note that submission uses the collector CLI and execution still requires a local-owner grant.
 
 ## 0.9.0
 

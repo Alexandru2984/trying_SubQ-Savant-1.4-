@@ -341,6 +341,64 @@ impl HardwareScopeApp {
                         )))
                 })
                 .collect::<Vec<_>>();
+            let benchmarks = self
+                .fleet
+                .benchmarks
+                .iter()
+                .take(20)
+                .enumerate()
+                .map(|(index, row)| {
+                    let request_id = row.request_id.clone();
+                    let status_color = match row.status.as_str() {
+                        "completed" => theme.success,
+                        "rejected" | "failed" | "cancelled" => theme.danger,
+                        "expired" => theme.text_faint,
+                        _ => theme.warning,
+                    };
+                    div()
+                        .id(SharedString::from(format!("fleet-benchmark-{index}")))
+                        .debug_selector(move || format!("fleet-benchmark-{index}"))
+                        .role(gpui::Role::Button)
+                        .tab_stop(true)
+                        .focusable()
+                        .cursor_pointer()
+                        .p_1p5()
+                        .rounded_md()
+                        .hover(move |this| this.bg(theme.surface_hover))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.fleet.select_benchmark(&request_id);
+                            cx.notify();
+                        }))
+                        .child(badge(theme, row.status.clone(), status_color))
+                        .child(div().text_size(px(10.5)).text_color(theme.text).child(
+                            SharedString::from(format!(
+                                "{} · {} ms · {} thread(s)",
+                                row.workload, row.duration_ms, row.threads
+                            )),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .font_family(theme.mono_font.clone())
+                                .text_color(theme.text_faint)
+                                .child(SharedString::from(format!(
+                                    "{} · expires {}",
+                                    row.request_id, row.expires_at_ms
+                                ))),
+                        )
+                        .when_some(row.error.clone(), |this, error| {
+                            this.child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .text_color(theme.danger)
+                                    .child(SharedString::from(error)),
+                            )
+                        })
+                })
+                .collect::<Vec<_>>();
             let alerts = self
                 .fleet
                 .alerts
@@ -389,6 +447,29 @@ impl HardwareScopeApp {
                     .child(div().flex().flex_col().gap_1().children(containers))
                     .child(section_title(theme, self.tr("fleet.checks")))
                     .child(div().flex().flex_col().gap_1().children(checks))
+                    .child(section_title(theme, self.tr("fleet.benchmarks")))
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(self.tr("fleet.benchmark_hint")),
+                    )
+                    .child(div().flex().flex_col().gap_1().children(benchmarks))
+                    .when_some(self.fleet.benchmark_result.clone(), |this, result| {
+                        this.child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_size(px(9.5))
+                                .font_family(theme.mono_font.clone())
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(
+                                    result.chars().take(4000).collect::<String>(),
+                                )),
+                        )
+                    })
                     .child(section_title(theme, self.tr("fleet.alerts")))
                     .child(div().flex().flex_col().gap_1().children(alerts)),
             );

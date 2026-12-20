@@ -14,8 +14,8 @@
 | 1. Baseline audit and FirmwareScope contract inspection | Done | FirmwareScope repo at `665fcae` inspected read-only; 0.9.0 package SHA-256 re-verified |
 | 2. Rust exchange implementation and golden fixtures | Done | `src/exchange/`; 8 valid, 6 invalid fixtures agree; legacy conversion; `tests/firmwarescope_contract.rs` |
 | 3. Real hardware observation export and metadata import | Done | Platform/telemetry/benchmark export; local schema v9 persists observations, imports (SHA-256 dedupe), revision history and discrepancies; CLI record/import/history; migration test from v8 |
-| 4. Firmware intelligence and cross-domain investigation | Partial | Native GPUI Firmware workspace with off-thread queries and explicit states; neutral discrepancy matrix. Cross-domain investigation association and evidence bundle extension pending |
-| 5. Distributed benchmark GPUI and authorization lifecycle | Not started | Backend authorization from 0.9.0 preserved |
+| 4. Firmware intelligence and cross-domain investigation | Partial | Native GPUI Firmware workspace with off-thread queries and explicit states; neutral discrepancy matrix; firmware context panel in Investigation; firmware metadata section in evidence bundles (backward compatible). Persistent analyst hypothesis links and the full cross-domain investigation engine remain pending |
+| 5. Distributed benchmark GPUI and authorization lifecycle | Partial | Read-only Infrastructure dashboard shows per-host requests, status, expiry, errors and bounded results; owner-signed grant backend and replay protection preserved |
 | 6. Fleet reliability, privacy, persistence and recovery | Not started | |
 | 7. Actual interoperability acceptance, performance and release | Partial | Real FirmwareScope validator acceptance done; full round trip and release pending |
 
@@ -113,14 +113,14 @@ the documented limitations below.
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     646 passed, 0 failed
-  binary:      100 passed, 0 failed
+  library:     647 passed, 0 failed
+  binary:      101 passed, 0 failed
   integration:  31 passed, 0 failed
-  total:       777 passed, 0 failed
+  total:       779 passed, 0 failed
 GitHub Actions CI                                 passed (run 50509969300, commit 8545231)
 ```
 
-The 0.9.0 baseline had 743 tests. This tree adds 34.
+The 0.9.0 baseline had 743 tests. This tree adds 36.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host

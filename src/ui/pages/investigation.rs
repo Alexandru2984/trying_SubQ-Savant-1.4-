@@ -956,7 +956,108 @@ impl HardwareScopeApp {
             .child(diagnoses)
             .child(section_title(theme, self.tr("investigation.timeline")))
             .child(events)
+            .child(self.firmware_context_panel(theme))
             .into_any_element()
+    }
+
+    /// Firmware observations and imported metadata associated with the
+    /// selected incident, kept distinct by source and observation domain.
+    fn firmware_context_panel(&self, theme: &Theme) -> impl IntoElement {
+        let observations: Vec<_> = self
+            .investigation
+            .firmware_context
+            .iter()
+            .take(20)
+            .map(|observation| {
+                div()
+                    .text_size(px(10.0))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(format!(
+                        "{} · {} · {} · fw {} · rev {}",
+                        observation.collected_at_ms,
+                        observation.platform_identity,
+                        observation.source.as_str(),
+                        observation.firmware_version.as_deref().unwrap_or("-"),
+                        observation.firmware_revision.as_deref().unwrap_or("-")
+                    )))
+            })
+            .collect();
+        let imports: Vec<_> = self
+            .investigation
+            .firmware_imports
+            .iter()
+            .take(20)
+            .map(|document| {
+                div()
+                    .text_size(px(10.0))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(format!(
+                        "{} · {} · {} · sha256 {}…",
+                        document.imported_at_ms,
+                        document.document_type,
+                        document.observation_domain,
+                        &document.document_sha256[..12.min(document.document_sha256.len())]
+                    )))
+            })
+            .collect();
+        let discrepancies: Vec<_> = self
+            .investigation
+            .firmware_discrepancies
+            .iter()
+            .take(20)
+            .map(|row| {
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(format!(
+                        "{} · {} · local={:?} imported={:?}",
+                        row.field,
+                        row.class.as_str(),
+                        row.local,
+                        row.imported
+                    )))
+            })
+            .collect();
+        let empty = observations.is_empty() && imports.is_empty();
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(
+                theme,
+                self.tr("investigation.firmware_context"),
+            ))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("investigation.firmware_window")),
+            )
+            .when_some(
+                self.investigation.firmware_message.clone(),
+                |this, message| {
+                    this.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.warning)
+                            .child(SharedString::from(message)),
+                    )
+                },
+            )
+            .when(empty, |this| {
+                this.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_faint)
+                        .child(self.tr("investigation.firmware_none")),
+                )
+            })
+            .children(observations)
+            .children(imports)
+            .children(discrepancies)
     }
 
     pub(crate) fn page_investigation(

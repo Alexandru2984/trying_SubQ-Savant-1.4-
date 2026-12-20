@@ -333,6 +333,10 @@ pub(crate) struct InvestigationUi {
     pub local_result: Option<Result<GroundedDraft, String>>,
     pub benchmark_window: Option<BenchmarkWindowView>,
     pub benchmark_pending: Option<(i64, u64, u64, String)>,
+    pub firmware_context: Vec<hardwarescope::firmware::FirmwareObservation>,
+    pub firmware_imports: Vec<hardwarescope::firmware::ImportedFirmwareDocument>,
+    pub firmware_discrepancies: Vec<hardwarescope::firmware::DiscrepancyRow>,
+    pub firmware_message: Option<String>,
     pub message: Option<String>,
 }
 
@@ -355,6 +359,10 @@ impl InvestigationUi {
             local_result: None,
             benchmark_window: None,
             benchmark_pending: None,
+            firmware_context: Vec::new(),
+            firmware_imports: Vec::new(),
+            firmware_discrepancies: Vec::new(),
+            firmware_message: None,
             message: None,
         }
     }
@@ -1191,6 +1199,139 @@ impl HardwareScopeApp {
         self.investigation.correlations.clear();
         self.investigation.assistant_answer = None;
         self.investigation.local_result = None;
+        self.refresh_firmware_context();
+    }
+
+    /// Load firmware observations and imported metadata that overlap the
+    /// selected incident, keeping source/domain labels intact.
+    fn refresh_firmware_context(&mut self) {
+        self.investigation.firmware_context.clear();
+        self.investigation.firmware_imports.clear();
+        self.investigation.firmware_discrepancies.clear();
+        self.investigation.firmware_message = None;
+        let Some(id) = self.investigation.selected_incident.clone() else {
+            return;
+        };
+        let Some((start, end)) = self.incident_store.get(&id).map(|incident| {
+            (
+                incident.started_at_ms,
+                incident.updated_at_ms.max(incident.started_at_ms),
+            )
+        }) else {
+            self.investigation.firmware_message =
+                Some("Firmware context unavailable: incident not found.".into());
+            return;
+        };
+        let Some(storage) = self.storage.as_ref() else {
+            self.investigation.firmware_message =
+                Some("Firmware context unavailable: local history is not open.".into());
+            return;
+        };
+        // One hour of margin on each side keeps nearby firmware observations
+        // useful without silently treating them as part of the incident.
+        let window_start = start.saturating_sub(3_600_000);
+        let window_end = end.saturating_add(3_600_000);
+        let observations: Vec<_> = storage
+            .firmware_observations(None, 2_000)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|observation| {
+                observation.collected_at_ms >= window_start
+                    && observation.collected_at_ms <= window_end
+            })
+            .take(50)
+            .collect();
+        let imports: Vec<_> = storage
+            .firmware_imports(2_000)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|document| {
+                document.imported_at_ms >= window_start && document.imported_at_ms <= window_end
+            })
+            .take(50)
+            .collect();
+        let mut platforms = std::collections::BTreeSet::new();
+        for observation in &observations {
+            platforms.insert(observation.platform_identity.clone());
+        }
+        for document in &imports {
+            platforms.insert(document.platform_identity.clone());
+        }
+        let mut discrepancies = Vec::new();
+        for platform in platforms.into_iter().take(8) {
+            discrepancies.extend(
+                storage
+                    .firmware_discrepancies(&platform)
+                    .unwrap_or_default(),
+            );
+        }
+        self.investigation.firmware_context = observations;
+        self.investigation.firmware_imports = imports;
+        self.investigation.firmware_discrepancies = discrepancies;
+    }
+
+    /// Firmware metadata overlapping an incident, for a metadata-only
+    /// evidence bundle. Returns `None` when nothing relevant is stored.
+    fn firmware_evidence_for_incident(
+        &self,
+        incident: &hardwarescope::incident::Incident,
+    ) -> Option<hardwarescope::evidence::FirmwareEvidence> {
+        let storage = self.storage.as_ref()?;
+        let start = incident.started_at_ms.saturating_sub(3_600_000);
+        let end = incident
+            .updated_at_ms
+            .max(incident.started_at_ms)
+            .saturating_add(3_600_000);
+        let observations: Vec<_> = storage
+            .firmware_observations(None, 2_000)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|observation| {
+                observation.collected_at_ms >= start && observation.collected_at_ms <= end
+            })
+            .take(64)
+            .collect();
+        let imports: Vec<_> = storage
+            .firmware_imports(2_000)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|document| document.imported_at_ms >= start && document.imported_at_ms <= end)
+            .take(64)
+            .collect();
+        if observations.is_empty() && imports.is_empty() {
+            return None;
+        }
+        let mut platforms = std::collections::BTreeSet::new();
+        for observation in &observations {
+            platforms.insert(observation.platform_identity.clone());
+        }
+        for document in &imports {
+            platforms.insert(document.platform_identity.clone());
+        }
+        let mut revisions = Vec::new();
+        let mut discrepancies = Vec::new();
+        for platform in platforms.iter().take(16) {
+            revisions.extend(
+                storage
+                    .firmware_revisions(Some(platform))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(32),
+            );
+            discrepancies.extend(
+                storage
+                    .firmware_discrepancies(platform)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(64),
+            );
+        }
+        Some(hardwarescope::evidence::FirmwareEvidence::new(
+            &observations,
+            &imports,
+            revisions,
+            discrepancies,
+        ))
     }
 
     pub(crate) fn cycle_incident_filter(&mut self) {
@@ -1719,6 +1860,7 @@ impl HardwareScopeApp {
                 synthetic: event.provenance.synthetic,
             })
             .collect();
+        let firmware = self.firmware_evidence_for_incident(&incident);
         let payload = EvidencePayload {
             inventory: Some(InventoryEvidence::from_inventory(&self.inventory)),
             sensors: Vec::new(),
@@ -1734,6 +1876,7 @@ impl HardwareScopeApp {
                 "Statistical anomalies are relative to configured baselines, not hardware safety limits".to_string(),
             ],
             provenance,
+            firmware,
         };
         let bundle = match EvidenceBundle::new(
             payload,

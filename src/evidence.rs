@@ -32,6 +32,10 @@ pub const MAX_DIAGNOSES: usize = 10_000;
 pub const MAX_CAPABILITIES: usize = 512;
 pub const MAX_LIMITATIONS: usize = 256;
 pub const MAX_PROVENANCE_ENTRIES: usize = 1_024;
+pub const MAX_FIRMWARE_OBSERVATIONS: usize = 4_096;
+pub const MAX_FIRMWARE_IMPORTS: usize = 4_096;
+pub const MAX_FIRMWARE_REVISIONS: usize = 4_096;
+pub const MAX_FIRMWARE_DISCREPANCIES: usize = 1_024;
 pub const MAX_BUNDLE_TEXT_CHARS: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
@@ -249,6 +253,194 @@ pub struct EvidencePayload {
     pub capabilities: Vec<CollectorCapability>,
     pub limitations: Vec<String>,
     pub provenance: Vec<BundleProvenance>,
+    /// Optional firmware/hardware identity metadata. Older bundles omit it.
+    pub firmware: Option<FirmwareEvidence>,
+}
+
+/// One firmware observation in a portable bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareEvidenceObservation {
+    pub platform_identity: String,
+    pub source: String,
+    pub source_id: String,
+    pub collected_at_ms: u64,
+    pub firmware_vendor: Option<String>,
+    pub firmware_version: Option<String>,
+    pub firmware_revision: Option<String>,
+    pub firmware_date: Option<String>,
+    pub system_manufacturer: Option<String>,
+    pub system_product: Option<String>,
+    pub board_manufacturer: Option<String>,
+    pub board_product: Option<String>,
+    pub board_version: Option<String>,
+    pub architecture: Option<String>,
+    pub document_sha256: Option<String>,
+}
+
+impl From<&crate::firmware::FirmwareObservation> for FirmwareEvidenceObservation {
+    fn from(observation: &crate::firmware::FirmwareObservation) -> Self {
+        Self {
+            platform_identity: observation.platform_identity.clone(),
+            source: observation.source.as_str().to_string(),
+            source_id: observation.source_id.clone(),
+            collected_at_ms: observation.collected_at_ms,
+            firmware_vendor: observation.firmware_vendor.clone(),
+            firmware_version: observation.firmware_version.clone(),
+            firmware_revision: observation.firmware_revision.clone(),
+            firmware_date: observation.firmware_date.clone(),
+            system_manufacturer: observation.system_manufacturer.clone(),
+            system_product: observation.system_product.clone(),
+            board_manufacturer: observation.board_manufacturer.clone(),
+            board_product: observation.board_product.clone(),
+            board_version: observation.board_version.clone(),
+            architecture: observation.architecture.clone(),
+            document_sha256: observation.document_sha256.clone(),
+        }
+    }
+}
+
+/// One imported FirmwareScope document reference. Raw payload is not
+/// included: the bundle is metadata-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirmwareEvidenceImport {
+    pub imported_at_ms: u64,
+    pub source_name: String,
+    pub source_version: String,
+    pub document_id: String,
+    pub document_type: String,
+    pub observation_domain: String,
+    pub contract_version: u32,
+    pub contract_minor: u32,
+    pub document_sha256: String,
+    pub platform_identity: String,
+    pub firmware_vendor: Option<String>,
+    pub firmware_version: Option<String>,
+    pub firmware_revision: Option<String>,
+}
+
+impl From<&crate::firmware::ImportedFirmwareDocument> for FirmwareEvidenceImport {
+    fn from(document: &crate::firmware::ImportedFirmwareDocument) -> Self {
+        Self {
+            imported_at_ms: document.imported_at_ms,
+            source_name: document.source_name.clone(),
+            source_version: document.source_version.clone(),
+            document_id: document.document_id.clone(),
+            document_type: document.document_type.clone(),
+            observation_domain: document.observation_domain.clone(),
+            contract_version: document.contract_version,
+            contract_minor: document.contract_minor,
+            document_sha256: document.document_sha256.clone(),
+            platform_identity: document.platform_identity.clone(),
+            firmware_vendor: document.firmware_vendor.clone(),
+            firmware_version: document.firmware_version.clone(),
+            firmware_revision: document.firmware_revision.clone(),
+        }
+    }
+}
+
+/// Firmware-aware metadata section of an evidence bundle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FirmwareEvidence {
+    pub observations: Vec<FirmwareEvidenceObservation>,
+    pub imports: Vec<FirmwareEvidenceImport>,
+    pub revisions: Vec<crate::firmware::FirmwareRevision>,
+    pub discrepancies: Vec<crate::firmware::DiscrepancyRow>,
+    pub limitations: Vec<String>,
+}
+
+impl FirmwareEvidence {
+    pub fn new(
+        observations: &[crate::firmware::FirmwareObservation],
+        imports: &[crate::firmware::ImportedFirmwareDocument],
+        revisions: Vec<crate::firmware::FirmwareRevision>,
+        discrepancies: Vec<crate::firmware::DiscrepancyRow>,
+    ) -> Self {
+        Self {
+            observations: observations.iter().map(Into::into).collect(),
+            imports: imports.iter().map(Into::into).collect(),
+            revisions,
+            discrepancies,
+            limitations: vec![
+                "Imported metadata is attributed to its source domain; it is not a local physical measurement."
+                    .into(),
+                "Integrity hashes are not authentication and do not establish factual accuracy."
+                    .into(),
+            ],
+        }
+    }
+
+    fn validate(&self) -> Result<(), EvidenceError> {
+        if self.observations.len() > MAX_FIRMWARE_OBSERVATIONS {
+            return Err(EvidenceError::Invalid(
+                "too many firmware observations".into(),
+            ));
+        }
+        if self.imports.len() > MAX_FIRMWARE_IMPORTS {
+            return Err(EvidenceError::Invalid("too many firmware imports".into()));
+        }
+        if self.revisions.len() > MAX_FIRMWARE_REVISIONS {
+            return Err(EvidenceError::Invalid("too many firmware revisions".into()));
+        }
+        if self.discrepancies.len() > MAX_FIRMWARE_DISCREPANCIES {
+            return Err(EvidenceError::Invalid(
+                "too many firmware discrepancies".into(),
+            ));
+        }
+        for observation in &self.observations {
+            for text in [
+                Some(&observation.platform_identity),
+                Some(&observation.source),
+                Some(&observation.source_id),
+                observation.firmware_vendor.as_ref(),
+                observation.firmware_version.as_ref(),
+                observation.firmware_revision.as_ref(),
+                observation.system_manufacturer.as_ref(),
+                observation.system_product.as_ref(),
+                observation.board_manufacturer.as_ref(),
+                observation.board_product.as_ref(),
+                observation.board_version.as_ref(),
+                observation.architecture.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                validate_text("firmware observation", text)?;
+            }
+        }
+        for document in &self.imports {
+            for text in [
+                Some(&document.source_name),
+                Some(&document.source_version),
+                Some(&document.document_id),
+                Some(&document.document_type),
+                Some(&document.observation_domain),
+                Some(&document.platform_identity),
+                document.firmware_vendor.as_ref(),
+                document.firmware_version.as_ref(),
+                document.firmware_revision.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                validate_text("firmware import", text)?;
+            }
+            if document.document_sha256.len() != 64
+                || !document
+                    .document_sha256
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit())
+            {
+                return Err(EvidenceError::Invalid(
+                    "firmware import digest is invalid".into(),
+                ));
+            }
+        }
+        for limitation in &self.limitations {
+            validate_text("firmware limitation", limitation)?;
+        }
+        Ok(())
+    }
 }
 
 impl EvidencePayload {
@@ -298,6 +490,18 @@ impl EvidencePayload {
         }
         for provenance in &self.provenance {
             include(provenance.at_ms);
+        }
+        if let Some(firmware) = &self.firmware {
+            for observation in &firmware.observations {
+                include(observation.collected_at_ms);
+            }
+            for document in &firmware.imports {
+                include(document.imported_at_ms);
+            }
+            for revision in &firmware.revisions {
+                include(revision.first_observed_ms);
+                include(revision.last_observed_ms);
+            }
         }
         start
             .zip(end)
@@ -370,6 +574,43 @@ impl EvidencePayload {
         }
         for provenance in &mut self.provenance {
             redact(&mut provenance.source);
+        }
+        if let Some(firmware) = &mut self.firmware {
+            for observation in &mut firmware.observations {
+                for text in [
+                    Some(&mut observation.platform_identity),
+                    Some(&mut observation.source_id),
+                    observation.firmware_vendor.as_mut(),
+                    observation.firmware_version.as_mut(),
+                    observation.firmware_revision.as_mut(),
+                    observation.system_manufacturer.as_mut(),
+                    observation.system_product.as_mut(),
+                    observation.board_manufacturer.as_mut(),
+                    observation.board_product.as_mut(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    redact(text);
+                }
+            }
+            for document in &mut firmware.imports {
+                for text in [
+                    Some(&mut document.document_id),
+                    Some(&mut document.platform_identity),
+                    document.firmware_vendor.as_mut(),
+                    document.firmware_version.as_mut(),
+                    document.firmware_revision.as_mut(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    redact(text);
+                }
+            }
+            for limitation in &mut firmware.limitations {
+                redact(limitation);
+            }
         }
     }
 
@@ -492,6 +733,9 @@ impl EvidencePayload {
         }
         for limitation in &self.limitations {
             validate_text("limitation", limitation)?;
+        }
+        if let Some(firmware) = &self.firmware {
+            firmware.validate()?;
         }
         if self.provenance.len() > MAX_PROVENANCE_ENTRIES {
             return Err(EvidenceError::Invalid(
@@ -864,6 +1108,55 @@ impl EvidenceBundle {
                 diagnosis.id, diagnosis.classification
             );
         }
+        if let Some(firmware) = &self.payload.firmware {
+            let _ = writeln!(output, "\n== Firmware and platform metadata ==");
+            for observation in &firmware.observations {
+                let _ = writeln!(
+                    output,
+                    "observation {} [{}] {} fw={} rev={} at {}",
+                    observation.platform_identity,
+                    observation.source,
+                    observation.source_id,
+                    observation.firmware_version.as_deref().unwrap_or("-"),
+                    observation.firmware_revision.as_deref().unwrap_or("-"),
+                    observation.collected_at_ms
+                );
+            }
+            for document in &firmware.imports {
+                let _ = writeln!(
+                    output,
+                    "import {} {} [{}] sha256 {}",
+                    document.document_id,
+                    document.document_type,
+                    document.observation_domain,
+                    document.document_sha256
+                );
+            }
+            for revision in &firmware.revisions {
+                let _ = writeln!(
+                    output,
+                    "revision {} {} first={} last={} count={}",
+                    revision.platform_identity,
+                    revision.revision_label,
+                    revision.first_observed_ms,
+                    revision.last_observed_ms,
+                    revision.observation_count
+                );
+            }
+            for row in &firmware.discrepancies {
+                let _ = writeln!(
+                    output,
+                    "discrepancy {} {} local={:?} imported={:?}",
+                    row.field,
+                    row.class.as_str(),
+                    row.local,
+                    row.imported
+                );
+            }
+            for limitation in &firmware.limitations {
+                let _ = writeln!(output, "firmware limitation: {limitation}");
+            }
+        }
         for limitation in &self.payload.limitations {
             let _ = writeln!(output, "limitation: {limitation}");
         }
@@ -902,6 +1195,36 @@ impl EvidenceBundle {
                     "<p><strong>{}</strong> · {}</p>",
                     escape_html(&diagnosis.title_key),
                     escape_html(diagnosis.classification.label_key())
+                ));
+            }
+            rows.push_str("</section>");
+        }
+        if let Some(firmware) = &self.payload.firmware {
+            rows.push_str("<section><h2>Firmware and platform metadata</h2>");
+            for observation in &firmware.observations {
+                rows.push_str(&format!(
+                    "<p><span class=mono>{}</span> · {} · fw {} · rev {}</p>",
+                    escape_html(&observation.platform_identity),
+                    escape_html(&observation.source),
+                    escape_html(observation.firmware_version.as_deref().unwrap_or("-")),
+                    escape_html(observation.firmware_revision.as_deref().unwrap_or("-"))
+                ));
+            }
+            for document in &firmware.imports {
+                rows.push_str(&format!(
+                    "<p class=mono>{} · {} · {}</p>",
+                    escape_html(&document.document_id),
+                    escape_html(&document.document_type),
+                    escape_html(&document.observation_domain)
+                ));
+            }
+            for row in &firmware.discrepancies {
+                rows.push_str(&format!(
+                    "<p>{} · {} · {:?} / {:?}</p>",
+                    escape_html(&row.field),
+                    escape_html(row.class.as_str()),
+                    row.local,
+                    row.imported
                 ));
             }
             rows.push_str("</section>");
@@ -1043,6 +1366,12 @@ fn section_hashes(payload: &EvidencePayload) -> Result<BTreeMap<String, String>,
         ("provenance", serde_json::to_vec(&payload.provenance)?),
     ];
     let mut hashes = BTreeMap::new();
+    let mut sections = sections.to_vec();
+    // Only include the firmware section when it is present, so bundles
+    // created before it existed still validate against their manifest.
+    if payload.firmware.is_some() {
+        sections.push(("firmware", serde_json::to_vec(&payload.firmware)?));
+    }
     for (name, bytes) in sections {
         let mut hasher = Sha256::new();
         hasher.update(SECTION_DOMAIN);
@@ -1123,6 +1452,97 @@ mod tests {
             ..EvidencePayload::default()
         };
         EvidenceBundle::new(payload, 10_000, "0.7.0", BundlePrivacy::default()).unwrap()
+    }
+
+    #[test]
+    fn firmware_metadata_section_round_trips_and_is_tamper_evident() {
+        use crate::firmware::{FirmwareObservation, ImportedFirmwareDocument, ObservationSource};
+
+        let observation = FirmwareObservation {
+            id: 1,
+            platform_identity: "acme|board".into(),
+            source: ObservationSource::LocalPhysical,
+            source_id: "local".into(),
+            collected_at_ms: 1_000,
+            firmware_vendor: Some("Acme".into()),
+            firmware_version: Some("1.0".into()),
+            firmware_revision: Some("R1".into()),
+            firmware_date: None,
+            system_manufacturer: Some("Acme".into()),
+            system_product: Some("Board".into()),
+            board_manufacturer: None,
+            board_product: None,
+            board_version: None,
+            architecture: Some("x86_64".into()),
+            document_sha256: None,
+        };
+        let imported = ImportedFirmwareDocument {
+            id: 1,
+            imported_at_ms: 2_000,
+            source_name: "FirmwareScope".into(),
+            source_version: "0.9.0".into(),
+            document_id: "doc-1".into(),
+            document_type: "platform_inventory".into(),
+            observation_domain: "synthetic_fixture".into(),
+            contract_version: 1,
+            contract_minor: 0,
+            document_sha256: "a".repeat(64),
+            file_name: "observation.json".into(),
+            platform_identity: "acme|board".into(),
+            firmware_vendor: Some("Acme".into()),
+            firmware_version: Some("2.0".into()),
+            firmware_revision: Some("R2".into()),
+        };
+        let firmware = FirmwareEvidence::new(
+            &[observation],
+            &[imported],
+            Vec::new(),
+            vec![crate::firmware::DiscrepancyRow {
+                field: "firmware.version".into(),
+                local: Some("1.0".into()),
+                imported: Some("2.0".into()),
+                class: crate::firmware::DiscrepancyClass::Different,
+                explanation: "Values differ; this is not automatically a defect.".into(),
+            }],
+        );
+        let payload = EvidencePayload {
+            firmware: Some(firmware),
+            ..EvidencePayload::default()
+        };
+        let firmware_bundle =
+            EvidenceBundle::new(payload, 10_000, "0.10.0", BundlePrivacy::default()).unwrap();
+        assert!(
+            firmware_bundle
+                .manifest
+                .section_hashes
+                .contains_key("firmware")
+        );
+        let bytes = firmware_bundle.to_bytes().unwrap();
+        let imported = EvidenceBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(imported, firmware_bundle);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("payload_json"));
+        assert!(
+            firmware_bundle
+                .render_text()
+                .contains("Firmware and platform metadata")
+        );
+        assert!(
+            firmware_bundle
+                .render_html()
+                .contains("Firmware and platform metadata")
+        );
+
+        let mut tampered = firmware_bundle;
+        tampered.payload.firmware.as_mut().unwrap().observations[0].firmware_version =
+            Some("evil".into());
+        assert!(tampered.validate().is_err());
+
+        // A bundle without firmware keeps the original 11 section hashes and
+        // remains valid (backward compatibility).
+        let legacy = bundle();
+        assert!(!legacy.manifest.section_hashes.contains_key("firmware"));
+        legacy.validate().unwrap();
     }
 
     #[test]

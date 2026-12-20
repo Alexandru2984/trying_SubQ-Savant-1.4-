@@ -1832,6 +1832,20 @@ impl FleetStorage {
         Ok(changed == 1)
     }
 
+    /// Bounded stored result JSON for one benchmark request.
+    pub fn benchmark_result(&self, request_id: &str) -> Result<Option<String>, FleetStorageError> {
+        let connection = self.connection();
+        connection
+            .query_row(
+                "SELECT result_json FROM benchmark_requests WHERE request_id = ?1",
+                params![request_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(FleetStorageError::from)
+    }
+
     /// List queued and completed benchmark requests.
     pub fn benchmark_requests(
         &self,
