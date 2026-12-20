@@ -40,6 +40,8 @@ database uses an independent schema version.
 - Authenticated collector management endpoint for typed, bounded benchmark submission, cancellation of not-yet-started requests, host/request listing and a capability status. It has its own 0600 bearer token, is loopback by default, is rate limited and never bypasses the agent's local-owner Ed25519 grant. There is no shell, arbitrary job or GPU workload.
 - Fleet GPUI benchmark form (workload, duration, thread budget) with background submission/cancellation and result inspection when the management endpoint is configured; the desktop database stays read-only.
 - Collector CLI `management init|status` for token-file creation and diagnostics.
+- Explicit benchmark lifecycle states (`pending`, `running`, `completed`, `failed`, `rejected`, `cancelled`, `expired`, `interrupted`) in fleet schema v3, with a transactional table migration. The agent writes an in-flight marker before announcing `running` and reports `interrupted` on the next start after a crash. The GPUI shows running/interrupted status and start time; cancellation remains limited to queued requests with no remote process control.
+- GPUI state-load performance measurements for 100 fleet hosts and 50 firmware platforms.
 
 ## 0.9.0
 

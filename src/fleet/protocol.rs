@@ -539,19 +539,23 @@ impl BenchmarkJob {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BenchmarkStatus {
+    Running,
     Completed,
     Failed,
     Rejected,
     Cancelled,
+    Interrupted,
 }
 
 impl BenchmarkStatus {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Running => "running",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Rejected => "rejected",
             Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
         }
     }
 }
@@ -644,6 +648,15 @@ impl BenchmarkReport {
             return Err(invalid("duration_ms", "must be at most 5 minutes"));
         }
         if let Some(json) = &self.result_json {
+            if !matches!(
+                self.status,
+                BenchmarkStatus::Completed | BenchmarkStatus::Failed
+            ) {
+                return Err(invalid(
+                    "result_json",
+                    "is only accepted for completed or failed runs",
+                ));
+            }
             if json.len() > 64 * 1024 {
                 return Err(invalid("result_json", "is larger than 64 KiB"));
             }

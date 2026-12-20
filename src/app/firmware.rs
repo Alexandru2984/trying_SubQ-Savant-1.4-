@@ -287,6 +287,51 @@ mod tests {
     }
 
     #[test]
+    fn firmware_load_state_cost_is_bounded() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("history.sqlite3");
+        {
+            let mut storage = Storage::open(&path).unwrap();
+            for platform in 0..50u64 {
+                for index in 0..10u64 {
+                    storage
+                        .record_firmware_observation(&FirmwareObservation {
+                            id: 0,
+                            platform_identity: format!("vendor-{platform}|board"),
+                            source: ObservationSource::LocalPhysical,
+                            source_id: "local".into(),
+                            collected_at_ms: 1_000 + index,
+                            firmware_vendor: Some("Vendor".into()),
+                            firmware_version: Some(format!("1.{index}")),
+                            firmware_revision: Some("R1".into()),
+                            firmware_date: None,
+                            system_manufacturer: Some("Vendor".into()),
+                            system_product: Some("Board".into()),
+                            board_manufacturer: None,
+                            board_product: None,
+                            board_version: None,
+                            architecture: Some("x86_64".into()),
+                            document_sha256: None,
+                        })
+                        .unwrap();
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let data = load(&path, None, &AtomicBool::new(false)).unwrap();
+        let elapsed = started.elapsed();
+        println!(
+            "firmware_state platforms={} observations={} revisions={} load_ms={}",
+            data.platforms.len(),
+            data.observations.len(),
+            data.revisions.len(),
+            elapsed.as_millis()
+        );
+        assert_eq!(data.platforms.len(), 50);
+        assert!(elapsed.as_secs() < 10, "load took {elapsed:?}");
+    }
+
+    #[test]
     fn cancellation_marks_the_query_cancelled() {
         let cancel = AtomicBool::new(true);
         let directory = TempDir::new().unwrap();

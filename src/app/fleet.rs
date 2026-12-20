@@ -1165,6 +1165,85 @@ mod tests {
     }
 
     #[test]
+    fn fleet_reload_state_cost_is_bounded() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("fleet.db");
+        {
+            let storage = FleetStorage::open(&path).unwrap();
+            let now = now_ms();
+            for index in 0..100u64 {
+                let host = format!("h_{index:032x}");
+                storage
+                    .upsert_host(
+                        &HostRegistration {
+                            display_name: format!("sim-{index}"),
+                            group: "simulated".into(),
+                            ..Default::default()
+                        },
+                        &host,
+                        1,
+                        now,
+                    )
+                    .unwrap();
+                for sequence in 0..5u64 {
+                    storage
+                        .ingest_batch(
+                            &TelemetryBatch {
+                                batch_id: format!("b_{index}_{sequence}"),
+                                host_id: host.clone(),
+                                agent_instance_id: "i_1".into(),
+                                session_id: "s_1".into(),
+                                boot_id: "boot".into(),
+                                sequence,
+                                collected_at_ms: now + sequence,
+                                samples: vec![MetricSample {
+                                    metric: "cpu.utilization".into(),
+                                    device: None,
+                                    labels: BTreeMap::new(),
+                                    unit: "percent".into(),
+                                    value: Some(sequence as f64),
+                                    availability: Availability::Available,
+                                    source: "test".into(),
+                                    timestamp_ms: now + sequence,
+                                }],
+                                events: Vec::new(),
+                                anomalies: Vec::new(),
+                                collector_health: Vec::new(),
+                                containers: Vec::new(),
+                                services: Vec::new(),
+                                service_checks: Vec::new(),
+                            },
+                            "hash",
+                            now + sequence,
+                        )
+                        .unwrap();
+                }
+            }
+        }
+        let mut fleet = FleetUi::new(Some(path));
+        let started = std::time::Instant::now();
+        fleet.reload();
+        let reload = started.elapsed();
+        let select_started = std::time::Instant::now();
+        let host = fleet.hosts[0].host.host_id.clone();
+        fleet.select(&host);
+        fleet.open_investigation();
+        let investigation = select_started.elapsed();
+        println!(
+            "fleet_state hosts={} reload_ms={} select_and_investigation_ms={}",
+            fleet.hosts.len(),
+            reload.as_millis(),
+            investigation.as_millis()
+        );
+        assert_eq!(fleet.hosts.len(), 100);
+        assert!(reload.as_secs() < 10, "reload took {reload:?}");
+        assert!(
+            investigation.as_secs() < 10,
+            "investigation took {investigation:?}"
+        );
+    }
+
+    #[test]
     fn timed_replay_follows_sample_timestamps() {
         let directory = TempDir::new().unwrap();
         let path = database(&directory);

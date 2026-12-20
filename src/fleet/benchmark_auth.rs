@@ -475,6 +475,38 @@ pub fn execute_job(
     }
 }
 
+/// Marker written before a benchmark starts and removed after it finishes.
+/// A leftover marker on startup means the agent was interrupted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InFlightBenchmark {
+    pub request_id: String,
+    pub workload: String,
+    pub started_at_ms: u64,
+}
+
+/// Path of the in-flight marker inside the agent spool directory.
+pub fn in_flight_path(spool_dir: &Path) -> PathBuf {
+    spool_dir.join("benchmark-inflight.json")
+}
+
+/// Persist the in-flight marker (0600, atomic rename).
+pub fn write_in_flight(path: &Path, marker: &InFlightBenchmark) -> Result<(), AuthorizationError> {
+    let text = serde_json::to_vec(marker)
+        .map_err(|error| AuthorizationError::Malformed(error.to_string()))?;
+    write_private(path, &text).map_err(|error| AuthorizationError::Read(error.to_string()))
+}
+
+/// Read a leftover marker, if valid.
+pub fn read_in_flight(path: &Path) -> Option<InFlightBenchmark> {
+    let text = std::fs::read(path).ok()?;
+    serde_json::from_slice(&text).ok()
+}
+
+/// Remove the marker after a terminal report.
+pub fn clear_in_flight(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
 /// Hash of the authorization request used in logs (no key material).
 pub fn request_fingerprint(job: &BenchmarkJob) -> String {
     sha256_hex(job.signing_text().as_bytes())

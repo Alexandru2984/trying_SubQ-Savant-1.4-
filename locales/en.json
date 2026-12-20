@@ -654,7 +654,7 @@
   "fleet.clock_quality": "Clock quality",
   "fleet.correlations": "Correlations",
   "fleet.benchmarks": "Remote benchmarks",
-  "fleet.benchmark_hint": "Requests are submitted through the collector CLI; this view is read-only. Execution also requires a local-owner grant on the monitored host.",
+  "fleet.benchmark_hint": "Submission uses the authenticated management endpoint when configured. The local owner's grant is still required on the monitored host. Queued requests can be cancelled; running work cannot be stopped remotely.",
   "fleet.benchmark_workload": "Workload",
   "fleet.benchmark_duration": "Duration",
   "fleet.benchmark_threads": "Threads",

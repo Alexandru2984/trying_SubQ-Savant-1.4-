@@ -600,14 +600,32 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
             if report.host_id != host_id {
                 return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
             }
-            match state.storage.complete_benchmark_request(
-                &report.request_id,
-                &host_id,
-                report.status.as_str(),
-                report.result_json.as_deref(),
-                report.error.as_deref(),
-                now,
-            ) {
+            let outcome =
+                match report.status {
+                    super::protocol::BenchmarkStatus::Running => state
+                        .storage
+                        .mark_benchmark_running(&report.request_id, &host_id, now),
+                    super::protocol::BenchmarkStatus::Interrupted => {
+                        state.storage.interrupt_benchmark_request(
+                            &report.request_id,
+                            &host_id,
+                            report
+                                .error
+                                .as_deref()
+                                .unwrap_or("agent reported interruption"),
+                            now,
+                        )
+                    }
+                    _ => state.storage.complete_benchmark_request(
+                        &report.request_id,
+                        &host_id,
+                        report.status.as_str(),
+                        report.result_json.as_deref(),
+                        report.error.as_deref(),
+                        now,
+                    ),
+                };
+            match outcome {
                 Ok(true) => ok_frame(
                     &request_id,
                     ResponseBody::Accepted {
@@ -617,7 +635,7 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
                 Ok(false) => error_frame(
                     &request_id,
                     ErrorCode::Conflict,
-                    "benchmark request is unknown, expired or already completed",
+                    "benchmark request is unknown, already running or already completed",
                 ),
                 Err(_) => error_frame(
                     &request_id,

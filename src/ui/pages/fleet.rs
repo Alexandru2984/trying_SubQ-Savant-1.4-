@@ -353,6 +353,8 @@ impl HardwareScopeApp {
                     let request_id = row.request_id.clone();
                     let status_color = match row.status.as_str() {
                         "completed" => theme.success,
+                        "running" => theme.accent,
+                        "interrupted" => theme.warning,
                         "rejected" | "failed" | "cancelled" => theme.danger,
                         "expired" => theme.text_faint,
                         _ => theme.warning,
@@ -387,8 +389,12 @@ impl HardwareScopeApp {
                                 .font_family(theme.mono_font.clone())
                                 .text_color(theme.text_faint)
                                 .child(SharedString::from(format!(
-                                    "{} · expires {}",
-                                    row.request_id, row.expires_at_ms
+                                    "{} · expires {}{}",
+                                    row.request_id,
+                                    row.expires_at_ms,
+                                    row.started_at_ms
+                                        .map(|started| format!(" · started {started}"))
+                                        .unwrap_or_default()
                                 ))),
                         )
                         .when_some(row.error.clone(), |this, error| {

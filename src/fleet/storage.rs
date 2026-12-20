@@ -17,7 +17,7 @@ use super::protocol::{
 };
 
 /// Schema version for `fleet.db`.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 /// Maximum hosts in a single listing page.
 pub const MAX_HOSTS: u32 = 10_000;
 /// Maximum samples returned by one query.
@@ -253,6 +253,9 @@ impl FleetStorage {
         }
         if version < 2 {
             transaction.execute_batch(SCHEMA_V2)?;
+        }
+        if version < 3 {
+            transaction.execute_batch(SCHEMA_V3)?;
         }
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
@@ -1817,7 +1820,10 @@ impl FleetStorage {
         error: Option<&str>,
         now: u64,
     ) -> Result<bool, FleetStorageError> {
-        if !matches!(status, "completed" | "failed" | "rejected" | "cancelled") {
+        if !matches!(
+            status,
+            "completed" | "failed" | "rejected" | "cancelled" | "interrupted"
+        ) {
             return Err(FleetStorageError::InvalidData(
                 "invalid benchmark status".into(),
             ));
@@ -1825,8 +1831,8 @@ impl FleetStorage {
         let connection = self.connection();
         let changed = connection.execute(
             "UPDATE benchmark_requests
-             SET status = ?3, result_json = ?4, error = ?5, completed_at_ms = ?6
-             WHERE request_id = ?1 AND host_id = ?2 AND status = 'pending'",
+             SET status = ?3, result_json = ?4, error = ?5, completed_at_ms = ?6, updated_at_ms = ?6
+             WHERE request_id = ?1 AND host_id = ?2 AND status IN ('pending','running')",
             params![request_id, host_id, status, result_json, error, now as i64],
         )?;
         Ok(changed == 1)
@@ -1846,6 +1852,58 @@ impl FleetStorage {
             .map_err(FleetStorageError::from)
     }
 
+    /// Record that an agent started a request. Only pending requests can
+    /// start, which prevents duplicate execution.
+    pub fn mark_benchmark_running(
+        &self,
+        request_id: &str,
+        host_id: &str,
+        now: u64,
+    ) -> Result<bool, FleetStorageError> {
+        let connection = self.connection();
+        Ok(connection.execute(
+            "UPDATE benchmark_requests
+             SET status = 'running', started_at_ms = ?3, updated_at_ms = ?3
+             WHERE request_id = ?1 AND host_id = ?2 AND status = 'pending'",
+            params![request_id, host_id, now as i64],
+        )? == 1)
+    }
+
+    /// Mark a running request as interrupted (agent restart or stale lease).
+    pub fn interrupt_benchmark_request(
+        &self,
+        request_id: &str,
+        host_id: &str,
+        error: &str,
+        now: u64,
+    ) -> Result<bool, FleetStorageError> {
+        let connection = self.connection();
+        Ok(connection.execute(
+            "UPDATE benchmark_requests
+             SET status = 'interrupted', error = ?3, completed_at_ms = ?4, updated_at_ms = ?4
+             WHERE request_id = ?1 AND host_id = ?2 AND status = 'running'",
+            params![request_id, host_id, error, now as i64],
+        )? == 1)
+    }
+
+    /// Recover requests left running by a crashed agent or collector. This is
+    /// bookkeeping only; it cannot stop a process.
+    pub fn interrupt_stale_running(
+        &self,
+        now: u64,
+        stale_after_ms: u64,
+    ) -> Result<usize, FleetStorageError> {
+        let cutoff = now.saturating_sub(stale_after_ms) as i64;
+        let connection = self.connection();
+        Ok(connection.execute(
+            "UPDATE benchmark_requests
+             SET status = 'interrupted', error = 'no heartbeat from the agent within the stale window',
+                 completed_at_ms = ?1, updated_at_ms = ?1
+             WHERE status = 'running' AND COALESCE(updated_at_ms, started_at_ms, issued_at_ms) <= ?2",
+            params![now as i64, cutoff],
+        )?)
+    }
+
     /// List queued and completed benchmark requests.
     pub fn benchmark_requests(
         &self,
@@ -1855,7 +1913,8 @@ impl FleetStorage {
         let connection = self.connection();
         let mut statement = connection.prepare(
             "SELECT request_id, host_id, workload, duration_ms, threads, status,
-                    issued_at_ms, expires_at_ms, completed_at_ms, error
+                    issued_at_ms, expires_at_ms, completed_at_ms, error,
+                    started_at_ms, updated_at_ms
              FROM benchmark_requests
              WHERE (?1 IS NULL OR host_id = ?1)
              ORDER BY issued_at_ms DESC LIMIT ?2",
@@ -1872,6 +1931,8 @@ impl FleetStorage {
                 expires_at_ms: row.get::<_, i64>(7)? as u64,
                 completed_at_ms: row.get::<_, Option<i64>>(8)?.map(|value| value as u64),
                 error: row.get(9)?,
+                started_at_ms: row.get::<_, Option<i64>>(10)?.map(|value| value as u64),
+                updated_at_ms: row.get::<_, Option<i64>>(11)?.map(|value| value as u64),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>()
@@ -1918,6 +1979,8 @@ pub struct BenchmarkRequestRow {
     pub expires_at_ms: u64,
     pub completed_at_ms: Option<u64>,
     pub error: Option<String>,
+    pub started_at_ms: Option<u64>,
+    pub updated_at_ms: Option<u64>,
 }
 
 fn read_alert_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<super::alerts::AlertEventRow> {
@@ -2357,6 +2420,36 @@ CREATE TABLE benchmark_requests (
 CREATE INDEX benchmark_requests_host ON benchmark_requests(host_id, status, issued_at_ms);
 "#;
 
+const SCHEMA_V3: &str = r#"
+CREATE TABLE benchmark_requests_v3 (
+    request_id TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL REFERENCES hosts(host_id) ON DELETE CASCADE,
+    workload TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    threads INTEGER NOT NULL,
+    storage_file_bytes INTEGER NOT NULL DEFAULT 0,
+    nonce TEXT NOT NULL UNIQUE,
+    issued_at_ms INTEGER NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending','running','completed','failed','rejected','cancelled','expired','interrupted')),
+    result_json TEXT,
+    error TEXT,
+    completed_at_ms INTEGER,
+    started_at_ms INTEGER,
+    updated_at_ms INTEGER
+);
+INSERT INTO benchmark_requests_v3
+    (request_id, host_id, workload, duration_ms, threads, storage_file_bytes, nonce,
+     issued_at_ms, expires_at_ms, status, result_json, error, completed_at_ms)
+SELECT request_id, host_id, workload, duration_ms, threads, storage_file_bytes, nonce,
+       issued_at_ms, expires_at_ms, status, result_json, error, completed_at_ms
+FROM benchmark_requests;
+DROP TABLE benchmark_requests;
+ALTER TABLE benchmark_requests_v3 RENAME TO benchmark_requests;
+CREATE INDEX benchmark_requests_host ON benchmark_requests(host_id, status, issued_at_ms);
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2449,7 +2542,7 @@ mod tests {
                 .unwrap();
         }
         let storage = FleetStorage::open(&path).unwrap();
-        assert_eq!(storage.schema_version(), 2);
+        assert_eq!(storage.schema_version(), SCHEMA_VERSION);
         assert_eq!(
             storage.host(HOST_A).unwrap().unwrap().display_name,
             "legacy"
@@ -2614,6 +2707,69 @@ mod tests {
                 .unwrap()
                 .status,
             "expired"
+        );
+    }
+
+    #[test]
+    fn benchmark_running_and_interrupted_states_are_explicit() {
+        use crate::fleet::protocol::BenchmarkJob;
+        let storage = FleetStorage::in_memory().unwrap();
+        add_host(&storage, HOST_A, "alpha");
+        let now = now_ms();
+        let job = BenchmarkJob {
+            request_id: "req_run".into(),
+            workload: "cpu_integer".into(),
+            duration_ms: 200,
+            threads: 1,
+            storage_file_bytes: 0,
+            issued_at_ms: now,
+            expires_at_ms: now + 60_000,
+            nonce: "nonce_run".into(),
+        };
+        storage.enqueue_benchmark_request(HOST_A, &job).unwrap();
+        assert!(
+            storage
+                .mark_benchmark_running("req_run", HOST_A, now + 1)
+                .unwrap()
+        );
+        // A second start is refused, preventing duplicate execution.
+        assert!(
+            !storage
+                .mark_benchmark_running("req_run", HOST_A, now + 2)
+                .unwrap()
+        );
+        assert_eq!(storage.pending_benchmark(HOST_A, now + 3).unwrap(), None);
+        // Running work cannot be cancelled, only interrupted.
+        assert!(
+            !storage
+                .cancel_benchmark_request("req_run", now + 4)
+                .unwrap()
+        );
+        assert!(
+            storage
+                .interrupt_benchmark_request("req_run", HOST_A, "agent restarted", now + 5)
+                .unwrap()
+        );
+        let rows = storage.benchmark_requests(Some(HOST_A), 10).unwrap();
+        assert_eq!(rows[0].status, "interrupted");
+        assert_eq!(rows[0].started_at_ms, Some(now + 1));
+        assert_eq!(rows[0].error.as_deref(), Some("agent restarted"));
+
+        // Stale running rows are recovered by the collector.
+        let second = BenchmarkJob {
+            request_id: "req_stale".into(),
+            nonce: "nonce_stale".into(),
+            ..job
+        };
+        storage.enqueue_benchmark_request(HOST_A, &second).unwrap();
+        storage
+            .mark_benchmark_running("req_stale", HOST_A, now)
+            .unwrap();
+        assert!(
+            storage
+                .interrupt_stale_running(now + 10_000_000, 60_000)
+                .unwrap()
+                >= 1
         );
     }
 

@@ -80,7 +80,7 @@ fn benchmark_runs_only_after_local_owner_authorization() {
         agent_config(
             directory.path(),
             handle.address().to_string(),
-            ca,
+            ca.clone(),
             policy.clone(),
         ),
         Arc::new(AgentCounters::default()),
@@ -161,6 +161,52 @@ fn benchmark_runs_only_after_local_owner_authorization() {
         .benchmark_requests(Some(agent.host_id()), 10)
         .unwrap();
     assert!(rows.iter().any(|row| row.status == "rejected"));
+
+    // A benchmark left running by a crashed agent is reported as
+    // interrupted on the next start, without any remote process control.
+    let running = BenchmarkJob {
+        request_id: format!("req_running_{now}"),
+        workload: "cpu_integer".into(),
+        duration_ms: 200,
+        threads: 1,
+        storage_file_bytes: 0,
+        issued_at_ms: now,
+        expires_at_ms: now + 120_000,
+        nonce: format!("n_running_{now}"),
+    };
+    storage
+        .enqueue_benchmark_request(agent.host_id(), &running)
+        .unwrap();
+    assert!(
+        storage
+            .mark_benchmark_running(&running.request_id, agent.host_id(), now)
+            .unwrap()
+    );
+    let spool = directory.path().join("agent").join("spool");
+    hardwarescope::fleet::benchmark_auth::write_in_flight(
+        &hardwarescope::fleet::benchmark_auth::in_flight_path(&spool),
+        &hardwarescope::fleet::benchmark_auth::InFlightBenchmark {
+            request_id: running.request_id.clone(),
+            workload: running.workload.clone(),
+            started_at_ms: now,
+        },
+    )
+    .unwrap();
+    let mut restarted = Agent::load(
+        agent_config(directory.path(), handle.address().to_string(), ca, policy),
+        Arc::new(AgentCounters::default()),
+    )
+    .unwrap();
+    let report = restarted.report_interrupted_benchmark().unwrap().unwrap();
+    assert_eq!(report.status, BenchmarkStatus::Interrupted);
+    let rows = storage
+        .benchmark_requests(Some(restarted.host_id()), 20)
+        .unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row.request_id == running.request_id && row.status == "interrupted"),
+        "{rows:?}"
+    );
 
     handle.shutdown();
 }

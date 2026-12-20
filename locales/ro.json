@@ -654,7 +654,7 @@
   "fleet.clock_quality": "Calitatea ceasului",
   "fleet.correlations": "Corelații",
   "fleet.benchmarks": "Benchmark-uri la distanță",
-  "fleet.benchmark_hint": "Cererile se trimit prin CLI-ul colectorului; această vedere este doar citire. Execuția cere și o autorizare a proprietarului local pe gazda monitorizată.",
+  "fleet.benchmark_hint": "Trimiterea folosește endpointul de management autentificat când este configurat. Autorizarea proprietarului local rămâne necesară pe gazda monitorizată. Cererile din coadă pot fi anulate; lucrul aflat în execuție nu poate fi oprit de la distanță.",
   "fleet.benchmark_workload": "Sarcină",
   "fleet.benchmark_duration": "Durată",
   "fleet.benchmark_threads": "Fire",

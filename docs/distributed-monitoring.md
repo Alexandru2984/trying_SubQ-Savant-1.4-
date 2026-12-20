@@ -88,7 +88,7 @@ machine is powered off.
 
 ## Multi-host storage
 
-The collector owns `fleet.db` (SQLite, schema version 2, WAL). It is separate
+The collector owns `fleet.db` (SQLite, schema version 3, WAL). It is separate
 from the desktop's local history database. Tables include hosts, enrollment
 tokens, telemetry batches, samples, events, anomalies, collector health,
 heartbeats, agent status, containers, services, service checks, alert rules

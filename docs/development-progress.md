@@ -102,7 +102,7 @@ the documented limitations below.
 ## Protocol and schema versions
 
 - Telemetry protocol: 1 (`PROTOCOL_VERSION`).
-- Collector fleet database schema: 2 (`FLEET_SCHEMA_VERSION`).
+- Collector fleet database schema: 3 (`FLEET_SCHEMA_VERSION`).
 - Desktop local history schema: 11 (firmware intelligence v9, campaigns v10, hypotheses v11; migrations preserve existing data).
 - Application version: 0.9.0.
 
@@ -112,14 +112,14 @@ the documented limitations below.
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     663 passed, 0 failed
-  binary:      101 passed, 0 failed
+  library:     664 passed, 0 failed
+  binary:      103 passed, 0 failed
   integration:  36 passed, 0 failed
-  total:       800 passed, 0 failed
+  total:       803 passed, 0 failed
 GitHub Actions CI                                 passed (run 50627089029, commit a2d0deb)
 ```
 
-The 0.9.0 baseline had 743 tests. This tree adds 57.
+The 0.9.0 baseline had 743 tests. This tree adds 60.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host

@@ -46,6 +46,27 @@ so it is a regression guard, not a precise benchmark.
 | Documentation | `RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked` | Passed |
 | Full suite | `cargo test --locked` | 800 passed |
 
+## GPUI state-load responsiveness (release)
+
+These measure the state/model queries that the GPUI pages run off-thread, not
+rendered frame time:
+
+```
+fleet_state hosts=100 reload_ms=2 select_and_investigation_ms=4
+firmware_state platforms=50 observations=10 revisions=10 load_ms=0
+```
+
+Commands:
+
+```bash
+cargo test --locked --release --bin hardwarescope fleet_reload_state_cost -- --nocapture
+cargo test --locked --release --bin hardwarescope firmware_load_state_cost -- --nocapture
+```
+
+The values are sub-10 ms on this machine for 100 hosts and 50 firmware
+platforms. No frame-time claim is made; actual rendering latency on a display
+was not measured.
+
 ## Not measured
 
 * GPUI frame time or interaction latency on a physical display.

@@ -120,6 +120,7 @@ pub struct Agent {
     clock_quality: AgentClockQuality,
     clock_offset_ms: Option<i64>,
     pending_benchmark: Option<BenchmarkJob>,
+    interrupted_benchmark: Option<super::benchmark_auth::InFlightBenchmark>,
     benchmark_cancel: Arc<AtomicBool>,
 }
 
@@ -142,6 +143,9 @@ impl Agent {
             },
         )?;
         let session_id = session_identifier(&identity);
+        let interrupted_benchmark = super::benchmark_auth::read_in_flight(
+            &super::benchmark_auth::in_flight_path(&config.spool_dir),
+        );
         Ok(Self {
             config,
             identity,
@@ -160,6 +164,7 @@ impl Agent {
             clock_quality: probe_clock_quality(),
             clock_offset_ms: None,
             pending_benchmark: None,
+            interrupted_benchmark,
             benchmark_cancel: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -577,16 +582,79 @@ impl Agent {
             | Err(super::benchmark_auth::AuthorizationError::Disabled) => return Ok(None),
             Err(_) => {}
         }
+        let started_at_ms = now_ms();
+        // Persist an in-flight marker before announcing "running" so a crash
+        // can be reported as interrupted on the next start.
+        let marker = super::benchmark_auth::InFlightBenchmark {
+            request_id: job.request_id.clone(),
+            workload: job.workload.clone(),
+            started_at_ms,
+        };
+        let marker_path = super::benchmark_auth::in_flight_path(&self.config.spool_dir);
+        let _ = super::benchmark_auth::write_in_flight(&marker_path, &marker);
+        let running = BenchmarkReport {
+            request_id: job.request_id.clone(),
+            host_id: self.identity.host_id.clone(),
+            workload: job.workload.clone(),
+            started_at_ms,
+            duration_ms: 0,
+            status: super::protocol::BenchmarkStatus::Running,
+            result_json: None,
+            error: None,
+        };
+        self.send_benchmark_report(&running)?;
+
         let mut report = super::benchmark_auth::execute_job(
             &job,
             &self.config.remote_benchmark,
             Arc::clone(&self.benchmark_cancel),
         );
         report.host_id = self.identity.host_id.clone();
+        self.send_benchmark_report(&report)?;
+        super::benchmark_auth::clear_in_flight(&marker_path);
+        Ok(Some(report))
+    }
+
+    /// Report a benchmark left running by a previous agent process. The
+    /// collector records `interrupted`; no process is killed remotely.
+    pub fn report_interrupted_benchmark(&mut self) -> Result<Option<BenchmarkReport>, AgentError> {
+        let Some(marker) = self.interrupted_benchmark.take() else {
+            return Ok(None);
+        };
+        let marker_path = super::benchmark_auth::in_flight_path(&self.config.spool_dir);
+        let report = BenchmarkReport {
+            request_id: marker.request_id,
+            host_id: self.identity.host_id.clone(),
+            workload: marker.workload,
+            started_at_ms: marker.started_at_ms,
+            duration_ms: 0,
+            status: super::protocol::BenchmarkStatus::Interrupted,
+            result_json: None,
+            error: Some("agent restarted while the benchmark was running".into()),
+        };
+        match self.send_benchmark_report(&report) {
+            Ok(()) => {
+                super::benchmark_auth::clear_in_flight(&marker_path);
+                Ok(Some(report))
+            }
+            Err(AgentError::Rejected { .. }) => {
+                // The collector no longer considers it running.
+                super::benchmark_auth::clear_in_flight(&marker_path);
+                Ok(None)
+            }
+            Err(error) => {
+                // Keep the marker so a later attempt can report it.
+                self.interrupted_benchmark = super::benchmark_auth::read_in_flight(&marker_path);
+                Err(error)
+            }
+        }
+    }
+
+    fn send_benchmark_report(&mut self, report: &BenchmarkReport) -> Result<(), AgentError> {
         let frame = self.authenticated_frame(ClientMessage::BenchmarkResult(report.clone()))?;
         let response = self.exchange(&frame)?;
         match response.result {
-            ServerResult::Ok { .. } => Ok(Some(report)),
+            ServerResult::Ok { .. } => Ok(()),
             ServerResult::Error { code, message } => Err(AgentError::Rejected { code, message }),
         }
     }
@@ -648,6 +716,7 @@ impl Agent {
                 }
             }
             let _ = self.maybe_heartbeat();
+            let _ = self.report_interrupted_benchmark();
             let _ = self.run_pending_benchmark();
             let deadline = Instant::now() + Duration::from_millis(self.config.interval_ms);
             while Instant::now() < deadline {
