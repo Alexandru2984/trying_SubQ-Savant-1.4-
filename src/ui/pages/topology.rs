@@ -436,7 +436,7 @@ impl HardwareScopeApp {
                             .text_color(theme.text_faint)
                             .child(format!(
                                 "{} · {} components",
-                                profile.created_at_ms,
+                                hardwarescope::model::format_unix_ms_utc(profile.created_at_ms),
                                 profile.components.len()
                             )),
                     ),

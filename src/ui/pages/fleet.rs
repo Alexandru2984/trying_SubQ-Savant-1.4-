@@ -308,7 +308,9 @@ impl HardwareScopeApp {
                         .text_color(theme.text_muted)
                         .child(SharedString::from(format!(
                             "{} {} {}",
-                            event.timestamp_ms, event.severity, event.kind
+                            format_unix_ms_utc(event.timestamp_ms),
+                            event.severity,
+                            event.kind
                         )))
                 })
                 .collect::<Vec<_>>();
@@ -573,7 +575,9 @@ impl HardwareScopeApp {
                         })
                         .child(SharedString::from(format!(
                             "{} {} {}",
-                            alert.started_at_ms, alert.severity, alert.message
+                            format_unix_ms_utc(alert.started_at_ms),
+                            alert.severity,
+                            alert.message
                         )))
                 })
                 .collect::<Vec<_>>();
@@ -817,7 +821,9 @@ impl HardwareScopeApp {
                             .text_color(theme.text_muted)
                             .child(SharedString::from(format!(
                                 "{} {} {}",
-                                event.timestamp_ms, event.severity, event.kind
+                                format_unix_ms_utc(event.timestamp_ms),
+                                event.severity,
+                                event.kind
                             ))),
                     )
                     .child(tagged_chip(
@@ -844,7 +850,7 @@ impl HardwareScopeApp {
                     .text_color(theme.warning)
                     .child(SharedString::from(format!(
                         "{} {} value={:.3} expected={:.3} deviation={:.3} {}",
-                        anomaly.timestamp_ms,
+                        format_unix_ms_utc(anomaly.timestamp_ms),
                         anomaly.metric,
                         anomaly.value,
                         anomaly.expected,
@@ -920,7 +926,10 @@ impl HardwareScopeApp {
                     })
                     .child(SharedString::from(format!(
                         "{} {} {} {}",
-                        alert.started_at_ms, alert.severity, alert.rule_id, alert.message
+                        format_unix_ms_utc(alert.started_at_ms),
+                        alert.severity,
+                        alert.rule_id,
+                        alert.message
                     )))
             })
             .collect::<Vec<_>>();

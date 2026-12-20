@@ -997,6 +997,69 @@ mod tests {
     }
 
     #[test]
+    fn missing_payload_is_rejected_by_inspection_and_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup");
+        create_backup(&profile, &backup, 1).unwrap();
+        std::fs::remove_file(backup.join(DATABASE_NAME)).unwrap();
+        let target = dir.path().join("restored");
+        assert!(matches!(inspect_backup(&backup), Err(BackupError::Io(_))));
+        assert!(matches!(
+            verify_restore(&backup, &target, Some(&profile)),
+            Err(BackupError::Io(_))
+        ));
+        assert!(matches!(
+            restore_backup(&backup, &target, Some(&profile)),
+            Err(BackupError::Io(_))
+        ));
+        assert!(!target.exists(), "a failed restore must publish nothing");
+    }
+
+    #[test]
+    fn failed_restore_cleans_its_owned_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup");
+        create_backup(&profile, &backup, 1).unwrap();
+        // Valid JSON that is not a settings document, with a matching manifest
+        // entry so verification reaches the settings check.
+        let settings_path = backup.join(SETTINGS_NAME);
+        std::fs::write(&settings_path, b"{\"theme\": 42}").unwrap();
+        let bytes = std::fs::metadata(&settings_path).unwrap().len();
+        let hash = sha256_file(&settings_path).unwrap();
+        rewrite_manifest(&backup, |manifest| {
+            let entry = manifest
+                .files
+                .iter_mut()
+                .find(|file| file.name == SETTINGS_NAME)
+                .unwrap();
+            entry.bytes = bytes;
+            entry.sha256 = hash;
+        });
+        let target = dir.path().join("restored");
+        assert!(matches!(
+            restore_backup(&backup, &target, Some(&profile)),
+            Err(BackupError::InvalidSettings(_))
+        ));
+        assert!(!target.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".hardwarescope-restore-")
+            })
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "restore staging removed: {leftovers:?}"
+        );
+    }
+
+    #[test]
     fn symlinked_manifest_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let backup = dir.path().join("backup");

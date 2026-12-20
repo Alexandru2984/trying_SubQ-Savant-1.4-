@@ -12,6 +12,13 @@ service-management message.
 
 ### Added
 
+- Consistent UTC timestamp rendering in the firmware, fleet, investigation,
+  topology and diagnostics workspaces; raw epoch milliseconds are no longer
+  shown to the user.
+- Independent aggregate cross-check: trigger-maintained and rebuilt buckets are
+  compared with min/max/mean/count/missing/p95 computed directly in Rust.
+- Backup restore-failure tests: a missing payload is rejected by inspection,
+  dry-run and restore; a failed restore leaves no target and no owned staging.
 - Fleet data-freshness classification: the host detail now shows formatted UTC last-seen/last-telemetry times and an explicit `fresh`/`stale`/`no telemetry` age, derived from the loaded snapshot time.
 - Diagnostic provenance line now includes the observation source, device (when present), formatted UTC timestamp, evidence kind and rule id.
 - `tests/fleet_summary_scale.rs`: reproducible local measurement of `host_summaries` at 100 hosts.

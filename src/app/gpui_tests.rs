@@ -246,6 +246,22 @@ async fn fleet_remote_investigation_workflow(cx: &mut TestAppContext) {
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
     click(cx, "nav-FLT");
     click(cx, "fleet-host-0");
+    // The host detail distinguishes contact from telemetry and classifies the
+    // age against the stale window using the loaded snapshot time.
+    let (last_telemetry, loaded_at) = app.read_with(cx, |app, _| {
+        (
+            app.fleet
+                .selected_summary()
+                .and_then(|summary| summary.host.last_telemetry_ms),
+            app.fleet.loaded_at_ms,
+        )
+    });
+    assert!(last_telemetry.is_some(), "telemetry timestamp is visible");
+    assert!(loaded_at > 0, "a real load timestamp is stored");
+    assert_eq!(
+        super::fleet::data_freshness(loaded_at, last_telemetry, 60_000).1,
+        super::fleet::DataFreshness::Fresh
+    );
     click(cx, "fleet-workload-1");
     click(cx, "fleet-duration-1");
     click(cx, "fleet-threads-1");

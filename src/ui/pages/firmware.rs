@@ -200,7 +200,11 @@ impl HardwareScopeApp {
                             true,
                         ),
                         ("Source", observation.source.as_str().to_string(), false),
-                        ("Observed at", observation.collected_at_ms.to_string(), true),
+                        (
+                            "Observed at",
+                            hardwarescope::model::format_unix_ms_utc(observation.collected_at_ms),
+                            true,
+                        ),
                     ],
                     None => vec![("Local observation", "unavailable".into(), false)],
                 };
@@ -386,7 +390,9 @@ impl HardwareScopeApp {
                             .text_color(theme.text_muted)
                             .child(SharedString::from(format!(
                                 "{} {} {} {}",
-                                observation.collected_at_ms,
+                                hardwarescope::model::format_unix_ms_utc(
+                                    observation.collected_at_ms
+                                ),
                                 observation.source.as_str(),
                                 observation.firmware_version.as_deref().unwrap_or("-"),
                                 observation.firmware_revision.as_deref().unwrap_or("-")

@@ -17,6 +17,9 @@ Baseline: verified 0.10.0 at `c096c20` (828 tests: 679 library, 106 binary,
 | Fleet observability | Formatted UTC last-seen/last-telemetry and explicit fresh/stale/no-telemetry age in the host detail | `src/app/fleet.rs`, `src/ui/pages/fleet.rs` |
 | Diagnostics provenance | Observation line includes source, device, formatted UTC time, evidence kind and rule id | `src/ui/pages/diagnostics.rs` |
 | Benchmark comparison | A negative baseline throughput is invalid metadata, not a comparable run | `src/bench_suite.rs` |
+| GPUI timestamp consistency | Firmware, fleet, investigation, topology and diagnostics views show formatted UTC instead of raw epoch milliseconds | `src/ui/pages/*.rs`, `src/app/gpui_tests.rs` |
+| Aggregate correctness | Trigger-maintained and rebuilt buckets cross-checked against an independent Rust computation | `src/storage.rs` |
+| Interrupted backup/restore | Missing payload rejected by inspect/dry-run/restore; failed restore publishes nothing and cleans staging | `src/backup.rs` |
 | Retention safety | `apply_retention` clamps to at least one day, matching `retention_preview`; a zero window can no longer delete everything | `src/storage.rs`, `src/fleet/storage.rs` |
 | Crash recovery | Interrupted sessions keep an unknown end time instead of fabricating `started_at_ms` | `src/storage.rs` |
 | Migration atomicity | Schema step v2 is transactional like every other step; failure does not advance `user_version` and resumes | `src/storage.rs` |
@@ -29,10 +32,10 @@ Baseline: verified 0.10.0 at `c096c20` (828 tests: 679 library, 106 binary,
 cargo fmt --all -- --check                              passed
 cargo clippy --locked --all-targets -- -D warnings      passed
 cargo test --locked
-  library:     689 passed, 0 failed
+  library:     692 passed, 0 failed
   binary:      107 passed, 0 failed
   integration:  51 passed, 0 failed (1 endurance test ignored by default)
-  total:       847 passed, 0 failed
+  total:       850 passed, 0 failed
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked passed
 cargo check --locked --no-default-features \
   --bin hardwarescope-agent --bin hardwarescope-collector passed (no GPUI)

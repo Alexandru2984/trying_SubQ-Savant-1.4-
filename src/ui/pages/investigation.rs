@@ -1110,7 +1110,7 @@ impl HardwareScopeApp {
                     .text_color(theme.text_muted)
                     .child(SharedString::from(format!(
                         "{} · {} · {} · fw {} · rev {}",
-                        observation.collected_at_ms,
+                        hardwarescope::model::format_unix_ms_utc(observation.collected_at_ms),
                         observation.platform_identity,
                         observation.source.as_str(),
                         observation.firmware_version.as_deref().unwrap_or("-"),
@@ -1130,7 +1130,7 @@ impl HardwareScopeApp {
                     .text_color(theme.text_muted)
                     .child(SharedString::from(format!(
                         "{} · {} · {} · sha256 {}…",
-                        document.imported_at_ms,
+                        hardwarescope::model::format_unix_ms_utc(document.imported_at_ms),
                         document.document_type,
                         document.observation_domain,
                         &document.document_sha256[..12.min(document.document_sha256.len())]

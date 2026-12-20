@@ -57,6 +57,9 @@ None of these blocked the local RC work.
 | Fleet summary performance | Grouped count queries; measured 2.90 ms → 1.51 ms per run at 100 hosts (`tests/fleet_summary_scale.rs`) |
 | Fleet data freshness | UTC last-seen/last-telemetry plus explicit fresh/stale/no-telemetry age; pure-helper test |
 | Diagnostic provenance | Source, device, formatted UTC time, evidence kind and rule id in the observation line |
+| Timestamp consistency | Firmware, fleet, investigation, topology and diagnostics views render UTC times instead of raw epoch milliseconds |
+| Aggregate correctness | Trigger-maintained and rebuilt buckets independently cross-checked (min/max/mean/count/missing/p95) with a 5-bucket fixture |
+| Backup failure handling | Missing payload rejected by inspect, dry-run and restore; failed restore leaves no target and no owned staging |
 
 ## 4. Implemented with limited verification
 
@@ -154,7 +157,7 @@ No destructive experiment was run against real telemetry databases.
 
 ## 11. Test and CI results
 
-Local suite for this RC: 847 tests (689 library, 107 binary, 51 integration;
+Local suite for this RC: 850 tests (692 library, 107 binary, 51 integration;
 the endurance profile is ignored by default and was run explicitly). Exact
 command output is recorded in `docs/checkpoint.md` and the final report.
 

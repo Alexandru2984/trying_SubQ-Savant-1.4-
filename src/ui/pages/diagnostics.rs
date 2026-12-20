@@ -34,7 +34,8 @@ impl HardwareScopeApp {
                             .text_color(theme.text_faint)
                             .child(format!(
                                 "v{} · {}",
-                                saved.format_version, saved.created_at_ms
+                                saved.format_version,
+                                hardwarescope::model::format_unix_ms_utc(saved.created_at_ms)
                             )),
                     )
                     .child(tagged_chip(

@@ -3717,6 +3717,86 @@ mod tests {
     }
 
     #[test]
+    fn continuous_aggregates_match_an_independent_computation() {
+        let mut storage = Storage::in_memory().unwrap();
+        let id = storage.start_session("cross-check", 0, 1_000).unwrap();
+        let resolution = CONTINUOUS_AGGREGATE_RESOLUTION_MS as u64;
+
+        // Five buckets, 20 observations each, deterministic values and gaps.
+        let mut rows = Vec::new();
+        let mut expected: Vec<Vec<Option<f64>>> = vec![Vec::new(); 5];
+        for bucket in 0..5u64 {
+            for index in 0..20u64 {
+                let at = bucket * resolution + index * 1_000;
+                let value = if index % 7 == 3 {
+                    None
+                } else {
+                    Some(((bucket * 37 + index * 13) % 101) as f64 / 3.0)
+                };
+                expected[bucket as usize].push(value);
+                rows.push(sample("m", at, value));
+            }
+        }
+        storage.insert_samples(id, &rows).unwrap();
+
+        let check = |storage: &Storage, with_p95: bool| {
+            let points = storage
+                .query_aggregates(
+                    id,
+                    "m",
+                    CONTINUOUS_AGGREGATE_RESOLUTION_MS,
+                    0,
+                    5 * resolution,
+                    10,
+                )
+                .unwrap();
+            assert_eq!(points.len(), 5);
+            for (bucket, point) in points.iter().enumerate() {
+                let values: Vec<f64> = expected[bucket].iter().flatten().copied().collect();
+                let missing = expected[bucket]
+                    .iter()
+                    .filter(|value| value.is_none())
+                    .count() as u64;
+                assert_eq!(point.samples, values.len() as u64, "bucket {bucket} count");
+                assert_eq!(point.missing, missing, "bucket {bucket} missing");
+                assert_eq!(
+                    point.min,
+                    values.iter().copied().reduce(f64::min),
+                    "bucket {bucket} min"
+                );
+                assert_eq!(
+                    point.max,
+                    values.iter().copied().reduce(f64::max),
+                    "bucket {bucket} max"
+                );
+                let mean = values.iter().sum::<f64>() / values.len() as f64;
+                let stored = point.mean.unwrap();
+                assert!(
+                    (stored - mean).abs() < 1e-9,
+                    "bucket {bucket} mean {stored} != {mean}"
+                );
+                if with_p95 {
+                    let mut sorted = values.clone();
+                    sorted.sort_by(f64::total_cmp);
+                    let rank =
+                        ((sorted.len() as f64 * 0.95).ceil() as usize).clamp(1, sorted.len());
+                    assert_eq!(point.p95, Some(sorted[rank - 1]), "bucket {bucket} p95");
+                } else {
+                    assert_eq!(point.p95, None, "continuous p95 is explicitly unavailable");
+                }
+            }
+        };
+
+        // Trigger-maintained aggregates.
+        check(&storage, false);
+        // Explicit rebuild must agree with the same independent computation.
+        storage
+            .rebuild_aggregates(id, CONTINUOUS_AGGREGATE_RESOLUTION_MS)
+            .unwrap();
+        check(&storage, true);
+    }
+
+    #[test]
     fn metric_selection_is_applied_before_writing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("selected.sqlite3");
