@@ -82,17 +82,18 @@ limitations in `docs/release-readiness-1.0.0-rc.1.md`.
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     692 passed, 0 failed
+  library:     695 passed, 0 failed
   binary:      107 passed, 0 failed
-  integration:  51 passed, 0 failed
-  total:       850 passed, 0 failed
+  integration:  52 passed, 0 failed
+  total:       854 passed, 0 failed
 ```
 
-The 0.10.0 baseline at `c096c20` had 828 tests. The RC tree has 850: 18 tests
+The 0.10.0 baseline at `c096c20` had 828 tests. The RC tree has 854: 22 tests
 added for this milestone (4 support-report, 3 backup verification, 1 retention
 clamp, 1 migration resume, 3 CLI integration, 1 fleet-summary attribution,
 1 freshness classification, 1 summary-scale measurement, 1 aggregate
-cross-check, 2 backup restore-failure) plus 4 exchange property tests that
+cross-check, 2 backup restore-failure, 2 clock-discontinuity, 1 startup
+measurement, 1 disk-full) plus 4 exchange property tests that
 landed on `main` during the milestone. The endurance profile is ignored by
 default and was run explicitly.
 

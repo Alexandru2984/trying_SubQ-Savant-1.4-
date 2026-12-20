@@ -56,6 +56,43 @@ cost grows with hosts rather than hosts × tables. Correctness is guarded by a
 two-host attribution test and the existing isolation tests. No other hot path
 was changed.
 
+## Startup cost
+
+`cargo test --locked --release --test startup_scale -- --nocapture`
+
+Measured work before the first frame: settings load, local history database
+open/migration, collector database open/migration and static hardware inventory.
+
+```text
+startup settings_ms=0.03 cold_history_ms=1.35 warm_history_ms=0.23
+cold_fleet_ms=1.15 warm_fleet_ms=0.15 inventory_ms=801.92 total_ms=804.84
+cpus=32 gpus=2 disks=46 sensors=15
+```
+
+Database initialization is a few milliseconds; static hardware discovery
+dominates. It runs once at startup (with the existing slow-diagnostics cache and
+periodic refresh worker), so it is recorded as the demonstrated startup cost
+rather than optimized speculatively.
+
+## GPUI state-load responsiveness (release)
+
+State/model queries run off the UI thread by the workspaces, not rendered frame
+time:
+
+```text
+fleet_state hosts=100 reload_ms=0 select_and_investigation_ms=4
+firmware_state platforms=50 observations=10 revisions=10 load_ms=0
+```
+
+Commands:
+
+```bash
+cargo test --locked --release --bin hardwarescope fleet_reload_state_cost -- --nocapture
+cargo test --locked --release --bin hardwarescope firmware_load_state_cost -- --nocapture
+```
+
+Sub-10 ms on this machine. No frame-time claim is made.
+
 ## Bounded endurance profile
 
 `cargo test --locked --release --test endurance -- --ignored --nocapture`
@@ -70,12 +107,6 @@ cycles=1000 samples=25000 elapsed_s=10.4 rss_delta_bytes=2457600 db_bytes=218316
 This is a 10.4-second bounded profile, not a multi-day soak. It shows no
 unbounded memory growth in the recording/query path and a deterministic
 database size for the fixed workload.
-
-## Startup and workspace state
-
-The 0.10.0 GPUI state-load measurements (sub-10 ms for 100 fleet hosts and 50
-firmware platforms) exercise unchanged code. They were not re-run in this
-milestone, and no frame-time claim is made.
 
 ## Not measured
 

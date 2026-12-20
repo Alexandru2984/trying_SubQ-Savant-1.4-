@@ -12,6 +12,16 @@ service-management message.
 
 ### Added
 
+- Live-history clock-discontinuity handling: a backward wall-clock jump resets
+  the bounded in-memory window and increments an explicit counter instead of
+  leaving an unsorted buffer that breaks binary-search consumers. Forward
+  suspend/resume gaps are preserved. Deterministic tests cover both.
+- `tests/startup_scale.rs`: repeatable startup-cost measurement for settings,
+  cold/warm local-history and collector database open/migration, and static
+  hardware inventory.
+- Deterministic disk-full test: a capped SQLite page count forces the same
+  failure as a full filesystem; the batch is rolled back completely and the
+  connection remains usable afterwards.
 - Consistent UTC timestamp rendering in the firmware, fleet, investigation,
   topology and diagnostics workspaces; raw epoch milliseconds are no longer
   shown to the user.

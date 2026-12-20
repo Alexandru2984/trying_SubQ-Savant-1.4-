@@ -4656,6 +4656,43 @@ mod tests {
     }
 
     #[test]
+    fn disk_full_is_reported_and_the_batch_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("full.sqlite3");
+        let mut storage = Storage::open(&path).unwrap();
+        let id = storage.start_session("full", 0, 1_000).unwrap();
+        // Cap the database at its current size so growth fails exactly like a
+        // full filesystem, without touching the host's storage.
+        let pages: i64 = storage
+            .connection
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .unwrap();
+        storage
+            .connection
+            .pragma_update(None, "max_page_count", pages)
+            .unwrap();
+        let rows: Vec<SampleRow> = (0..50_000u64)
+            .map(|index| sample("m", index, Some(index as f64)))
+            .collect();
+        let error = storage.insert_samples(id, &rows).unwrap_err();
+        assert!(
+            matches!(error, StorageError::Sqlite(_)),
+            "disk-full must surface as a database error: {error}"
+        );
+        // The whole batch is rolled back: no partial telemetry is kept.
+        assert_eq!(storage.sample_count(id).unwrap(), 0);
+        // The connection remains usable after the failed write.
+        storage
+            .connection
+            .pragma_update(None, "max_page_count", 1_073_741_823)
+            .unwrap();
+        storage
+            .insert_samples(id, &[sample("m", 1, Some(1.0))])
+            .unwrap();
+        assert_eq!(storage.sample_count(id).unwrap(), 1);
+    }
+
+    #[test]
     fn campaigns_persist_and_invalid_payloads_are_rejected() {
         use crate::campaign::{
             ActualConfiguration, CampaignPlan, CampaignStep, CampaignStepStatus, Conditions,

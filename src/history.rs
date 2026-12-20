@@ -96,6 +96,7 @@ impl Stats {
 pub struct MetricHistory {
     points: RingBuffer<SeriesPoint>,
     stats: Stats,
+    clock_discontinuities: u64,
 }
 
 impl MetricHistory {
@@ -103,10 +104,23 @@ impl MetricHistory {
         Self {
             points: RingBuffer::new(capacity),
             stats: Stats::default(),
+            clock_discontinuities: 0,
         }
     }
 
+    /// Append one observation.
+    ///
+    /// A timestamp earlier than the newest stored point means the wall clock
+    /// moved backwards (NTP correction, manual change). Mixing the two
+    /// timebases would leave the buffer unsorted and break binary-search
+    /// consumers, so the bounded *live* window is reset and the discontinuity
+    /// is counted. Recorded history in SQLite is not touched.
     pub fn push(&mut self, at_ms: u64, value: Option<f64>) {
+        if self.points.latest().is_some_and(|last| at_ms < last.at_ms) {
+            self.points.clear();
+            self.stats.reset();
+            self.clock_discontinuities = self.clock_discontinuities.saturating_add(1);
+        }
         if let Some(value) = value.filter(|v| v.is_finite()) {
             self.stats.observe(value);
             self.points.push(SeriesPoint {
@@ -116,6 +130,11 @@ impl MetricHistory {
         } else {
             self.points.push(SeriesPoint { at_ms, value: None });
         }
+    }
+
+    /// Number of wall-clock rollbacks observed by this live window.
+    pub fn clock_discontinuities(&self) -> u64 {
+        self.clock_discontinuities
     }
 
     pub fn stats(&self) -> &Stats {
@@ -414,6 +433,53 @@ mod tests {
         assert_eq!(buffer.latest(), Some(&5));
         buffer.clear();
         assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn clock_rollback_resets_the_live_window_instead_of_mixing_timebases() {
+        let mut history = MetricHistory::new(8);
+        history.push(1_000, Some(1.0));
+        history.push(2_000, Some(2.0));
+        assert_eq!(history.clock_discontinuities(), 0);
+
+        // Wall clock moved backwards: the old window cannot stay sorted.
+        history.push(500, Some(3.0));
+        assert_eq!(history.clock_discontinuities(), 1);
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            history.latest(),
+            Some(SeriesPoint {
+                at_ms: 500,
+                value: Some(3.0)
+            })
+        );
+        // Statistics restart with the window instead of mixing timebases.
+        assert_eq!(history.stats().count(), 1);
+
+        history.push(600, Some(4.0));
+        assert_eq!(history.len(), 2);
+        assert_eq!(history.clock_discontinuities(), 1);
+        let points: Vec<_> = history.points().copied().collect();
+        assert!(points.windows(2).all(|pair| pair[0].at_ms <= pair[1].at_ms));
+        // Binary-search consumers stay correct because the invariant holds.
+        assert_eq!(
+            nearest_point(&points, 590).map(|point| point.at_ms),
+            Some(600)
+        );
+    }
+
+    #[test]
+    fn forward_suspend_gap_is_preserved_not_reset() {
+        let mut history = MetricHistory::new(8);
+        history.push(1_000, Some(1.0));
+        // A suspend/resume gap moves the clock forward: ordering is intact, so
+        // the gap must remain visible rather than resetting the window.
+        history.push(3_600_000, Some(2.0));
+        assert_eq!(history.clock_discontinuities(), 0);
+        assert_eq!(history.len(), 2);
+        let recent = history.recent(3_600_000, 10_000);
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].at_ms, 3_600_000);
     }
 
     #[test]

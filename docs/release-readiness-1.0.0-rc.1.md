@@ -60,13 +60,18 @@ None of these blocked the local RC work.
 | Timestamp consistency | Firmware, fleet, investigation, topology and diagnostics views render UTC times instead of raw epoch milliseconds |
 | Aggregate correctness | Trigger-maintained and rebuilt buckets independently cross-checked (min/max/mean/count/missing/p95) with a 5-bucket fixture |
 | Backup failure handling | Missing payload rejected by inspect, dry-run and restore; failed restore leaves no target and no owned staging |
+| Temporal consistency | Deterministic tests for a backward clock jump (live window reset and counter) and a forward suspend gap (preserved), plus existing baseline resume/context and anomaly gap/out-of-order tests |
+| Startup measurement | Repeatable settings, cold/warm database and inventory timings recorded in `docs/performance-1.0.0-rc.1.md` |
+| Disk-full handling | Deterministic capped-page-count test: database error surfaced, whole batch rolled back, connection usable afterwards; export path already has a failing-writer test |
 
 ## 4. Implemented with limited verification
 
 - **Clock discontinuities:** timestamps are stored as observed and gaps remain
   gaps; the application does not rewrite history after a wall-clock jump.
-  Deterministic synthetic cases exist for anomaly/baseline invalidation, but a
-  full suspend/resume on physical hardware was not exercised.
+  Deterministic synthetic cases cover the live metric window (backward jump
+  reset with an explicit counter, forward suspend gap preserved),
+  anomaly/baseline invalidation and out-of-order rejection. A full suspend/
+  resume on physical hardware was not exercised.
 - **Fleet reliability:** real-TLS loopback integration covers enrollment,
   rejection, isolation, duplicates, revocation, restart and spooling. This is
   local simulation, not multi-machine HA.
@@ -157,7 +162,7 @@ No destructive experiment was run against real telemetry databases.
 
 ## 11. Test and CI results
 
-Local suite for this RC: 850 tests (692 library, 107 binary, 51 integration;
+Local suite for this RC: 854 tests (695 library, 107 binary, 52 integration;
 the endurance profile is ignored by default and was run explicitly). Exact
 command output is recorded in `docs/checkpoint.md` and the final report.
 
