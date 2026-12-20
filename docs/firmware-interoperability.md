@@ -127,18 +127,62 @@ every accept/reject outcome and on every error code; the only warnings are the
 contract's `unknown_optional_feature` for the fixture's deliberately unknown
 optional capability and `id_mismatch` for the incident fixture.
 
+## Real reverse acceptance (FirmwareScope -> HardwareScope)
+
+The verified 0.9.0 distribution package was no longer present after a
+workspace restart. Rather than substitute an unverified binary, the exact
+immutable commit `665fcae` was exported with `git archive` into a private
+temporary directory and built there with the documented `cli-only` preset.
+Capstone and Qt declarative development files came from the FirmwareScope
+repository's own `.deps` archives, extracted into a temporary prefix; nothing
+was installed system-wide and the FirmwareScope working tree was not touched.
+The resulting binary reports `FirmwareScope 0.9.0`.
+
+A recorded `firmwarescope.lab.experiment-result.v1` was then exported:
+
+```bash
+firmwareScope interop export --experiment experiment-result.json \
+  --output firmwarescope-export.json --json
+```
+
+The C++ exporter produced a `virtual_laboratory_observation`
+(`documentId: lab-exp-cli-synthetic-001`, domain `virtual_runtime_observation`,
+producer FirmwareScope 0.9.0) with `canonicalSha256:
+b5a3af8f2661524d40e97849b1ee852046855e76e293e665af448cfe452e694c`.
+
+The Rust implementation then validated and imported it:
+
+```
+$ hardwarescope exchange validate firmwarescope-export.json --json
+valid    True
+digest   b5a3af8f2661524d40e97849b1ee852046855e76e293e665af448cfe452e694c
+diagnostics []
+
+$ hardwarescope exchange import --file firmwarescope-export.json \
+    --database hs-import.sqlite3 --json
+{"imported":true,"id":1,"duplicate":false}
+
+$ hardwarescope exchange imports --database hs-import.sqlite3 --json
+document_id      lab-exp-cli-synthetic-001
+document_type    virtual_laboratory_observation
+domain           virtual_runtime_observation
+contract         1.0
+document_sha256  b5a3af8f… (same digest)
+source           FirmwareScope 0.9.0
+```
+
+The digest agreement shows both implementations canonicalize this document
+identically. The import preserves the source name/version, document id, type,
+observation domain, contract version and document hash. Platform firmware
+fields are `null` because this virtual-laboratory document carries no
+platform identity; the store records `unknown-platform` rather than guessing.
+
+This is real execution of both applications, not synthetic fixture
+acceptance. It is not a claim about the signed distribution package, which
+remains unavailable in this environment.
+
 ## Honest gaps
 
-- The reverse direction (**FirmwareScope export -> HardwareScope**) was not run
-  through the C++ exporter in the final environment: the verified 0.9.0 package
-  was no longer present after a workspace restart, and rebuilding the C++
-  application would require Qt development packages that are not available
-  without modifying the system. No replacement binary was downloaded. Rust
-  imports and validates the contract fixtures instead of claiming a live round
-  trip. When the verified package is restored, the reproducible procedure is:
-  write a recorded `firmwarescope.lab.experiment-result.v1`, run
-  `firmwareScope interop export --experiment … --output …`, then
-  `hardwarescope exchange validate` and `exchange import` on the result.
 - The JSON Schema is a projection; the C++ validator is authoritative. This
   Rust port follows the documented rules and the fixture-verified behavior,
   but does not claim to have ported every C++ semantic check.

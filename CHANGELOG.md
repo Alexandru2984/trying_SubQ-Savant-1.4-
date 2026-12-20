@@ -43,6 +43,7 @@ database uses an independent schema version.
 - Explicit benchmark lifecycle states (`pending`, `running`, `completed`, `failed`, `rejected`, `cancelled`, `expired`, `interrupted`) in fleet schema v3, with a transactional table migration. The agent writes an in-flight marker before announcing `running` and reports `interrupted` on the next start after a crash. The GPUI shows running/interrupted status and start time; cancellation remains limited to queued requests with no remote process control.
 - GPUI state-load performance measurements for 100 fleet hosts and 50 firmware platforms.
 - Read-only ACPI/SMBIOS metadata collection for exchange exports: ACPI table signatures, lengths and checksum validity from sysfs (bytes never exported); SMBIOS structure type/name/length and string counts (string contents discarded). Permission-restricted interfaces are reported explicitly. New `exchange export --kind acpi|smbios` documents.
+- Real reverse interoperability acceptance: FirmwareScope 0.9.0 was built from the immutable `665fcae` commit in an isolated temporary copy, exported a recorded laboratory experiment result with `interop export`, and HardwareScope validated and imported it with an identical canonical SHA-256. No system packages were installed and the FirmwareScope working tree was untouched.
 - Honest grant/status labels in the Infrastructure workspace, derived from the observed benchmark lifecycle: the collector never claims to have seen the owner signature or key.
 
 ## 0.9.0
