@@ -112,10 +112,15 @@ optional capability and `id_mismatch` for the incident fixture.
 ## Honest gaps
 
 - The reverse direction (**FirmwareScope export -> HardwareScope**) was not run
-  through the C++ exporter: it requires a recorded
-  `firmwarescope.lab.experiment-result.v1`, and no such fixture exists at
-  `665fcae`. Rust imports and validates the contract fixtures instead of
-  claiming a live round trip.
+  through the C++ exporter in the final environment: the verified 0.9.0 package
+  was no longer present after a workspace restart, and rebuilding the C++
+  application would require Qt development packages that are not available
+  without modifying the system. No replacement binary was downloaded. Rust
+  imports and validates the contract fixtures instead of claiming a live round
+  trip. When the verified package is restored, the reproducible procedure is:
+  write a recorded `firmwarescope.lab.experiment-result.v1`, run
+  `firmwareScope interop export --experiment … --output …`, then
+  `hardwarescope exchange validate` and `exchange import` on the result.
 - The JSON Schema is a projection; the C++ validator is authoritative. This
   Rust port follows the documented rules and the fixture-verified behavior,
   but does not claim to have ported every C++ semantic check.

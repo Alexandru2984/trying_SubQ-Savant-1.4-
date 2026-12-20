@@ -155,6 +155,21 @@ impl RemoteInvestigation {
     }
 }
 
+/// Locale key describing what the collector can honestly say about the
+/// local-owner grant for a benchmark request state. The collector never sees
+/// the signature or the owner key.
+pub fn grant_display_key(status: &str) -> &'static str {
+    match status {
+        "pending" => "fleet.grant_pending",
+        "running" => "fleet.grant_verified",
+        "completed" | "failed" => "fleet.grant_ran",
+        "rejected" => "fleet.grant_rejected",
+        "interrupted" => "fleet.grant_interrupted",
+        "cancelled" | "expired" => "fleet.grant_not_run",
+        _ => "fleet.grant_unknown",
+    }
+}
+
 /// Exact statistics over `[start, end)`.
 pub fn window_stats(series: &[SeriesPoint], start: u64, end: u64) -> WindowStats {
     let mut stats = WindowStats::default();
@@ -1241,6 +1256,16 @@ mod tests {
             investigation.as_secs() < 10,
             "investigation took {investigation:?}"
         );
+    }
+
+    #[test]
+    fn grant_display_is_derived_from_lifecycle_not_claimed() {
+        assert_eq!(grant_display_key("pending"), "fleet.grant_pending");
+        assert_eq!(grant_display_key("running"), "fleet.grant_verified");
+        assert_eq!(grant_display_key("completed"), "fleet.grant_ran");
+        assert_eq!(grant_display_key("rejected"), "fleet.grant_rejected");
+        assert_eq!(grant_display_key("cancelled"), "fleet.grant_not_run");
+        assert_eq!(grant_display_key("weird"), "fleet.grant_unknown");
     }
 
     #[test]

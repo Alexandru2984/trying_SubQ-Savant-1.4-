@@ -8,6 +8,7 @@ use hardwarescope::model::Availability;
 use crate::app::HardwareScopeApp;
 use crate::app::fleet::{
     BENCHMARK_DURATIONS_MS, BENCHMARK_THREADS, BENCHMARK_WORKLOADS, RANGE_CHOICES, WindowStats,
+    grant_display_key,
 };
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
@@ -377,6 +378,12 @@ impl HardwareScopeApp {
                             cx.notify();
                         }))
                         .child(badge(theme, row.status.clone(), status_color))
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(theme.text_faint)
+                                .child(self.tr(grant_display_key(&row.status))),
+                        )
                         .child(div().text_size(px(10.5)).text_color(theme.text).child(
                             SharedString::from(format!(
                                 "{} · {} ms · {} thread(s)",

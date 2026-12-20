@@ -42,6 +42,7 @@ database uses an independent schema version.
 - Collector CLI `management init|status` for token-file creation and diagnostics.
 - Explicit benchmark lifecycle states (`pending`, `running`, `completed`, `failed`, `rejected`, `cancelled`, `expired`, `interrupted`) in fleet schema v3, with a transactional table migration. The agent writes an in-flight marker before announcing `running` and reports `interrupted` on the next start after a crash. The GPUI shows running/interrupted status and start time; cancellation remains limited to queued requests with no remote process control.
 - GPUI state-load performance measurements for 100 fleet hosts and 50 firmware platforms.
+- Honest grant/status labels in the Infrastructure workspace, derived from the observed benchmark lifecycle: the collector never claims to have seen the owner signature or key.
 
 ## 0.9.0
 
