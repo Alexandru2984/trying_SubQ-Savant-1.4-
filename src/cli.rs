@@ -72,6 +72,29 @@ pub enum Command {
         #[arg(long, value_enum, default_value_t = EvidenceFormat::Text)]
         format: EvidenceFormat,
     },
+    /// Sign an evidence bundle manifest digest with an explicit Ed25519 key.
+    EvidenceSign {
+        #[arg(long)]
+        file: std::path::PathBuf,
+        /// 0600 file containing a 32-byte hex Ed25519 seed. Must not be the
+        /// remote-benchmark owner key.
+        #[arg(long)]
+        key: std::path::PathBuf,
+        #[arg(long)]
+        output: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify an evidence bundle signature against an explicitly trusted key.
+    EvidenceVerify {
+        #[arg(long)]
+        file: std::path::PathBuf,
+        /// Trusted Ed25519 public key as hex.
+        #[arg(long)]
+        trusted_key: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// FirmwareScope exchange contract v1 workflows.
     Exchange {
         #[command(subcommand)]
@@ -1103,6 +1126,125 @@ fn run_campaign(command: CampaignCommand) -> i32 {
     }
 }
 
+fn run_evidence_sign(file: &Path, key_path: &Path, output: &Path, json: bool) -> i32 {
+    use hardwarescope::evidence::EvidenceBundle;
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("evidence sign: {error}");
+            return 2;
+        }
+    };
+    let mut bundle = match EvidenceBundle::from_bytes(&bytes) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            eprintln!("evidence sign: bundle is invalid: {error}");
+            return 2;
+        }
+    };
+    let key = match hardwarescope::fleet::benchmark_auth::load_signing_key(key_path) {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("evidence sign: {error}");
+            return 2;
+        }
+    };
+    if let Err(error) = bundle.sign(&key, hardwarescope::model::unix_millis()) {
+        eprintln!("evidence sign: {error}");
+        return 2;
+    }
+    let encoded = match bundle.to_bytes() {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            eprintln!("evidence sign: {error}");
+            return 2;
+        }
+    };
+    if let Err(error) = std::fs::write(output, &encoded) {
+        eprintln!("evidence sign: {error}");
+        return 2;
+    }
+    let signature = bundle.signature.as_ref().unwrap();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "signed": true,
+                "output": output.display().to_string(),
+                "manifest_sha256": bundle.manifest.manifest_sha256,
+                "signed_manifest_sha256": signature.signed_manifest_sha256,
+                "public_key": signature.public_key,
+                "note": "Signature validity does not establish observation accuracy or completeness."
+            })
+        );
+    } else {
+        println!("signed {}", output.display());
+        println!("manifest:  {}", signature.signed_manifest_sha256);
+        println!("public key: {}", signature.public_key);
+        println!(
+            "note: signature validity does not establish observation accuracy or completeness"
+        );
+    }
+    0
+}
+
+fn run_evidence_verify(file: &Path, trusted_key: &str, json: bool) -> i32 {
+    use hardwarescope::evidence::EvidenceBundle;
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("evidence verify: {error}");
+            return 2;
+        }
+    };
+    let bundle = match EvidenceBundle::from_bytes(&bytes) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            eprintln!("evidence verify: content integrity failed: {error}");
+            return 2;
+        }
+    };
+    let trusted = match hardwarescope::fleet::benchmark_auth::parse_public_key(trusted_key) {
+        Ok(key) => key,
+        Err(error) => {
+            eprintln!("evidence verify: trusted key is invalid: {error}");
+            return 2;
+        }
+    };
+    let verification = bundle.verify_signature(&trusted);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "content_integrity": "verified",
+                "signature_state": verification.state.as_str(),
+                "signer_fingerprint": verification.signer_fingerprint,
+                "trusted_fingerprint": verification.trusted_fingerprint,
+                "signed_manifest_sha256": verification.signed_manifest_sha256,
+                "detail": verification.detail,
+                "note": "Signature verification does not establish observation accuracy or evidence completeness."
+            })
+        );
+    } else {
+        println!("content integrity: verified");
+        println!("signature:         {}", verification.state.as_str());
+        println!("signer fingerprint:  {:?}", verification.signer_fingerprint);
+        println!(
+            "trusted fingerprint: {:?}",
+            verification.trusted_fingerprint
+        );
+        println!("{}", verification.detail);
+        println!(
+            "note: signature verification does not establish observation accuracy or evidence completeness"
+        );
+    }
+    if verification.state == hardwarescope::evidence::SignatureState::ValidTrusted {
+        0
+    } else {
+        2
+    }
+}
+
 fn run_exchange(command: ExchangeCommand) -> i32 {
     use hardwarescope::exchange::observe;
     use hardwarescope::exchange::{convert_legacy_bytes, validate_bytes};
@@ -1736,6 +1878,17 @@ pub fn run(command: Command) -> i32 {
             json,
         } => return run_replay(scenario, compare, json),
         Command::Evidence { file, format } => return run_evidence(&file, format),
+        Command::EvidenceSign {
+            file,
+            key,
+            output,
+            json,
+        } => return run_evidence_sign(&file, &key, &output, json),
+        Command::EvidenceVerify {
+            file,
+            trusted_key,
+            json,
+        } => return run_evidence_verify(&file, &trusted_key, json),
         Command::Exchange { command } => return run_exchange(command),
         Command::Campaign { command } => return run_campaign(command),
         Command::Hypothesis { command } => return run_hypothesis(command),

@@ -871,17 +871,79 @@ fn validate_diagnosis(
     Ok(())
 }
 
+/// Domain separation for evidence signatures. This is deliberately different
+/// from the remote-benchmark authorization domain; the two key uses are never
+/// mixed automatically.
+const SIGNATURE_DOMAIN: &[u8] = b"hardwarescope.evidence.signature.v1\0";
+
+/// Optional detached-style Ed25519 signature over the manifest digest.
+///
+/// A signature proves possession of a private key and that the signed manifest
+/// digest was not altered. It does **not** prove observation accuracy,
+/// completeness or factual correctness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleSignature {
+    pub algorithm: String,
+    /// Hex-encoded Ed25519 public key.
+    pub public_key: String,
+    /// Hex-encoded Ed25519 signature.
+    pub signature: String,
+    /// The manifest digest that was signed.
+    pub signed_manifest_sha256: String,
+    pub signed_at_ms: u64,
+}
+
+/// Result of checking a bundle signature against an explicitly trusted key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureState {
+    /// No signature is present.
+    Absent,
+    /// A signature is present but does not verify.
+    Invalid,
+    /// The signature verifies, but not against the supplied trusted key.
+    ValidUntrusted,
+    /// The signature verifies against the supplied trusted key.
+    ValidTrusted,
+}
+
+impl SignatureState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Invalid => "invalid",
+            Self::ValidUntrusted => "valid_untrusted",
+            Self::ValidTrusted => "valid_trusted",
+        }
+    }
+}
+
+/// Detailed verification result, keeping identity and trust separate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureVerification {
+    pub state: SignatureState,
+    /// SHA-256 fingerprint of the embedded signer key, if parseable.
+    pub signer_fingerprint: Option<String>,
+    /// SHA-256 fingerprint of the explicitly trusted key.
+    pub trusted_fingerprint: Option<String>,
+    pub signed_manifest_sha256: Option<String>,
+    pub detail: String,
+}
+
 /// A complete bundle: manifest plus payload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EvidenceBundle {
     pub manifest: BundleManifest,
     pub payload: EvidencePayload,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<BundleSignature>,
 }
 
 #[derive(Serialize)]
 struct Envelope<'a> {
     manifest: &'a BundleManifest,
     payload: &'a EvidencePayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    signature: Option<&'a BundleSignature>,
 }
 
 impl EvidenceBundle {
@@ -932,7 +994,11 @@ impl EvidenceBundle {
             manifest_sha256: String::new(),
         };
         manifest.manifest_sha256 = manifest_hash(&manifest)?;
-        let bundle = Self { manifest, payload };
+        let bundle = Self {
+            manifest,
+            payload,
+            signature: None,
+        };
         bundle.validate()?;
         Ok(bundle)
     }
@@ -1002,7 +1068,125 @@ impl EvidenceBundle {
                 return Err(EvidenceError::Integrity);
             }
         }
+        if let Some(signature) = &self.signature
+            && (signature.algorithm != "ed25519"
+                || !is_hex(&signature.public_key, 64)
+                || !is_hex(&signature.signature, 128)
+                || !is_hex(&signature.signed_manifest_sha256, 64))
+        {
+            return Err(EvidenceError::Invalid(
+                "malformed signature descriptor".to_string(),
+            ));
+        }
         Ok(())
+    }
+
+    /// Sign the current manifest digest with an Ed25519 key.
+    ///
+    /// The key is supplied explicitly: the application never reuses a
+    /// benchmark owner key or reads one from benchmark configuration.
+    pub fn sign(
+        &mut self,
+        key: &ed25519_dalek::SigningKey,
+        signed_at_ms: u64,
+    ) -> Result<(), EvidenceError> {
+        self.validate()?;
+        let manifest_sha256 = self.manifest.manifest_sha256.clone();
+        let mut message = Vec::with_capacity(SIGNATURE_DOMAIN.len() + manifest_sha256.len());
+        message.extend_from_slice(SIGNATURE_DOMAIN);
+        message.extend_from_slice(manifest_sha256.as_bytes());
+        use ed25519_dalek::Signer as _;
+        let signature = key.sign(&message);
+        self.signature = Some(BundleSignature {
+            algorithm: "ed25519".into(),
+            public_key: crate::fleet::crypto::hex_encode(key.verifying_key().as_bytes()),
+            signature: crate::fleet::crypto::hex_encode(&signature.to_bytes()),
+            signed_manifest_sha256: manifest_sha256,
+            signed_at_ms,
+        });
+        Ok(())
+    }
+
+    /// Verify the bundle signature against an explicitly trusted key.
+    ///
+    /// The result separates signature presence, cryptographic validity, signer
+    /// identity and explicit trust. It says nothing about observation
+    /// accuracy or evidence completeness.
+    pub fn verify_signature(&self, trusted: &ed25519_dalek::VerifyingKey) -> SignatureVerification {
+        use ed25519_dalek::{Signature, Verifier};
+        let trusted_fingerprint = crate::fleet::crypto::sha256_hex(trusted.as_bytes());
+        let Some(signature) = &self.signature else {
+            return SignatureVerification {
+                state: SignatureState::Absent,
+                signer_fingerprint: None,
+                trusted_fingerprint: Some(trusted_fingerprint),
+                signed_manifest_sha256: None,
+                detail: "the bundle carries no signature".into(),
+            };
+        };
+        let public_key = crate::fleet::crypto::hex_decode(&signature.public_key)
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+            .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok());
+        let Some(public_key) = public_key else {
+            return SignatureVerification {
+                state: SignatureState::Invalid,
+                signer_fingerprint: None,
+                trusted_fingerprint: Some(trusted_fingerprint),
+                signed_manifest_sha256: Some(signature.signed_manifest_sha256.clone()),
+                detail: "the embedded signer key is malformed".into(),
+            };
+        };
+        let signer_fingerprint = crate::fleet::crypto::sha256_hex(public_key.as_bytes());
+        let parsed_signature = crate::fleet::crypto::hex_decode(&signature.signature)
+            .ok()
+            .and_then(|bytes| Signature::from_slice(&bytes).ok());
+        let Some(parsed_signature) = parsed_signature else {
+            return SignatureVerification {
+                state: SignatureState::Invalid,
+                signer_fingerprint: Some(signer_fingerprint),
+                trusted_fingerprint: Some(trusted_fingerprint),
+                signed_manifest_sha256: Some(signature.signed_manifest_sha256.clone()),
+                detail: "the signature value is malformed".into(),
+            };
+        };
+        if signature.signed_manifest_sha256 != self.manifest.manifest_sha256 {
+            return SignatureVerification {
+                state: SignatureState::Invalid,
+                signer_fingerprint: Some(signer_fingerprint),
+                trusted_fingerprint: Some(trusted_fingerprint),
+                signed_manifest_sha256: Some(signature.signed_manifest_sha256.clone()),
+                detail: "the signature covers a different manifest digest".into(),
+            };
+        }
+        let mut message = Vec::new();
+        message.extend_from_slice(SIGNATURE_DOMAIN);
+        message.extend_from_slice(signature.signed_manifest_sha256.as_bytes());
+        if public_key.verify(&message, &parsed_signature).is_err() {
+            return SignatureVerification {
+                state: SignatureState::Invalid,
+                signer_fingerprint: Some(signer_fingerprint),
+                trusted_fingerprint: Some(trusted_fingerprint),
+                signed_manifest_sha256: Some(signature.signed_manifest_sha256.clone()),
+                detail: "the signature does not verify".into(),
+            };
+        }
+        let trusted = public_key == *trusted;
+        SignatureVerification {
+            state: if trusted {
+                SignatureState::ValidTrusted
+            } else {
+                SignatureState::ValidUntrusted
+            },
+            signer_fingerprint: Some(signer_fingerprint),
+            trusted_fingerprint: Some(trusted_fingerprint),
+            signed_manifest_sha256: Some(signature.signed_manifest_sha256.clone()),
+            detail: if trusted {
+                "signature is valid and the signer matches the explicitly trusted key".into()
+            } else {
+                "signature is valid but the signer is not the explicitly trusted key".into()
+            },
+        }
     }
 
     pub fn to_json(&self) -> Result<Vec<u8>, EvidenceError> {
@@ -1010,6 +1194,7 @@ impl EvidenceBundle {
         let envelope = Envelope {
             manifest: &self.manifest,
             payload: &self.payload,
+            signature: self.signature.as_ref(),
         };
         let json = serde_json::to_vec(&envelope)?;
         if json.len() > MAX_DECOMPRESSED_BUNDLE_BYTES {
@@ -1374,6 +1559,7 @@ impl EvidenceBundle {
         let bundle = Self {
             manifest: envelope.manifest,
             payload: envelope.payload,
+            signature: envelope.signature,
         };
         bundle.validate()?;
         Ok(bundle)
@@ -1406,6 +1592,8 @@ impl EvidenceBundle {
 struct EnvelopeOwned {
     manifest: BundleManifest,
     payload: EvidencePayload,
+    #[serde(default)]
+    signature: Option<BundleSignature>,
 }
 
 fn escape_html(text: &str) -> String {
@@ -1489,6 +1677,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+fn is_hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.chars().all(|character| character.is_ascii_hexdigit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1537,6 +1729,46 @@ mod tests {
             ..EvidencePayload::default()
         };
         EvidenceBundle::new(payload, 10_000, "0.7.0", BundlePrivacy::default()).unwrap()
+    }
+
+    #[test]
+    fn signatures_separate_validity_identity_and_trust() {
+        use ed25519_dalek::SigningKey;
+
+        let mut bundle = bundle();
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let trusted = key.verifying_key();
+        let other = SigningKey::from_bytes(&[8u8; 32]).verifying_key();
+        assert_eq!(
+            bundle.verify_signature(&trusted).state,
+            SignatureState::Absent
+        );
+        let manifest_before = bundle.manifest.manifest_sha256.clone();
+        bundle.sign(&key, 1_234).unwrap();
+        // Signing does not change the content identity.
+        assert_eq!(manifest_before, bundle.manifest.manifest_sha256);
+        let verification = bundle.verify_signature(&trusted);
+        assert_eq!(verification.state, SignatureState::ValidTrusted);
+        assert_eq!(
+            verification.signer_fingerprint,
+            verification.trusted_fingerprint
+        );
+        assert_eq!(
+            bundle.verify_signature(&other).state,
+            SignatureState::ValidUntrusted
+        );
+        let imported = EvidenceBundle::from_bytes(&bundle.to_bytes().unwrap()).unwrap();
+        assert_eq!(imported.signature, bundle.signature);
+
+        let mut tampered = bundle.clone();
+        tampered.signature.as_mut().unwrap().signature = "0".repeat(128);
+        assert_eq!(
+            tampered.verify_signature(&trusted).state,
+            SignatureState::Invalid
+        );
+        let mut malformed = bundle;
+        malformed.signature.as_mut().unwrap().algorithm = "rsa".into();
+        assert!(malformed.validate().is_err());
     }
 
     #[test]

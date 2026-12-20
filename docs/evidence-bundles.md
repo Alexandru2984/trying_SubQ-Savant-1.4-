@@ -88,3 +88,27 @@ CSV cells are guarded against formula injection and HTML values are escaped.
 
 The Investigation workspace exports the selected incident to the configured
 export directory and imports a bundle through the native file chooser.
+
+## Optional signatures (0.10.0)
+
+Content integrity and signer trust are deliberately separate:
+
+```bash
+hardwarescope evidence-sign --file evidence.hseb --key /secure/evidence.key \
+  --output evidence-signed.hseb
+hardwarescope evidence-verify --file evidence-signed.hseb \
+  --trusted-key <hex ed25519 public key>
+```
+
+- The signature covers the manifest digest under the domain
+  `hardwarescope.evidence.signature.v1`, not the remote-benchmark
+  authorization context. Keys are supplied explicitly and are never read from
+  benchmark owner configuration.
+- Verification reports four distinct states: `absent`, `invalid`,
+  `valid_untrusted` and `valid_trusted`. Signer and trusted-key fingerprints are
+  shown separately.
+- A signature proves key possession over the signed digest. It does not prove
+  observation accuracy, evidence completeness or factual correctness.
+- Unsigned bundles remain fully supported; the signature field is optional and
+  omitted when absent, so existing bundles and their manifest digests are
+  unchanged.
