@@ -749,6 +749,8 @@
   "assistant.missing": "Missing",
   "assistant.verify": "Verify",
   "assistant.compare": "Compare",
+  "assistant.firmware": "Firmware",
+  "assistant.imported": "Imported",
   "assistant.configure": "Configure local",
   "assistant.configured": "Local inference executable configured",
   "assistant.not_configured": "no local executable",

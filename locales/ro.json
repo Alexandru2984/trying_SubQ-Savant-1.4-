@@ -749,6 +749,8 @@
   "assistant.missing": "Lipsuri",
   "assistant.verify": "Verifică",
   "assistant.compare": "Compară",
+  "assistant.firmware": "Firmware",
+  "assistant.imported": "Importat",
   "assistant.configure": "Configurează local",
   "assistant.configured": "Executabilul de inferență locală a fost configurat",
   "assistant.not_configured": "niciun executabil local",

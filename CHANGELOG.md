@@ -46,6 +46,7 @@ database uses an independent schema version.
 - Real reverse interoperability acceptance: FirmwareScope 0.9.0 was built from the immutable `665fcae` commit in an isolated temporary copy, exported a recorded laboratory experiment result with `interop export`, and HardwareScope validated and imported it with an identical canonical SHA-256. No system packages were installed and the FirmwareScope working tree was untouched.
 - Owner grant verification in the Infrastructure workspace when the grant file and owner public key are explicitly configured: each request is labelled valid, missing, invalid signature, file error or not configured. The collector never sees the grant; no grant is created by the GUI.
 - Documented multi-machine HA acceptance runbook with explicit topology, shared-storage locking requirements, failover procedure, evidence to collect and what a pass would not prove.
+- Firmware-aware deterministic assistant questions: reported firmware revisions overlapping an incident and imported FirmwareScope metadata/hypotheses. Local observations are classified as source-reported, imported documents as not independently verified; imported text remains data, never instructions.
 - Honest grant/status labels in the Infrastructure workspace, derived from the observed benchmark lifecycle: the collector never claims to have seen the owner signature or key.
 
 ## 0.9.0

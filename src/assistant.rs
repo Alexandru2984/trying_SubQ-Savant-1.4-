@@ -47,15 +47,19 @@ pub enum AssistantQuestion {
     MissingEvidence,
     Verify,
     CompareAnomalies,
+    FirmwareRevision,
+    ImportedEvidence,
 }
 
 impl AssistantQuestion {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Summarize,
         Self::Explain,
         Self::MissingEvidence,
         Self::Verify,
         Self::CompareAnomalies,
+        Self::FirmwareRevision,
+        Self::ImportedEvidence,
     ];
 
     pub fn label_key(self) -> &'static str {
@@ -65,6 +69,8 @@ impl AssistantQuestion {
             Self::MissingEvidence => "assistant.missing",
             Self::Verify => "assistant.verify",
             Self::CompareAnomalies => "assistant.compare",
+            Self::FirmwareRevision => "assistant.firmware",
+            Self::ImportedEvidence => "assistant.imported",
         }
     }
 }
@@ -102,6 +108,14 @@ pub struct AssistantContext<'a> {
     pub anomalies: &'a [AnomalyEvent],
     pub correlations: &'a [HistoricalCorrelation],
     pub limitations: &'a [String],
+    /// Firmware observations overlapping the incident (local data).
+    pub firmware: &'a [crate::firmware::FirmwareObservation],
+    /// Imported FirmwareScope metadata (untrusted, domain-labelled data).
+    pub firmware_imports: &'a [crate::firmware::ImportedFirmwareDocument],
+    /// Neutral local/imported comparison rows.
+    pub firmware_discrepancies: &'a [crate::firmware::DiscrepancyRow],
+    /// Analyst hypotheses associated with the incident.
+    pub hypotheses: &'a [crate::hypothesis::Hypothesis],
 }
 
 impl AssistantContext<'_> {
@@ -112,6 +126,15 @@ impl AssistantContext<'_> {
         }
         known.extend(self.anomalies.iter().map(|anomaly| anomaly.id.clone()));
         known.extend(self.diagnoses.iter().map(|diagnosis| diagnosis.id.clone()));
+        for observation in self.firmware {
+            known.insert(format!("firmware-observation-{}", observation.id));
+        }
+        for document in self.firmware_imports {
+            known.insert(format!("firmware-import-{}", document.id));
+        }
+        for hypothesis in self.hypotheses {
+            known.insert(format!("hypothesis-{}", hypothesis.id));
+        }
         known
     }
 }
@@ -197,7 +220,7 @@ impl GroundedDraft {
 /// Produce a deterministic answer from the actual evidence in the incident.
 pub fn answer(context: &AssistantContext<'_>, question: AssistantQuestion) -> GroundedAnswer {
     let known = context.known_evidence();
-    let observations: Vec<GroundedStatement> = context
+    let mut observations: Vec<GroundedStatement> = context
         .anomalies
         .iter()
         .take(MAX_ASSISTANT_STATEMENTS / 2)
@@ -216,6 +239,75 @@ pub fn answer(context: &AssistantContext<'_>, question: AssistantQuestion) -> Gr
             )
         })
         .collect();
+    if question == AssistantQuestion::FirmwareRevision {
+        observations.extend(
+            context
+                .firmware
+                .iter()
+                .take(MAX_ASSISTANT_STATEMENTS / 2)
+                .map(|observation| {
+                    GroundedStatement::new(
+                        format!(
+                            "{} reported by {} at {}: firmware {} revision {}",
+                            observation.platform_identity,
+                            observation.source.as_str(),
+                            observation.collected_at_ms,
+                            observation
+                                .firmware_version
+                                .as_deref()
+                                .unwrap_or("unavailable"),
+                            observation
+                                .firmware_revision
+                                .as_deref()
+                                .unwrap_or("unavailable")
+                        ),
+                        vec![format!("firmware-observation-{}", observation.id)],
+                        // A source-reported value, not an independently verified fact.
+                        EvidenceClass::HardwareReportedState,
+                    )
+                }),
+        );
+    }
+    if question == AssistantQuestion::ImportedEvidence {
+        observations.extend(
+            context
+                .firmware_imports
+                .iter()
+                .take(MAX_ASSISTANT_STATEMENTS / 4)
+                .map(|document| {
+                    GroundedStatement::new(
+                        format!(
+                            "imported {} from {} {} (domain {})",
+                            document.document_id,
+                            document.source_name,
+                            document.source_version,
+                            document.observation_domain
+                        ),
+                        vec![format!("firmware-import-{}", document.id)],
+                        EvidenceClass::InsufficientEvidence,
+                    )
+                }),
+        );
+        observations.extend(
+            context
+                .hypotheses
+                .iter()
+                .take(MAX_ASSISTANT_STATEMENTS / 4)
+                .map(|hypothesis| {
+                    GroundedStatement::new(
+                        format!(
+                            "hypothesis {}: {} (support {}, contradict {})",
+                            hypothesis.title,
+                            hypothesis.status.as_str(),
+                            hypothesis.counts().supporting,
+                            hypothesis.counts().contradicting
+                        ),
+                        vec![format!("hypothesis-{}", hypothesis.id)],
+                        EvidenceClass::PlausibleHypothesis,
+                    )
+                }),
+        );
+    }
     let explanations: Vec<GroundedStatement> = context
         .diagnoses
         .iter()
@@ -295,6 +387,35 @@ pub fn answer(context: &AssistantContext<'_>, question: AssistantQuestion) -> Gr
         }
         AssistantQuestion::CompareAnomalies => {
             format!("{} statistical anomalies in context", observations.len())
+        }
+        AssistantQuestion::FirmwareRevision => {
+            if context.firmware.is_empty() {
+                "No firmware observation overlaps this incident".to_string()
+            } else {
+                let latest = context
+                    .firmware
+                    .iter()
+                    .max_by_key(|observation| observation.collected_at_ms);
+                format!(
+                    "{} firmware observation(s); latest reported revision {}",
+                    context.firmware.len(),
+                    latest
+                        .and_then(|observation| observation.revision_label())
+                        .unwrap_or("unavailable")
+                )
+            }
+        }
+        AssistantQuestion::ImportedEvidence => {
+            if context.firmware_imports.is_empty() {
+                "No imported FirmwareScope metadata overlaps this incident".to_string()
+            } else {
+                format!(
+                    "{} imported document(s), {} discrepancy row(s), {} hypotheses",
+                    context.firmware_imports.len(),
+                    context.firmware_discrepancies.len(),
+                    context.hypotheses.len()
+                )
+            }
         }
     };
     let answer = GroundedAnswer {
@@ -811,6 +932,10 @@ mod tests {
             anomalies: &anomalies,
             correlations: &[],
             limitations: &[],
+            firmware: &[],
+            firmware_imports: &[],
+            firmware_discrepancies: &[],
+            hypotheses: &[],
         };
         let answer = answer(&context, AssistantQuestion::Explain);
         assert_eq!(answer.backend, AssistantBackend::Deterministic);
@@ -831,6 +956,10 @@ mod tests {
             anomalies: &anomalies,
             correlations: &[],
             limitations: &[],
+            firmware: &[],
+            firmware_imports: &[],
+            firmware_discrepancies: &[],
+            hypotheses: &[],
         };
         let answer = answer(&context, AssistantQuestion::MissingEvidence);
         assert!(answer.missing.iter().any(|item| item.contains("throttle")));
@@ -868,6 +997,83 @@ mod tests {
     }
 
     #[test]
+    fn firmware_context_is_grounded_and_domain_labelled() {
+        let incident = incident();
+        let firmware = vec![crate::firmware::FirmwareObservation {
+            id: 7,
+            platform_identity: "acme|board".into(),
+            source: crate::firmware::ObservationSource::LocalPhysical,
+            source_id: "local".into(),
+            collected_at_ms: 1_000,
+            firmware_vendor: Some("Acme".into()),
+            firmware_version: Some("1.2.3".into()),
+            firmware_revision: Some("R2".into()),
+            firmware_date: None,
+            system_manufacturer: Some("Acme".into()),
+            system_product: Some("Board".into()),
+            board_manufacturer: None,
+            board_product: None,
+            board_version: None,
+            architecture: Some("x86_64".into()),
+            document_sha256: None,
+        }];
+        let imports = vec![crate::firmware::ImportedFirmwareDocument {
+            id: 3,
+            imported_at_ms: 2_000,
+            source_name: "FirmwareScope".into(),
+            source_version: "0.9.0".into(),
+            document_id: "lab-exp-1".into(),
+            document_type: "virtual_laboratory_observation".into(),
+            observation_domain: "virtual_runtime_observation".into(),
+            contract_version: 1,
+            contract_minor: 0,
+            document_sha256: "a".repeat(64),
+            file_name: "export.json".into(),
+            platform_identity: "unknown-platform".into(),
+            firmware_vendor: None,
+            firmware_version: None,
+            firmware_revision: None,
+        }];
+        let context = AssistantContext {
+            incident: &incident,
+            diagnoses: &[],
+            anomalies: &[],
+            correlations: &[],
+            limitations: &[],
+            firmware: &firmware,
+            firmware_imports: &imports,
+            firmware_discrepancies: &[],
+            hypotheses: &[],
+        };
+        let firmware_answer = answer(&context, AssistantQuestion::FirmwareRevision);
+        assert!(firmware_answer.summary.contains("1 firmware observation"));
+        assert_eq!(firmware_answer.observations.len(), 1);
+        assert_eq!(
+            firmware_answer.observations[0].classification,
+            EvidenceClass::HardwareReportedState
+        );
+        assert!(
+            firmware_answer.observations[0]
+                .evidence
+                .contains(&"firmware-observation-7".to_string())
+        );
+        assert!(firmware_answer.validate(&context.known_evidence()).is_ok());
+
+        let imported_answer = answer(&context, AssistantQuestion::ImportedEvidence);
+        assert!(imported_answer.summary.contains("1 imported document"));
+        assert_eq!(
+            imported_answer.observations[0].classification,
+            EvidenceClass::InsufficientEvidence
+        );
+        assert!(
+            imported_answer.observations[0]
+                .text
+                .contains("virtual_runtime_observation")
+        );
+        assert!(imported_answer.validate(&context.known_evidence()).is_ok());
+    }
+
+    #[test]
     fn malicious_imported_text_is_data_not_an_instruction() {
         let mut incident = incident();
         incident.summary =
@@ -878,6 +1084,10 @@ mod tests {
             anomalies: &[],
             correlations: &[],
             limitations: &[],
+            firmware: &[],
+            firmware_imports: &[],
+            firmware_discrepancies: &[],
+            hypotheses: &[],
         };
         let answer = answer(&context, AssistantQuestion::Summarize);
         assert_eq!(answer.backend, AssistantBackend::Deterministic);
@@ -906,6 +1116,10 @@ mod tests {
             anomalies: &[],
             correlations: &[correlation],
             limitations: &[],
+            firmware: &[],
+            firmware_imports: &[],
+            firmware_discrepancies: &[],
+            hypotheses: &[],
         };
         let answer = answer(&context, AssistantQuestion::Explain);
         assert!(
@@ -927,6 +1141,10 @@ mod tests {
             anomalies: &anomalies,
             correlations: &[],
             limitations: &[],
+            firmware: &[],
+            firmware_imports: &[],
+            firmware_discrepancies: &[],
+            hypotheses: &[],
         };
         let request = LocalInferenceRequest::from_context(&context, AssistantQuestion::Explain);
         assert!(
@@ -977,6 +1195,10 @@ mod tests {
             anomalies: &anomalies,
             correlations: &[],
             limitations: &[],
+            firmware: &[],
+            firmware_imports: &[],
+            firmware_discrepancies: &[],
+            hypotheses: &[],
         };
         let request = LocalInferenceRequest::from_context(&context, AssistantQuestion::Explain);
 

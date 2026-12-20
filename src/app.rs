@@ -1560,6 +1560,10 @@ impl HardwareScopeApp {
             anomalies: &anomalies,
             correlations: &correlations,
             limitations: &[],
+            firmware: &self.investigation.firmware_context,
+            firmware_imports: &self.investigation.firmware_imports,
+            firmware_discrepancies: &self.investigation.firmware_discrepancies,
+            hypotheses: &self.investigation.hypotheses,
         };
         self.investigation.assistant_question = question;
         self.investigation.assistant_answer = Some(assistant_answer(&context, question));
@@ -1645,6 +1649,10 @@ impl HardwareScopeApp {
             anomalies: &anomalies,
             correlations: &correlations,
             limitations: &[],
+            firmware: &self.investigation.firmware_context,
+            firmware_imports: &self.investigation.firmware_imports,
+            firmware_discrepancies: &self.investigation.firmware_discrepancies,
+            hypotheses: &self.investigation.hypotheses,
         };
         let request =
             LocalInferenceRequest::from_context(&context, self.investigation.assistant_question);
