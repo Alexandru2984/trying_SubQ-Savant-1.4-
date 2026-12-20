@@ -8,7 +8,7 @@ Development branch: `development/1.1.0`. `main` is preserved.
 | Phase | Scope | Status | Measurable completion criterion |
 | --- | --- | --- | --- |
 | A | Hardware identity, topology and configuration snapshots | In progress | Versioned snapshot model, stable/session-local identity, persisted schema with migration test, deterministic diff with uncertain-removal handling, CLI workflow |
-| B | Behavioral profiles and robust baselines | Pending | Versioned profile model with coverage/confidence, independent statistical tests, context separation, lifecycle states |
+| B | Behavioral profiles and robust baselines | Implemented (core) | Versioned profile model with coverage/confidence, independent statistical tests, context separation, lifecycle states and persisted revisions |
 | C | Explainable diagnostic engine | Pending | Deterministic rules with prerequisites, evidence/contradiction/missing evidence, abstention, confidence rationale |
 | D | Longitudinal trends and comparison | Pending | Persisted trends, drift detection, benchmark repeatability, configuration/performance association without causal claims |
 | E | Native GPUI workspaces | Pending | Diagnostics, topology, profiles, trends and comparison pages with background queries and unavailable-data states |
@@ -27,6 +27,22 @@ Development branch: `development/1.1.0`. `main` is preserved.
 - Tests: snapshot determinism/privacy/bounds, identity scope, diff categories,
   uncertain removal, dedupe/diff/prune, corrupt payload, v11 migration, CLI
   round trip.
+
+## Phase B evidence (current)
+
+- `src/profile.rs`: `ProfileKey` (component, metric, unit, workload, power),
+  measurement-based `classify_workload`/`classify_power`, `RobustSummary`
+  (median, MAD, IQR, p05/p95, EWMA, coverage, zero variance, effective scale),
+  qualitative `Confidence` with reasons, `ProfileLifecycle`, explicit
+  `DriftCandidate` and `ProfileComparison`.
+- Storage schema v13 with `behavioral_profiles` revisions, digest
+  deduplication, key/revision uniqueness, bounded queries and pruning.
+- Migration from v12 preserves recordings.
+- Tests: independent robust-statistics expectations, sparse/non-finite input,
+  EWMA, context classification, lifecycle transitions, zero-variance drift,
+  comparison incompatibility, format round trip, oversized input bounding,
+  persistence/dedupe/prune, conflicting revision rejection, corrupt payload and
+  v12 migration.
 
 ## External owner-dependent gates (non-blocking)
 

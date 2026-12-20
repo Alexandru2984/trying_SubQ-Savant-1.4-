@@ -5,40 +5,51 @@
 HardwareScope **1.1.0-dev** on branch `development/1.1.0` (from the verified
 1.0.0-rc.1 baseline). `main` is untouched.
 
-## Phase A — identity and configuration snapshots
+## Phase A — identity and configuration snapshots (implemented)
 
-Implemented:
+- `src/configuration.rs`: bounded, versioned snapshots; stable vs explicitly
+  session-local identity; attributes with `Availability` and source; topology
+  capability reuse; deterministic SHA-256 digest.
+- Deterministic diff with categories, before/after evidence and
+  `Observed`/`Uncertain` certainty when a subsystem could not be enumerated.
+- Local history schema v12 with digest dedupe, bounded listing, revalidated
+  loads, diff lookup and pruning.
+- CLI `configuration capture|list|show|diff`.
 
-- `src/configuration.rs`: versioned, bounded `ConfigurationSnapshot` built from
-  real read-only inventory and telemetry. Components carry stable or explicitly
-  session-local identity, bounded attributes with `Availability` and a source,
-  and provenance. Diffing reports additions, removals, attribute/availability
-  changes, categories, before/after evidence, and `Observed` versus `Uncertain`
-  certainty when a subsystem could not be enumerated.
-- Storage schema v12 (`configuration_snapshots`) with canonical SHA-256
-  deduplication, bounded listing, revalidated loads, deterministic diff lookup
-  and pruning. Additive transactional migration from v11.
-- CLI `configuration capture|list|show|diff` with text and JSON output.
+## Phase B — behavioral profiles (core implemented)
 
-Important files: `src/configuration.rs`, `src/storage.rs`, `src/cli.rs`,
-`src/lib.rs`, `tests/configuration_cli.rs`, `docs/configuration-snapshots.md`.
+- `src/profile.rs`: context-aware `ProfileKey`; measurement-based workload and
+  power classification; `RobustSummary` (median, MAD, IQR, p05/p95, EWMA,
+  coverage, zero variance, effective scale); qualitative `Confidence` with
+  explicit reasons; `ProfileLifecycle`; explicit `DriftCandidate`; compatibility
+  checked `ProfileComparison`.
+- Baselines are never silently redefined: drift is a candidate until explicitly
+  confirmed; confirmed changes become the accepted baseline; invalidated and
+  superseded profiles are unusable.
+- Local history schema v13 with per-revision rows, digest dedupe, key+revision
+  uniqueness, bounded queries and pruning.
+- Additive migration from v12 preserves recordings.
 
-Tests executed:
+Important files: `src/configuration.rs`, `src/profile.rs`, `src/storage.rs`,
+`src/cli.rs`, `src/lib.rs`, `tests/configuration_cli.rs`,
+`docs/configuration-snapshots.md`, `docs/behavioral-profiles.md`.
+
+Tests executed (full suite):
 
 ```text
-cargo test --locked --lib configuration::                 4 passed
-cargo test --locked --lib storage::tests:: (focused)      63 passed
-cargo test --locked --test configuration_cli              2 passed
+cargo test --locked
+  passed=876 failed=0 ignored=1
 ```
 
-Known limitations: topology edges are not yet persisted with per-edge
-provenance; profiles, diagnostic rules, GPUI workspaces and evaluation dataset
-are not implemented yet.
+Known limitations: automatic profile maintenance from the recording stream is
+not wired yet; workload classification is a coarse heuristic; diagnostic rules,
+GPUI workspaces, longitudinal trends and evaluation dataset are pending.
 
 ## Next actionable step
 
-Phase B: versioned behavioral profile model with robust statistics, coverage,
-confidence limitations and lifecycle states, persisted with migration tests.
+Phase C: deterministic explainable diagnostic engine (`src/diagnostics.rs`
+extension or a new bounded rule module) with declared prerequisites, evidence,
+contradictions, missing evidence, abstention and confidence rationale.
 
 ## External owner-dependent gates
 

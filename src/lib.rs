@@ -39,6 +39,7 @@ pub mod pcie_link;
 pub mod perf;
 pub mod platform;
 pub mod process_history;
+pub mod profile;
 pub mod profile_lock;
 pub mod replay;
 pub mod report;

@@ -11,6 +11,16 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Versioned behavioral profiles (`src/profile.rs`): context-aware keys
+  (component, metric, unit, workload, power), measurement-based workload/power
+  classification, nearest-rank robust statistics (median, MAD, IQR, p05/p95,
+  EWMA), coverage and missing-data accounting, qualitative confidence with
+  explicit reasons, lifecycle states and explicit drift candidates.
+- Compatibility-checked profile comparison that refuses different components,
+  metrics, units, workload or power contexts.
+- Local history schema v13 with `behavioral_profiles` revisions, digest
+  deduplication, key+revision uniqueness, bounded queries and pruning;
+  additive transactional migration from v12.
 - Persistent hardware configuration snapshots (`src/configuration.rs`):
   bounded component identities with stable/session-local scope, attributes
   carrying explicit `Availability` and source, environment attributes,

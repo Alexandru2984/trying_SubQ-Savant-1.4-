@@ -26,7 +26,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// Resolution maintained continuously by database triggers while recording.
 /// Exact p95 is available after an explicit rebuild because a percentile cannot
@@ -93,6 +93,8 @@ pub enum StorageError {
     InvalidHealth(String),
     #[error("invalid percentile fraction {0}")]
     InvalidFraction(f64),
+    #[error("invalid behavioral profile: {0}")]
+    InvalidProfile(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +174,21 @@ pub struct ConfigurationSnapshotRow {
     pub format_version: u32,
     pub digest: String,
     pub component_count: u32,
+}
+
+/// One persisted behavioral profile revision (metadata only).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BehavioralProfileRow {
+    pub id: i64,
+    pub key: crate::profile::ProfileKey,
+    pub revision: u32,
+    pub created_at_ms: u64,
+    pub lifecycle: String,
+    pub confidence: String,
+    pub valid_samples: u64,
+    pub median: Option<f64>,
+    pub mad: Option<f64>,
+    pub digest: String,
 }
 
 /// Metadata of a saved hardware snapshot.
@@ -835,6 +852,37 @@ impl Storage {
                  CREATE INDEX IF NOT EXISTS configuration_snapshots_time
                      ON configuration_snapshots (observed_at_ms DESC, id DESC);
                  PRAGMA user_version = 12;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 13 {
+            // Behavioral profile revisions. One row per revision keeps the
+            // baseline history inspectable while pruning bounds its growth.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS behavioral_profiles (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     component_id TEXT NOT NULL,
+                     metric_id TEXT NOT NULL,
+                     unit TEXT NOT NULL,
+                     workload TEXT NOT NULL,
+                     power TEXT NOT NULL,
+                     revision INTEGER NOT NULL,
+                     created_at_ms INTEGER NOT NULL,
+                     lifecycle TEXT NOT NULL,
+                     confidence TEXT NOT NULL,
+                     valid_samples INTEGER NOT NULL,
+                     median REAL,
+                     mad REAL,
+                     digest TEXT NOT NULL UNIQUE,
+                     payload_json TEXT NOT NULL,
+                     UNIQUE(component_id, metric_id, unit, workload, power, revision)
+                 );
+                 CREATE INDEX IF NOT EXISTS behavioral_profiles_key
+                     ON behavioral_profiles (component_id, metric_id, created_at_ms DESC, id DESC);
+                 CREATE INDEX IF NOT EXISTS behavioral_profiles_time
+                     ON behavioral_profiles (created_at_ms DESC, id DESC);
+                 PRAGMA user_version = 13;",
             )?;
             transaction.commit()?;
         }
@@ -3492,6 +3540,193 @@ impl Storage {
             [keep],
         )?)
     }
+
+    /// Persist one behavioral profile revision.
+    ///
+    /// An identical document is deduplicated by digest. A *different* document
+    /// claiming an already stored key+revision is rejected by the unique
+    /// constraint instead of silently redefining a baseline.
+    pub fn save_behavioral_profile(
+        &self,
+        profile: &crate::profile::BehavioralProfile,
+    ) -> Result<i64, StorageError> {
+        let payload = profile
+            .canonical_json()
+            .map_err(|error| StorageError::InvalidProfile(error.to_string()))?;
+        let digest = profile
+            .digest()
+            .map_err(|error| StorageError::InvalidProfile(error.to_string()))?;
+        self.connection.execute(
+            "INSERT INTO behavioral_profiles (
+                 component_id, metric_id, unit, workload, power, revision,
+                 created_at_ms, lifecycle, confidence, valid_samples, median,
+                 mad, digest, payload_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(digest) DO NOTHING",
+            params![
+                profile.key.component_id,
+                profile.key.metric_id,
+                profile.key.unit,
+                profile.key.workload.slug(),
+                profile.key.power.slug(),
+                profile.revision,
+                to_sql_timestamp(profile.created_at_ms)?,
+                profile.lifecycle.slug(),
+                profile.confidence.level.slug(),
+                profile.summary.valid as i64,
+                profile.summary.median,
+                profile.summary.mad,
+                digest,
+                payload
+            ],
+        )?;
+        Ok(self.connection.query_row(
+            "SELECT id FROM behavioral_profiles WHERE digest = ?1",
+            [digest],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn behavioral_profile_rows(
+        &self,
+        filter: Option<&crate::profile::ProfileKey>,
+        limit: u32,
+    ) -> Result<Vec<BehavioralProfileRow>, StorageError> {
+        let limit = limit.clamp(1, 100);
+        let mut statement = self.connection.prepare(
+            "SELECT id, component_id, metric_id, unit, workload, power, revision,
+                    created_at_ms, lifecycle, confidence, valid_samples, median,
+                    mad, digest
+             FROM behavioral_profiles
+             WHERE (?1 IS NULL OR component_id = ?1)
+               AND (?2 IS NULL OR metric_id = ?2)
+               AND (?3 IS NULL OR unit = ?3)
+               AND (?4 IS NULL OR workload = ?4)
+               AND (?5 IS NULL OR power = ?5)
+             ORDER BY created_at_ms DESC, id DESC LIMIT ?6",
+        )?;
+        let (component, metric, unit, workload, power) = match filter {
+            Some(key) => (
+                Some(key.component_id.as_str()),
+                Some(key.metric_id.as_str()),
+                Some(key.unit.as_str()),
+                Some(key.workload.slug()),
+                Some(key.power.slug()),
+            ),
+            None => (None, None, None, None, None),
+        };
+        let rows = statement.query_map(
+            params![component, metric, unit, workload, power, limit],
+            |row| {
+                Ok(BehavioralProfileRow {
+                    id: row.get(0)?,
+                    key: crate::profile::ProfileKey {
+                        component_id: row.get(1)?,
+                        metric_id: row.get(2)?,
+                        unit: row.get(3)?,
+                        workload: crate::profile::WorkloadContext::from_slug(
+                            &row.get::<_, String>(4)?,
+                        ),
+                        power: crate::profile::PowerContext::from_slug(&row.get::<_, String>(5)?),
+                    },
+                    revision: row.get::<_, i64>(6)? as u32,
+                    created_at_ms: row.get::<_, i64>(7)? as u64,
+                    lifecycle: row.get(8)?,
+                    confidence: row.get(9)?,
+                    valid_samples: row.get::<_, i64>(10)? as u64,
+                    median: row.get(11)?,
+                    mad: row.get(12)?,
+                    digest: row.get(13)?,
+                })
+            },
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Bounded listing of behavioral profile revisions, newest first.
+    pub fn behavioral_profiles(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<BehavioralProfileRow>, StorageError> {
+        self.behavioral_profile_rows(None, limit)
+    }
+
+    /// Bounded revisions for one context-aware key, newest revision first.
+    pub fn behavioral_profile_revisions(
+        &self,
+        key: &crate::profile::ProfileKey,
+        limit: u32,
+    ) -> Result<Vec<BehavioralProfileRow>, StorageError> {
+        self.behavioral_profile_rows(Some(key), limit)
+    }
+
+    /// Most recent revision for one key.
+    pub fn latest_behavioral_profile(
+        &self,
+        key: &crate::profile::ProfileKey,
+    ) -> Result<Option<BehavioralProfileRow>, StorageError> {
+        Ok(self
+            .behavioral_profile_revisions(key, 1)?
+            .into_iter()
+            .next())
+    }
+
+    /// Load and revalidate one stored profile revision.
+    pub fn load_behavioral_profile(
+        &self,
+        id: i64,
+    ) -> Result<Option<crate::profile::BehavioralProfile>, StorageError> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload_json FROM behavioral_profiles WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match payload {
+            Some(json) => crate::profile::BehavioralProfile::from_json(&json)
+                .map(Some)
+                .map_err(|error| StorageError::InvalidProfile(error.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    /// Compare two stored revisions without claiming more than the
+    /// compatibility rules allow.
+    pub fn compare_behavioral_profiles(
+        &self,
+        from_id: i64,
+        to_id: i64,
+    ) -> Result<Option<crate::profile::ProfileComparison>, StorageError> {
+        let (Some(from), Some(to)) = (
+            self.load_behavioral_profile(from_id)?,
+            self.load_behavioral_profile(to_id)?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(from.compare(&to)))
+    }
+
+    /// Keep at most `keep_per_key` revisions of every profile key. Returns the
+    /// number of removed rows.
+    pub fn prune_behavioral_profile_revisions(
+        &self,
+        keep_per_key: u32,
+    ) -> Result<usize, StorageError> {
+        let keep = keep_per_key.clamp(1, 1_000);
+        Ok(self.connection.execute(
+            "DELETE FROM behavioral_profiles WHERE id IN (
+                 SELECT id FROM (
+                     SELECT id, ROW_NUMBER() OVER (
+                         PARTITION BY component_id, metric_id, unit, workload, power
+                         ORDER BY revision DESC, id DESC
+                     ) AS position FROM behavioral_profiles
+                 ) WHERE position > ?1
+             )",
+            [keep],
+        )?)
+    }
 }
 
 fn read_firmware_revision(
@@ -4943,6 +5178,120 @@ mod tests {
         assert!(matches!(
             storage.load_configuration_snapshot(id),
             Err(StorageError::InvalidSnapshot(_))
+        ));
+    }
+
+    #[test]
+    fn behavioral_profiles_persist_by_revision_and_prune() {
+        use crate::profile::{
+            BehavioralProfile, PowerContext, ProfileKey, ProfileLifecycle, ProfileObservation,
+            WorkloadContext,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("profiles.sqlite3")).unwrap();
+        let key = ProfileKey::new(
+            "cpu:package:0",
+            "cpu.usage.total",
+            "percent",
+            WorkloadContext::CpuHeavy,
+            PowerContext::Ac,
+        );
+        let values = |offset: f64| -> Vec<ProfileObservation> {
+            (0..40)
+                .map(|index| {
+                    ProfileObservation::new(index * 1_000, Some(10.0 + offset + (index % 5) as f64))
+                })
+                .collect()
+        };
+        let first = BehavioralProfile::build(key.clone(), &values(0.0), None);
+        assert_eq!(first.lifecycle, ProfileLifecycle::Established);
+        let first_id = storage.save_behavioral_profile(&first).unwrap();
+        // Identical documents are deduplicated.
+        assert_eq!(storage.save_behavioral_profile(&first).unwrap(), first_id);
+
+        let second = BehavioralProfile::build(key.clone(), &values(60.0), Some(&first));
+        assert_eq!(second.revision, 2);
+        let second_id = storage.save_behavioral_profile(&second).unwrap();
+        assert_ne!(first_id, second_id);
+        // A different document cannot claim the same key+revision.
+        let conflicting = BehavioralProfile::build(key.clone(), &values(70.0), Some(&first));
+        assert_eq!(conflicting.revision, second.revision);
+        assert!(storage.save_behavioral_profile(&conflicting).is_err());
+
+        let revisions = storage.behavioral_profile_revisions(&key, 10).unwrap();
+        assert_eq!(revisions.len(), 2);
+        assert_eq!(revisions[0].id, second_id);
+        assert_eq!(revisions[0].revision, 2);
+        assert_eq!(
+            storage.latest_behavioral_profile(&key).unwrap().unwrap().id,
+            second_id
+        );
+        assert_eq!(storage.behavioral_profiles(10).unwrap().len(), 2);
+        assert_eq!(
+            storage.load_behavioral_profile(first_id).unwrap(),
+            Some(first.clone())
+        );
+        let comparison = storage
+            .compare_behavioral_profiles(first_id, second_id)
+            .unwrap()
+            .unwrap();
+        assert!(comparison.compatible);
+        assert!(comparison.median_delta.unwrap() > 0.0);
+
+        assert_eq!(storage.prune_behavioral_profile_revisions(1).unwrap(), 1);
+        let remaining = storage.behavioral_profile_revisions(&key, 10).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, second_id);
+        assert!(storage.load_behavioral_profile(first_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn version_12_database_migrates_profile_schema_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v12.sqlite3");
+        {
+            let mut storage = Storage::open(&path).unwrap();
+            let id = storage.start_session("kept", 1_000, 1_000).unwrap();
+            storage
+                .insert_samples(id, &[sample("m", 1, Some(1.0))])
+                .unwrap();
+            storage
+                .finish_session(id, SessionStatus::Completed, 2_000)
+                .unwrap();
+            storage
+                .connection
+                .execute_batch("DROP TABLE behavioral_profiles; PRAGMA user_version = 12;")
+                .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(storage.schema_version().unwrap(), SCHEMA_VERSION);
+        let sessions = storage.sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].sample_count, 1);
+        assert!(storage.behavioral_profiles(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn corrupt_behavioral_profile_payload_is_reported_not_panicked() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("corrupt-profile.sqlite3")).unwrap();
+        storage
+            .connection
+            .execute(
+                "INSERT INTO behavioral_profiles (
+                     component_id, metric_id, unit, workload, power, revision,
+                     created_at_ms, lifecycle, confidence, valid_samples, median,
+                     mad, digest, payload_json
+                 ) VALUES ('c', 'm', 'u', 'idle', 'ac', 1, 1, 'initial', 'low', 1,
+                           1.0, 0.0, 'digest', '{not json')",
+                [],
+            )
+            .unwrap();
+        let id = storage.behavioral_profiles(1).unwrap()[0].id;
+        assert!(matches!(
+            storage.load_behavioral_profile(id),
+            Err(StorageError::InvalidProfile(_))
         ));
     }
 
