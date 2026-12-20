@@ -2370,6 +2370,7 @@ pub fn convert_legacy_bytes(bytes: &[u8]) -> Result<LegacyConversion, Diagnostic
         if let Some(value) = object
             .get(source)
             .or_else(|| guest.and_then(|map| map.get(source)))
+            .or_else(|| measurements.and_then(|map| map.get(source)))
         {
             payload.insert(target.into(), value.clone());
         }
@@ -2479,6 +2480,59 @@ mod tests {
         assert!(!is_token("x".repeat(129).as_str(), 128));
         assert!(!is_token("", 128));
         assert!(!is_token("ș", 128));
+    }
+
+    #[test]
+    fn legacy_conversion_is_strict_and_copies_host_markers() {
+        let legacy = json!({
+            "schema": LEGACY_SCHEMA,
+            "exportedAt": "2026-12-19T00:00:00.000Z",
+            "generatedBy": {"name": "FirmwareScope", "version": "1.0.0-rc.3"},
+            "provenance": {
+                "experimentId": "exp-live-test",
+                "firmwareCodeSha256": "c".repeat(64),
+                "qemuVersion": "10.2.1"
+            },
+            "hostMeasurements": {
+                "experimentDurationMs": 1234,
+                "markersFound": ["FSLAB:DONE:0"],
+                "markersMissing": [],
+                "serialBytes": 512
+            },
+            "guestObserved": {"acpiTables": [], "smbios": {"entryFound": false}},
+            "virtualHardwareConfiguration": {"machine": "q35"},
+            "qmpEvents": ["RESET", {"event": "SHUTDOWN"}],
+            "warnings": [],
+            "limitations": []
+        });
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        let conversion = convert_legacy_bytes(&bytes).unwrap();
+        let payload = &conversion.document["payload"];
+        assert_eq!(payload["state"], "not_recorded");
+        assert_eq!(payload["markersFound"], json!(["FSLAB:DONE:0"]));
+        assert_eq!(payload["markersMissing"], json!([]));
+        assert_eq!(payload["qmpEventNames"], json!(["RESET", "SHUTDOWN"]));
+        assert_eq!(conversion.document["documentId"], "legacy-exp-live-test");
+        assert_eq!(
+            conversion.document["provenance"]["legacySourceRawSha256"],
+            crate::fleet::crypto::sha256_hex(&bytes)
+        );
+        assert!(payload["legacySource"].is_object());
+        assert!(validate_bytes(&serde_json::to_vec(&conversion.document).unwrap()).is_valid());
+
+        // Missing required legacy fields are rejected, never defaulted.
+        for broken in [
+            json!({"schema": LEGACY_SCHEMA}),
+            json!({"schema": LEGACY_SCHEMA, "exportedAt": "2026-12-19T00:00:00.000Z"}),
+            json!({
+                "schema": LEGACY_SCHEMA,
+                "exportedAt": "2026-12-19T00:00:00.000Z",
+                "generatedBy": "not-an-object",
+                "provenance": {"experimentId": "x"}
+            }),
+        ] {
+            assert!(convert_legacy_bytes(&serde_json::to_vec(&broken).unwrap()).is_err());
+        }
     }
 
     #[test]

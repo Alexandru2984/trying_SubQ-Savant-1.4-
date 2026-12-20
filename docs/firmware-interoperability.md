@@ -262,14 +262,20 @@ result. The following steps completed before the script stopped:
 | Baseline fixture parity | 15/15 agree; valid non-legacy digest parity; legacy baseline digest equal |
 | Category matrix | All 10 supported categories exercised with digest parity |
 | binary64 probe (`525391781.65323925`) | Both valid, digest equal `e8bf0731…afa8c9` |
-| Legacy conversion | `documentId` equal; C++ accepts the Rust converted output; `semanticEqual=false` for the richer live document |
+| Legacy conversion | `documentId` equal; the Rust converted document is now byte-identical to FirmwareScope's `observation convert` output for the live richer document (0 structural differences), both validators agree on digest `c430b204…48fa20` |
 
 The script then aborts on its own assertion that HardwareScope's telemetry
 output must be **invalid**. That assertion encodes the pre-fix defect. With
 the corrected exporter, both validators accept the produced telemetry with an
 identical canonical digest (the run's document: `0f5fa367…eabf57` in both).
 The script was not modified, and a complete script pass is therefore **not**
-claimed. The frozen legacy fixture conversion matches exactly
+claimed.
+
+After the legacy mapping was aligned with host measurement markers, a live
+`lab export` legacy document was converted by both applications: the two
+converted documents are structurally identical and both validators report
+`c430b204897cfa85f217c9c0bde8cfbe326ae749f6652b2e430b1ebecd48fa20`. The
+shared conformance suite still reports `differentialStatus=compatible`. The frozen legacy fixture conversion matches exactly
 (`952cd360…53bfc`), while the richer live legacy document still exposes an
 optional-projection shape difference that needs a coordinated contract
 decision.

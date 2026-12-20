@@ -53,6 +53,7 @@ database uses an independent schema version.
 - Validator parity fixes for duplicate/non-token metric names, collection limits, empty unit strings and unsupported document types.
 - Live rc.3 conformance: FirmwareScope 1.0.0-rc.3 was built from the immutable `11e605b` commit in an isolated temp copy and the official shared harness reported 80/80 canonical vectors, 32/32 document cases, `differentialStatus=compatible` and zero C++/Rust mismatches.
 - Bounded default telemetry export: when a host exposes more than 128 metrics, the exporter selects 128 deterministically by name, states the selection in the contract's aggregation field and warns on stderr; explicit `--metric` selection remains available.
+- Live legacy virtual-observation conversion now mirrors FirmwareScope's rc.3 output exactly, including markers carried in host measurements. Both validators agree on the converted digest `c430b204…48fa20` for a real lab-exported legacy document.
 - Honest grant/status labels in the Infrastructure workspace, derived from the observed benchmark lifecycle: the collector never claims to have seen the owner signature or key.
 
 ## 0.9.0
