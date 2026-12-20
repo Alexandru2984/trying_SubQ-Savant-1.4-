@@ -12,6 +12,7 @@ pub mod bench_suite;
 pub mod benchmark;
 pub mod campaign;
 pub mod config;
+pub mod configuration;
 pub mod correlation;
 pub mod destination;
 pub mod diagnostics;

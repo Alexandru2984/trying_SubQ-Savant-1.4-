@@ -4,6 +4,27 @@ All notable changes to HardwareScope are documented here. The project follows
 semantic versioning for its own application releases while the persisted
 database uses an independent schema version.
 
+## 1.1.0-dev
+
+Development on `development/1.1.0`; `main` remains at the verified
+1.0.0-rc.1 baseline. The version is a development version, not a release.
+
+### Added
+
+- Persistent hardware configuration snapshots (`src/configuration.rs`):
+  bounded component identities with stable/session-local scope, attributes
+  carrying explicit `Availability` and source, environment attributes,
+  capability reports and unavailable-subsystem tracking.
+- Deterministic configuration change detection with additions, removals,
+  attribute/availability changes, categories (driver, firmware, memory,
+  storage, sensor availability, OS environment), before/after evidence and
+  `Observed` versus `Uncertain` certainty when a subsystem could not be
+  enumerated.
+- Local history schema v12 with `configuration_snapshots`, canonical SHA-256
+  deduplication, bounded listing, revalidated loads, diff lookup and pruning;
+  additive transactional migration from v11.
+- CLI `configuration capture|list|show|diff` with text and JSON output.
+
 ## 1.0.0-rc.1
 
 Release candidate for production readiness. No hardware-access behavior was

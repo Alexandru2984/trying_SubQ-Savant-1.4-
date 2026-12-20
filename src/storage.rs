@@ -26,7 +26,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Resolution maintained continuously by database triggers while recording.
 /// Exact p95 is available after an explicit rebuild because a percentile cannot
@@ -161,6 +161,17 @@ pub enum DeleteOutcome {
 pub struct SessionFilter {
     pub search: Option<String>,
     pub status: Option<SessionStatus>,
+}
+
+/// One persisted configuration snapshot (metadata only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigurationSnapshotRow {
+    pub id: i64,
+    pub observed_at_ms: u64,
+    pub app_version: String,
+    pub format_version: u32,
+    pub digest: String,
+    pub component_count: u32,
 }
 
 /// Metadata of a saved hardware snapshot.
@@ -803,6 +814,27 @@ impl Storage {
                  CREATE INDEX IF NOT EXISTS hypotheses_incident
                      ON hypotheses (incident_id, updated_at_ms DESC);
                  PRAGMA user_version = 11;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 12 {
+            // Persistent hardware configuration snapshots. Payloads are
+            // validated on write and again on load; the digest deduplicates
+            // identical observations.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS configuration_snapshots (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     observed_at_ms INTEGER NOT NULL,
+                     app_version TEXT NOT NULL,
+                     format_version INTEGER NOT NULL,
+                     digest TEXT NOT NULL UNIQUE,
+                     component_count INTEGER NOT NULL,
+                     payload_json TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS configuration_snapshots_time
+                     ON configuration_snapshots (observed_at_ms DESC, id DESC);
+                 PRAGMA user_version = 12;",
             )?;
             transaction.commit()?;
         }
@@ -3343,6 +3375,123 @@ impl Storage {
             .execute("DELETE FROM hypotheses WHERE id = ?1", params![id])?
             > 0)
     }
+
+    /// Persist one configuration snapshot, deduplicated by canonical digest.
+    ///
+    /// Returns the existing row id when the identical document was stored
+    /// before. The payload is validated by serializing the typed model.
+    pub fn save_configuration_snapshot(
+        &self,
+        snapshot: &crate::configuration::ConfigurationSnapshot,
+    ) -> Result<i64, StorageError> {
+        let payload = snapshot
+            .canonical_json()
+            .map_err(|error| StorageError::InvalidSnapshot(error.to_string()))?;
+        let digest = snapshot
+            .digest()
+            .map_err(|error| StorageError::InvalidSnapshot(error.to_string()))?;
+        self.connection.execute(
+            "INSERT INTO configuration_snapshots (
+                 observed_at_ms, app_version, format_version, digest,
+                 component_count, payload_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(digest) DO NOTHING",
+            params![
+                to_sql_timestamp(snapshot.observed_at_ms)?,
+                snapshot.app_version,
+                snapshot.format_version,
+                digest,
+                snapshot.components.len() as u32,
+                payload
+            ],
+        )?;
+        Ok(self.connection.query_row(
+            "SELECT id FROM configuration_snapshots WHERE digest = ?1",
+            [digest],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Bounded listing of stored snapshots, newest first.
+    pub fn configuration_snapshots(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<ConfigurationSnapshotRow>, StorageError> {
+        let limit = limit.clamp(1, 100);
+        let mut statement = self.connection.prepare(
+            "SELECT id, observed_at_ms, app_version, format_version, digest, component_count
+             FROM configuration_snapshots
+             ORDER BY observed_at_ms DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok(ConfigurationSnapshotRow {
+                id: row.get(0)?,
+                observed_at_ms: row.get::<_, i64>(1)? as u64,
+                app_version: row.get(2)?,
+                format_version: row.get::<_, i64>(3)? as u32,
+                digest: row.get(4)?,
+                component_count: row.get::<_, i64>(5)? as u32,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Latest stored snapshot metadata, if any.
+    pub fn latest_configuration_snapshot(
+        &self,
+    ) -> Result<Option<ConfigurationSnapshotRow>, StorageError> {
+        Ok(self.configuration_snapshots(1)?.into_iter().next())
+    }
+
+    /// Load and re-validate one stored snapshot.
+    pub fn load_configuration_snapshot(
+        &self,
+        id: i64,
+    ) -> Result<Option<crate::configuration::ConfigurationSnapshot>, StorageError> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload_json FROM configuration_snapshots WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match payload {
+            Some(json) => crate::configuration::ConfigurationSnapshot::from_json(&json)
+                .map(Some)
+                .map_err(|error| StorageError::InvalidSnapshot(error.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    /// Deterministic diff between two stored snapshots.
+    pub fn configuration_diff(
+        &self,
+        from_id: i64,
+        to_id: i64,
+    ) -> Result<Option<crate::configuration::ConfigurationDiff>, StorageError> {
+        let (Some(previous), Some(current)) = (
+            self.load_configuration_snapshot(from_id)?,
+            self.load_configuration_snapshot(to_id)?,
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(crate::configuration::diff(&previous, &current)))
+    }
+
+    /// Keep only the newest `keep` configuration snapshots. Returns how many
+    /// were removed. This bounds derived history independently of recordings.
+    pub fn prune_configuration_snapshots(&self, keep: u32) -> Result<usize, StorageError> {
+        let keep = keep.clamp(1, 1_000);
+        Ok(self.connection.execute(
+            "DELETE FROM configuration_snapshots
+             WHERE id NOT IN (
+                 SELECT id FROM configuration_snapshots
+                 ORDER BY observed_at_ms DESC, id DESC LIMIT ?1
+             )",
+            [keep],
+        )?)
+    }
 }
 
 fn read_firmware_revision(
@@ -4690,6 +4839,111 @@ mod tests {
             .insert_samples(id, &[sample("m", 1, Some(1.0))])
             .unwrap();
         assert_eq!(storage.sample_count(id).unwrap(), 1);
+    }
+
+    #[test]
+    fn configuration_snapshots_persist_deduplicate_and_diff() {
+        use crate::configuration::{ChangeCategory, ConfigurationSnapshot};
+        use crate::model::snapshot::{Inventory, Snapshot};
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("config.sqlite3")).unwrap();
+        let first =
+            ConfigurationSnapshot::from_inventory(&Inventory::default(), &Snapshot::default());
+        let first_id = storage.save_configuration_snapshot(&first).unwrap();
+        // The identical document is deduplicated by its canonical digest.
+        assert_eq!(
+            storage.save_configuration_snapshot(&first).unwrap(),
+            first_id
+        );
+
+        let mut inventory = Inventory::default();
+        inventory.os.name = Some("OtherOS".into());
+        let changed = Snapshot {
+            sampled_at_ms: 2_000,
+            ..Default::default()
+        };
+        let second = ConfigurationSnapshot::from_inventory(&inventory, &changed);
+        let second_id = storage.save_configuration_snapshot(&second).unwrap();
+        assert_ne!(first_id, second_id);
+        assert_eq!(storage.configuration_snapshots(10).unwrap().len(), 2);
+        assert_eq!(
+            storage.latest_configuration_snapshot().unwrap().unwrap().id,
+            second_id
+        );
+
+        let diff = storage
+            .configuration_diff(first_id, second_id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            diff.changes
+                .iter()
+                .any(|change| change.category == ChangeCategory::OperatingSystemEnvironment)
+        );
+        assert_eq!(
+            storage.load_configuration_snapshot(first_id).unwrap(),
+            Some(first)
+        );
+        assert!(
+            storage
+                .configuration_diff(first_id, 9_999)
+                .unwrap()
+                .is_none()
+        );
+
+        assert_eq!(storage.prune_configuration_snapshots(1).unwrap(), 1);
+        let remaining = storage.configuration_snapshots(10).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, second_id);
+    }
+
+    #[test]
+    fn version_11_database_migrates_configuration_schema_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v11.sqlite3");
+        {
+            let mut storage = Storage::open(&path).unwrap();
+            let id = storage.start_session("kept", 1_000, 1_000).unwrap();
+            storage
+                .insert_samples(id, &[sample("m", 1, Some(1.0))])
+                .unwrap();
+            storage
+                .finish_session(id, SessionStatus::Completed, 2_000)
+                .unwrap();
+            // Represent the previous released schema exactly.
+            storage
+                .connection
+                .execute_batch("DROP TABLE configuration_snapshots; PRAGMA user_version = 11;")
+                .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(storage.schema_version().unwrap(), SCHEMA_VERSION);
+        let sessions = storage.sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].sample_count, 1);
+        assert!(storage.configuration_snapshots(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn corrupt_configuration_payload_is_reported_not_panicked() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("corrupt.sqlite3")).unwrap();
+        storage
+            .connection
+            .execute(
+                "INSERT INTO configuration_snapshots (
+                     observed_at_ms, app_version, format_version, digest,
+                     component_count, payload_json
+                 ) VALUES (1, 'test', 1, 'digest', 1, '{not json')",
+                [],
+            )
+            .unwrap();
+        let id = storage.configuration_snapshots(1).unwrap()[0].id;
+        assert!(matches!(
+            storage.load_configuration_snapshot(id),
+            Err(StorageError::InvalidSnapshot(_))
+        ));
     }
 
     #[test]

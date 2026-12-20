@@ -108,6 +108,12 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Capture, list, show and compare persistent hardware configuration
+    /// snapshots.
+    Configuration {
+        #[command(subcommand)]
+        command: ConfigurationCommand,
+    },
     /// Inspect, create or restore a local profile backup.
     Backup {
         #[command(subcommand)]
@@ -151,6 +157,44 @@ pub enum EvidenceFormat {
     Json,
     Csv,
     Html,
+}
+
+/// Configuration snapshot CLI operations.
+#[derive(Debug, Subcommand)]
+pub enum ConfigurationCommand {
+    /// Capture the current read-only inventory/snapshot into the local database.
+    Capture {
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List stored configuration snapshots, newest first.
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one stored configuration snapshot.
+    Show {
+        id: i64,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare two stored configuration snapshots.
+    Diff {
+        from: i64,
+        to: i64,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Backup CLI operations.
@@ -1384,6 +1428,231 @@ fn run_evidence_verify(file: &Path, trusted_key: &str, json: bool) -> i32 {
     }
 }
 
+fn run_configuration(command: ConfigurationCommand) -> i32 {
+    use hardwarescope::configuration::ConfigurationSnapshot;
+    use hardwarescope::storage::Storage;
+
+    let open = |database: Option<std::path::PathBuf>| {
+        let path = database.unwrap_or_else(hardwarescope::config::database_path);
+        Storage::open(&path)
+    };
+
+    match command {
+        ConfigurationCommand::Capture { database, json } => {
+            let storage = match open(database) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("configuration capture: {error}");
+                    return 1;
+                }
+            };
+            let inventory = collect_inventory();
+            let snapshot = take_snapshot(1000, 2);
+            let document = ConfigurationSnapshot::from_inventory(&inventory, &snapshot);
+            match storage.save_configuration_snapshot(&document) {
+                Ok(id) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "id": id,
+                                "digest": document.digest().unwrap_or_default(),
+                                "components": document.components.len(),
+                                "observed_at_ms": document.observed_at_ms,
+                            })
+                        );
+                    } else {
+                        println!(
+                            "saved configuration snapshot {id} ({} components, digest {})",
+                            document.components.len(),
+                            document.digest().unwrap_or_default()
+                        );
+                    }
+                    0
+                }
+                Err(error) => {
+                    eprintln!("configuration capture: {error}");
+                    1
+                }
+            }
+        }
+        ConfigurationCommand::List {
+            limit,
+            database,
+            json,
+        } => match open(database).and_then(|storage| storage.configuration_snapshots(limit)) {
+            Ok(rows) => {
+                if json {
+                    let values: Vec<_> = rows
+                        .iter()
+                        .map(|row| {
+                            serde_json::json!({
+                                "id": row.id,
+                                "observed_at_ms": row.observed_at_ms,
+                                "app_version": row.app_version,
+                                "format_version": row.format_version,
+                                "digest": row.digest,
+                                "component_count": row.component_count,
+                            })
+                        })
+                        .collect();
+                    println!("{}", serde_json::Value::Array(values));
+                } else if rows.is_empty() {
+                    println!("no configuration snapshots stored");
+                } else {
+                    for row in rows {
+                        println!(
+                            "{:>4}  {}  v{}  {:>4} components  {}",
+                            row.id,
+                            hardwarescope::model::format_unix_ms_utc(row.observed_at_ms),
+                            row.format_version,
+                            row.component_count,
+                            row.digest
+                        );
+                    }
+                }
+                0
+            }
+            Err(error) => {
+                eprintln!("configuration list: {error}");
+                1
+            }
+        },
+        ConfigurationCommand::Show { id, database, json } => {
+            let storage = match open(database) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("configuration show: {error}");
+                    return 1;
+                }
+            };
+            match storage.load_configuration_snapshot(id) {
+                Ok(Some(snapshot)) => {
+                    if json {
+                        match serde_json::to_string_pretty(&snapshot) {
+                            Ok(rendered) => println!("{rendered}"),
+                            Err(error) => {
+                                eprintln!("configuration show: {error}");
+                                return 1;
+                            }
+                        }
+                    } else {
+                        println!(
+                            "snapshot {id} observed {}",
+                            hardwarescope::model::format_unix_ms_utc(snapshot.observed_at_ms)
+                        );
+                        println!("  application {}", snapshot.app_version);
+                        println!("  components  {}", snapshot.components.len());
+                        for (key, attribute) in &snapshot.environment {
+                            println!(
+                                "  environment {key} = {} ({})",
+                                attribute.value.as_deref().unwrap_or("unavailable"),
+                                attribute.availability.as_str()
+                            );
+                        }
+                        let mut kinds: std::collections::BTreeMap<&str, usize> =
+                            std::collections::BTreeMap::new();
+                        for component in &snapshot.components {
+                            *kinds.entry(component.kind.slug()).or_default() += 1;
+                        }
+                        for (kind, count) in kinds {
+                            println!("  {kind:<20} {count}");
+                        }
+                        if !snapshot.unavailable_subsystems.is_empty() {
+                            println!(
+                                "  unavailable {}",
+                                snapshot
+                                    .unavailable_subsystems
+                                    .iter()
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
+                        }
+                    }
+                    0
+                }
+                Ok(None) => {
+                    eprintln!("configuration show: no snapshot with id {id}");
+                    1
+                }
+                Err(error) => {
+                    eprintln!("configuration show: {error}");
+                    1
+                }
+            }
+        }
+        ConfigurationCommand::Diff {
+            from,
+            to,
+            database,
+            json,
+        } => {
+            let storage = match open(database) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("configuration diff: {error}");
+                    return 1;
+                }
+            };
+            match storage.configuration_diff(from, to) {
+                Ok(Some(report)) => {
+                    if json {
+                        match serde_json::to_string_pretty(&report) {
+                            Ok(rendered) => println!("{rendered}"),
+                            Err(error) => {
+                                eprintln!("configuration diff: {error}");
+                                return 1;
+                            }
+                        }
+                    } else if report.is_empty() {
+                        println!("no differences between snapshots {from} and {to}");
+                    } else {
+                        println!(
+                            "{} change(s) between {} and {}",
+                            report.changes.len(),
+                            hardwarescope::model::format_unix_ms_utc(report.from_observed_at_ms),
+                            hardwarescope::model::format_unix_ms_utc(report.to_observed_at_ms)
+                        );
+                        for change in &report.changes {
+                            println!(
+                                "  [{}] {} {} {}{}",
+                                change.category.slug(),
+                                change.component_id,
+                                match change.change {
+                                    hardwarescope::configuration::ChangeKind::ComponentAdded =>
+                                        "added",
+                                    hardwarescope::configuration::ChangeKind::ComponentRemoved =>
+                                        "removed",
+                                    hardwarescope::configuration::ChangeKind::AttributeChanged =>
+                                        "changed",
+                                    hardwarescope::configuration::ChangeKind::AvailabilityChanged =>
+                                        "availability",
+                                },
+                                change.attribute.as_deref().unwrap_or(""),
+                                match change.certainty {
+                                    hardwarescope::configuration::ChangeCertainty::Observed => "",
+                                    hardwarescope::configuration::ChangeCertainty::Uncertain =>
+                                        " (uncertain: subsystem unavailable)",
+                                }
+                            );
+                        }
+                    }
+                    0
+                }
+                Ok(None) => {
+                    eprintln!("configuration diff: snapshot id not found");
+                    1
+                }
+                Err(error) => {
+                    eprintln!("configuration diff: {error}");
+                    1
+                }
+            }
+        }
+    }
+}
+
 fn run_backup(command: BackupCommand) -> i32 {
     use hardwarescope::backup;
 
@@ -2164,6 +2433,7 @@ pub fn run(command: Command) -> i32 {
             trusted_key,
             json,
         } => return run_evidence_verify(&file, &trusted_key, json),
+        Command::Configuration { command } => return run_configuration(command),
         Command::Backup { command } => return run_backup(command),
         Command::Exchange { command } => return run_exchange(command),
         Command::Campaign { command } => return run_campaign(command),

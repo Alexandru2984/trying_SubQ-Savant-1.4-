@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "hardwarescope"
-version = "1.0.0-rc.1"
+version = "1.1.0-dev"
 dependencies = [
  "anyhow",
  "clap",
