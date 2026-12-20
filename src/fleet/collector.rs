@@ -52,6 +52,8 @@ pub enum CollectorError {
     Worker,
     #[error("high-availability lease failed: {0}")]
     Lease(String),
+    #[error(transparent)]
+    Management(#[from] super::management::ManagementError),
 }
 
 /// Counters exposed for self-observability.
@@ -143,6 +145,7 @@ struct CollectorState {
 /// Runnning collector.
 pub struct CollectorHandle {
     address: SocketAddr,
+    management_address: Option<SocketAddr>,
     stop: Arc<AtomicBool>,
     state: Arc<CollectorState>,
     accept_thread: Option<JoinHandle<()>>,
@@ -153,6 +156,11 @@ impl CollectorHandle {
     /// Bound loopback address actually used (supports ephemeral test ports).
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// Management endpoint address when enabled.
+    pub fn management_address(&self) -> Option<SocketAddr> {
+        self.management_address
     }
 
     pub fn metrics(&self) -> CollectorMetrics {
@@ -279,8 +287,30 @@ fn start_with_listener(
         }));
     }
 
+    let management = super::management::bind(&config.management)?;
+    let management_address = management
+        .as_ref()
+        .and_then(|(listener, _)| listener.local_addr().ok());
+    if let Some((listener, token)) = management {
+        let storage = Arc::clone(&state.storage);
+        let tls = Arc::clone(&tls);
+        let management_stop = Arc::clone(&stop);
+        let requests_per_minute = config.management.requests_per_minute;
+        workers.push(std::thread::spawn(move || {
+            super::management::serve(
+                listener,
+                tls,
+                storage,
+                token,
+                requests_per_minute,
+                management_stop,
+            );
+        }));
+    }
+
     Ok(CollectorHandle {
         address,
+        management_address,
         stop,
         state,
         accept_thread: Some(accept_thread),

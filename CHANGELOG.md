@@ -37,6 +37,9 @@ database uses an independent schema version.
 - Persistent cross-domain investigation hypotheses (local history schema v11): analyst-authored statements with supporting, contradicting and contextual evidence links to incidents, firmware observations, imported FirmwareScope metadata, benchmark results/requests, campaign steps, anomalies, diagnoses and analyst notes. Status is derived conservatively from the links, evidence domains are labelled, and local references resolve to available/missing/unverified instead of being assumed valid.
 - Investigation workspace hypotheses panel with an explicit "hypothesis from firmware context" action that records contextual links and never claims causation.
 - CLI `hypothesis list|show|add|link|delete` workflows.
+- Authenticated collector management endpoint for typed, bounded benchmark submission, cancellation of not-yet-started requests, host/request listing and a capability status. It has its own 0600 bearer token, is loopback by default, is rate limited and never bypasses the agent's local-owner Ed25519 grant. There is no shell, arbitrary job or GPU workload.
+- Fleet GPUI benchmark form (workload, duration, thread budget) with background submission/cancellation and result inspection when the management endpoint is configured; the desktop database stays read-only.
+- Collector CLI `management init|status` for token-file creation and diagnostics.
 
 ## 0.9.0
 

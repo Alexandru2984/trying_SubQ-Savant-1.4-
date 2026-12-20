@@ -87,10 +87,34 @@ Queued requests expire (default 15 minutes, configurable per request) and can
 be marked expired explicitly. Requests and results are host-scoped in the
 database.
 
+## Authenticated management API and desktop form
+
+The collector can expose a separate management endpoint (`management` configuration, loopback by default) with its own bearer token:
+
+```json
+"management": {
+  "enabled": true,
+  "listen": "127.0.0.1:8788",
+  "token_file": "/var/lib/hardwarescope-collector/management.token",
+  "requests_per_minute": 120
+}
+```
+
+```bash
+hardwarescope-collector management init --config collector.json
+hardwarescope-collector management status --config collector.json --json
+```
+
+Typed operations: submit a bounded benchmark (host, workload, duration, threads, storage bytes, expiry), cancel a not-yet-started request, list benchmarks/hosts and report capabilities. The endpoint is TLS with the same collector certificate and a constant-time token check, with request-size, connection and rate limits. It rejects GPU workloads and unknown hosts. It has no shell or arbitrary job operation.
+
+**Submitting a request is not authorization.** The agent still requires the local owner's Ed25519 grant, and the request remains `pending_authorization` until the agent completes it. Cancellation only affects queued requests; there is no remote process termination.
+
+The Infrastructure workspace form (workload, duration, thread budget) submits and cancels through this endpoint on a worker thread when the endpoint, CA certificate and token file are configured in Settings. The collector database itself stays read-only to the desktop.
+
+
 ## Limitations
 
-- There is no GPUI screen for requesting or reviewing benchmark jobs yet; the
-  workflow is CLI-only.
+- The GPUI form submits requests and shows status, but the owner grant itself is still created by the agent CLI on the monitored host.
 - The local owner must have access to the monitored host to sign a grant.
 - A compromised agent process could read the public key but not forge grants;
   a compromised host with the private key can sign anything the owner could.

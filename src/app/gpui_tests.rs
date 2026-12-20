@@ -246,6 +246,20 @@ async fn fleet_remote_investigation_workflow(cx: &mut TestAppContext) {
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
     click(cx, "nav-FLT");
     click(cx, "fleet-host-0");
+    click(cx, "fleet-workload-1");
+    click(cx, "fleet-duration-1");
+    click(cx, "fleet-threads-1");
+    assert_eq!(app.read_with(cx, |app, _| app.fleet.benchmark_workload), 1);
+    assert_eq!(app.read_with(cx, |app, _| app.fleet.benchmark_duration), 1);
+    assert_eq!(app.read_with(cx, |app, _| app.fleet.benchmark_threads), 1);
+    click(cx, "fleet-benchmark-submit");
+    assert!(app.read_with(cx, |app, _| {
+        app.fleet
+            .management_message
+            .as_deref()
+            .unwrap_or("")
+            .contains("not configured")
+    }));
     click(cx, "fleet-investigate");
     assert!(app.read_with(cx, |app, _| app.fleet.investigation.is_some()));
     assert_eq!(

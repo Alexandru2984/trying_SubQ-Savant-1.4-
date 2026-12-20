@@ -592,7 +592,13 @@ impl HardwareScopeApp {
             t(settings.language, "history.profile_busy").to_string()
         };
         let topology = hardwarescope::topology::build(&inventory, &Snapshot::default());
-        let fleet = FleetUi::new(settings.fleet_database_path.clone());
+        let mut fleet = FleetUi::new(settings.fleet_database_path.clone());
+        fleet.configure_management(
+            settings.fleet_management_address.clone(),
+            settings.fleet_management_server_name.clone(),
+            settings.fleet_management_ca_certificate.clone(),
+            settings.fleet_management_token_file.clone(),
+        );
         let firmware = FirmwareUi::default();
         let mut app = Self {
             view: ViewState::from_settings(&settings),
@@ -1158,6 +1164,9 @@ impl HardwareScopeApp {
         }
 
         if self.firmware.poll() {
+            changed = true;
+        }
+        if self.fleet.poll_management() {
             changed = true;
         }
 

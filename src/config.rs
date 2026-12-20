@@ -471,6 +471,18 @@ pub struct Settings {
     /// Optional path to a self-hosted collector database, opened read-only.
     #[serde(default)]
     pub fleet_database_path: Option<std::path::PathBuf>,
+    /// Optional collector management endpoint (host:port).
+    #[serde(default)]
+    pub fleet_management_address: Option<String>,
+    /// Bearer token file for the management endpoint (0600).
+    #[serde(default)]
+    pub fleet_management_token_file: Option<std::path::PathBuf>,
+    /// CA certificate used to verify the management endpoint.
+    #[serde(default)]
+    pub fleet_management_ca_certificate: Option<std::path::PathBuf>,
+    /// DNS name in the management server certificate (default localhost).
+    #[serde(default)]
+    pub fleet_management_server_name: Option<String>,
 }
 
 impl Default for Settings {
@@ -514,6 +526,10 @@ impl Default for Settings {
             sidebar_collapsed: false,
             notifications_enabled: false,
             fleet_database_path: None,
+            fleet_management_address: None,
+            fleet_management_token_file: None,
+            fleet_management_ca_certificate: None,
+            fleet_management_server_name: None,
         };
         settings.validate();
         settings

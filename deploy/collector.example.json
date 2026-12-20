@@ -20,5 +20,11 @@
     "retry_backoff_ms": 500,
     "min_severity": "warning",
     "allow_insecure_http": false
+  },
+  "management": {
+    "enabled": false,
+    "listen": "127.0.0.1:8788",
+    "token_file": null,
+    "requests_per_minute": 120
   }
 }

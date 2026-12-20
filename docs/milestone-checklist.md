@@ -26,6 +26,7 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | Headless agent without GPUI | Done | `gpui`/`gpui_platform` optional; headless bins built with `--no-default-features` | Desktop feature remains the default |
 | Collector service | Done | `src/fleet/collector.rs`, bounded workers, loopback default | Single writer; HA is active/passive |
 | Collector high availability | Done with documented limit | Exclusive `flock` lease, standby does not bind until leader, shared database/PKI/master key, failover test `tests/fleet_ha.rs` | Requires shared storage with working POSIX locks; no quorum/fencing; validated locally only |
+| Benchmark management API | Done with documented limit | Separate TLS endpoint, 0600 bearer token, typed submit/cancel/list/status, rate and size limits, GPU rejection, `tests/fleet_management.rs`; GPUI form submits/cancels on a worker thread | Cancellation only affects queued requests; the owner grant is still created on the monitored host |
 | Remote benchmark authorization | Done with documented limit | Typed bounded jobs, Ed25519 owner grants, local allow-list/limits, nonce replay protection, bounded results, `tests/fleet_benchmark.rs` | CLI-only; owner must access the monitored host |
 | Multi-machine deployment validation | Blocked | Requires an authorized multi-machine test environment | Not performed; all validation is local simulation |
 | Host identity and enrollment | Done | Stable `h_…` identity, single-use hashed tokens, generations | Clone detection is heuristic |

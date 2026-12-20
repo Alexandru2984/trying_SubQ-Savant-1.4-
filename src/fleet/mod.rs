@@ -24,6 +24,7 @@ pub mod crypto;
 pub mod docker;
 pub mod evidence;
 pub mod identity;
+pub mod management;
 pub mod notify;
 pub mod protocol;
 pub mod report;

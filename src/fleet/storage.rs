@@ -1888,6 +1888,21 @@ impl FleetStorage {
             params![now as i64],
         )?)
     }
+
+    /// Cancel a request that has not started. Already-running or terminal
+    /// requests are not affected; there is no remote process control.
+    pub fn cancel_benchmark_request(
+        &self,
+        request_id: &str,
+        now: u64,
+    ) -> Result<bool, FleetStorageError> {
+        let connection = self.connection();
+        Ok(connection.execute(
+            "UPDATE benchmark_requests SET status = 'cancelled', completed_at_ms = ?2
+             WHERE request_id = ?1 AND status = 'pending'",
+            params![request_id, now as i64],
+        )? == 1)
+    }
 }
 
 /// Stored benchmark request.

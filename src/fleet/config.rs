@@ -411,6 +411,9 @@ pub struct CollectorConfig {
     /// Optional active/passive high availability settings.
     #[serde(default)]
     pub ha: Option<HaSettings>,
+    /// Optional authenticated benchmark-management endpoint.
+    #[serde(default)]
+    pub management: super::management::ManagementConfig,
 }
 
 /// Shared-storage high availability settings.
@@ -510,6 +513,7 @@ impl Default for CollectorConfig {
             enrollment_token_ttl_ms: None,
             notifications: super::notify::NotificationConfig::default(),
             ha: None,
+            management: super::management::ManagementConfig::default(),
         }
     }
 }
@@ -599,6 +603,7 @@ impl CollectorConfig {
         if let Some(ha) = &self.ha {
             ha.validate()?;
         }
+        self.management.validate()?;
         Ok(())
     }
 }

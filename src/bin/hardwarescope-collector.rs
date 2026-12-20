@@ -81,6 +81,11 @@ enum Command {
         #[command(subcommand)]
         command: NotificationsCommand,
     },
+    /// Benchmark management API administration.
+    Management {
+        #[command(subcommand)]
+        command: ManagementCommand,
+    },
     /// Remote benchmark request administration.
     Benchmarks {
         #[command(subcommand)]
@@ -136,6 +141,22 @@ enum NotificationsCommand {
         config: PathBuf,
         #[arg(long, default_value_t = 50)]
         limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ManagementCommand {
+    /// Create the management bearer-token file if missing (0600).
+    Init {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
+    },
+    /// Show management endpoint configuration and token-file presence.
+    Status {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -943,6 +964,46 @@ fn run(arguments: Arguments) -> Result<(), String> {
                             row.id, row.status, row.channel, row.destination, row.attempts
                         );
                     }
+                }
+            }
+        },
+        Command::Management { command } => match command {
+            ManagementCommand::Init { config } => {
+                let loaded = load_config(&config)?;
+                let token_file = loaded
+                    .management
+                    .token_file
+                    .clone()
+                    .unwrap_or_else(|| loaded.data_dir.join("management.token"));
+                let created = hardwarescope::fleet::management::ensure_token_file(&token_file)
+                    .map_err(|error| error.to_string())?;
+                println!(
+                    "{} {}",
+                    if created { "created" } else { "existing" },
+                    token_file.display()
+                );
+                println!("copy this file only to authorized management clients (0600)");
+            }
+            ManagementCommand::Status { config, json } => {
+                let loaded = load_config(&config)?;
+                let token_file = loaded.management.token_file.clone();
+                let exists = token_file.as_ref().is_some_and(|path| path.exists());
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "enabled": loaded.management.enabled,
+                            "listen": loaded.management.listen,
+                            "token_file": token_file,
+                            "token_file_exists": exists,
+                            "requests_per_minute": loaded.management.requests_per_minute,
+                        }))
+                        .unwrap()
+                    );
+                } else {
+                    println!("enabled:    {}", loaded.management.enabled);
+                    println!("listen:     {}", loaded.management.listen);
+                    println!("token file: {:?} (exists: {exists})", token_file);
                 }
             }
         },

@@ -6,7 +6,9 @@ use hardwarescope::fleet::storage::AgentAvailability;
 use hardwarescope::model::Availability;
 
 use crate::app::HardwareScopeApp;
-use crate::app::fleet::{RANGE_CHOICES, WindowStats};
+use crate::app::fleet::{
+    BENCHMARK_DURATIONS_MS, BENCHMARK_THREADS, BENCHMARK_WORKLOADS, RANGE_CHOICES, WindowStats,
+};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
@@ -399,6 +401,82 @@ impl HardwareScopeApp {
                         })
                 })
                 .collect::<Vec<_>>();
+            let mut benchmark_form = div().flex().items_center().gap_2().flex_wrap();
+            benchmark_form = benchmark_form.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_muted)
+                    .child(self.tr("fleet.benchmark_workload")),
+            );
+            for (index, workload) in BENCHMARK_WORKLOADS.iter().enumerate() {
+                benchmark_form = benchmark_form.child(tagged_chip(
+                    theme,
+                    *workload,
+                    workload_selector(index),
+                    self.fleet.benchmark_workload == index,
+                    cx.listener(move |app, _, _, cx| {
+                        app.fleet.benchmark_workload = index;
+                        cx.notify();
+                    }),
+                ));
+            }
+            benchmark_form = benchmark_form.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_muted)
+                    .child(self.tr("fleet.benchmark_duration")),
+            );
+            for (index, duration) in BENCHMARK_DURATIONS_MS.iter().enumerate() {
+                benchmark_form = benchmark_form.child(tagged_chip(
+                    theme,
+                    format!("{} ms", duration),
+                    duration_selector(index),
+                    self.fleet.benchmark_duration == index,
+                    cx.listener(move |app, _, _, cx| {
+                        app.fleet.benchmark_duration = index;
+                        cx.notify();
+                    }),
+                ));
+            }
+            benchmark_form = benchmark_form.child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_muted)
+                    .child(self.tr("fleet.benchmark_threads")),
+            );
+            for (index, threads) in BENCHMARK_THREADS.iter().enumerate() {
+                benchmark_form = benchmark_form.child(tagged_chip(
+                    theme,
+                    threads.to_string(),
+                    threads_selector(index),
+                    self.fleet.benchmark_threads == index,
+                    cx.listener(move |app, _, _, cx| {
+                        app.fleet.benchmark_threads = index;
+                        cx.notify();
+                    }),
+                ));
+            }
+            benchmark_form = benchmark_form
+                .child(tagged_chip(
+                    theme,
+                    self.tr("fleet.benchmark_submit"),
+                    "fleet-benchmark-submit",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.fleet.submit_benchmark();
+                        cx.notify();
+                    }),
+                ))
+                .child(tagged_chip(
+                    theme,
+                    self.tr("fleet.benchmark_cancel"),
+                    "fleet-benchmark-cancel",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.fleet.cancel_selected_benchmark();
+                        cx.notify();
+                    }),
+                ));
             let alerts = self
                 .fleet
                 .alerts
@@ -439,14 +517,6 @@ impl HardwareScopeApp {
                         ))
                     })
                     .child(grid)
-                    .child(section_title(theme, self.tr("fleet.events")))
-                    .child(div().flex().flex_col().gap_1().children(events))
-                    .child(section_title(theme, self.tr("fleet.services")))
-                    .child(div().flex().flex_col().gap_1().children(services))
-                    .child(section_title(theme, self.tr("fleet.containers_title")))
-                    .child(div().flex().flex_col().gap_1().children(containers))
-                    .child(section_title(theme, self.tr("fleet.checks")))
-                    .child(div().flex().flex_col().gap_1().children(checks))
                     .child(section_title(theme, self.tr("fleet.benchmarks")))
                     .child(
                         div()
@@ -454,6 +524,15 @@ impl HardwareScopeApp {
                             .text_color(theme.text_faint)
                             .child(self.tr("fleet.benchmark_hint")),
                     )
+                    .child(benchmark_form)
+                    .when_some(self.fleet.management_message.clone(), |this, message| {
+                        this.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(message)),
+                        )
+                    })
                     .child(div().flex().flex_col().gap_1().children(benchmarks))
                     .when_some(self.fleet.benchmark_result.clone(), |this, result| {
                         this.child(
@@ -470,6 +549,14 @@ impl HardwareScopeApp {
                                 )),
                         )
                     })
+                    .child(section_title(theme, self.tr("fleet.events")))
+                    .child(div().flex().flex_col().gap_1().children(events))
+                    .child(section_title(theme, self.tr("fleet.services")))
+                    .child(div().flex().flex_col().gap_1().children(services))
+                    .child(section_title(theme, self.tr("fleet.containers_title")))
+                    .child(div().flex().flex_col().gap_1().children(containers))
+                    .child(section_title(theme, self.tr("fleet.checks")))
+                    .child(div().flex().flex_col().gap_1().children(checks))
                     .child(section_title(theme, self.tr("fleet.alerts")))
                     .child(div().flex().flex_col().gap_1().children(alerts)),
             );
@@ -901,6 +988,32 @@ impl HardwareScopeApp {
                     }),
             )
             .into_any_element()
+    }
+}
+
+fn workload_selector(index: usize) -> &'static str {
+    match index {
+        0 => "fleet-workload-0",
+        1 => "fleet-workload-1",
+        2 => "fleet-workload-2",
+        3 => "fleet-workload-3",
+        _ => "fleet-workload-4",
+    }
+}
+
+fn duration_selector(index: usize) -> &'static str {
+    match index {
+        0 => "fleet-duration-0",
+        1 => "fleet-duration-1",
+        _ => "fleet-duration-2",
+    }
+}
+
+fn threads_selector(index: usize) -> &'static str {
+    match index {
+        0 => "fleet-threads-0",
+        1 => "fleet-threads-1",
+        _ => "fleet-threads-2",
     }
 }
 

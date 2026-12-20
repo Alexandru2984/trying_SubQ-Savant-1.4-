@@ -46,8 +46,29 @@ pub struct FleetUi {
     pub benchmarks: Vec<hardwarescope::fleet::storage::BenchmarkRequestRow>,
     pub benchmark_result: Option<String>,
     pub selected_benchmark: Option<String>,
+    pub benchmark_workload: usize,
+    pub benchmark_duration: usize,
+    pub benchmark_threads: usize,
+    pub management_address: Option<String>,
+    pub management_server_name: String,
+    pub management_ca_certificate: Option<PathBuf>,
+    pub management_token_file: Option<PathBuf>,
+    pub management_message: Option<String>,
+    pub management_pending: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     pub investigation: Option<RemoteInvestigation>,
 }
+
+/// Workloads offered by the bounded remote benchmark form. GPU workloads are
+/// deliberately absent.
+pub const BENCHMARK_WORKLOADS: [&str; 5] = [
+    "cpu_integer",
+    "cpu_float",
+    "memory_copy",
+    "memory_latency",
+    "compression_zstd",
+];
+pub const BENCHMARK_DURATIONS_MS: [u64; 3] = [1_000, 5_000, 30_000];
+pub const BENCHMARK_THREADS: [u32; 3] = [1, 2, 4];
 
 /// Selectable investigation ranges.
 pub const RANGE_CHOICES: [(u64, &str); 4] = [
@@ -284,6 +305,122 @@ impl FleetUi {
         Self {
             database_path,
             ..Self::default()
+        }
+    }
+
+    /// Configure the optional management endpoint used for typed benchmark
+    /// submission and cancellation.
+    pub fn configure_management(
+        &mut self,
+        address: Option<String>,
+        server_name: Option<String>,
+        ca_certificate: Option<PathBuf>,
+        token_file: Option<PathBuf>,
+    ) {
+        self.management_address = address;
+        self.management_server_name = server_name.unwrap_or_else(|| "localhost".to_string());
+        self.management_ca_certificate = ca_certificate;
+        self.management_token_file = token_file;
+    }
+
+    /// Typed request that the current form would submit.
+    pub fn benchmark_preview(&self) -> Option<hardwarescope::fleet::management::ManagementRequest> {
+        use hardwarescope::fleet::management::ManagementRequest;
+        let host_id = self.selected.clone()?;
+        Some(ManagementRequest::SubmitBenchmark {
+            host_id,
+            workload: BENCHMARK_WORKLOADS
+                .get(self.benchmark_workload)
+                .unwrap_or(&BENCHMARK_WORKLOADS[0])
+                .to_string(),
+            duration_ms: BENCHMARK_DURATIONS_MS
+                .get(self.benchmark_duration)
+                .copied()
+                .unwrap_or(BENCHMARK_DURATIONS_MS[0]),
+            threads: BENCHMARK_THREADS
+                .get(self.benchmark_threads)
+                .copied()
+                .unwrap_or(BENCHMARK_THREADS[0]),
+            storage_file_bytes: 0,
+            ttl_ms: 900_000,
+        })
+    }
+
+    /// Submit the typed request on a worker thread. This queues a request; it
+    /// never authorizes execution.
+    pub fn submit_benchmark(&mut self) {
+        let Some(request) = self.benchmark_preview() else {
+            self.management_message = Some("Select a host first.".into());
+            return;
+        };
+        self.spawn_management(request);
+    }
+
+    /// Cancel the selected queued request (best effort; running jobs cannot be
+    /// stopped remotely).
+    pub fn cancel_selected_benchmark(&mut self) {
+        let Some(request_id) = self.selected_benchmark.clone() else {
+            self.management_message = Some("Select a benchmark request first.".into());
+            return;
+        };
+        self.spawn_management(
+            hardwarescope::fleet::management::ManagementRequest::CancelBenchmark { request_id },
+        );
+    }
+
+    fn spawn_management(&mut self, request: hardwarescope::fleet::management::ManagementRequest) {
+        use hardwarescope::fleet::management::ManagementClient;
+        let (Some(address), Some(ca), Some(token)) = (
+            self.management_address.clone(),
+            self.management_ca_certificate.clone(),
+            self.management_token_file.clone(),
+        ) else {
+            self.management_message =
+                Some("Management endpoint is not configured in Settings.".into());
+            return;
+        };
+        let client = ManagementClient {
+            address,
+            server_name: self.management_server_name.clone(),
+            ca_certificate: ca,
+            token_file: token,
+            timeout: std::time::Duration::from_secs(10),
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.management_pending = Some(receiver);
+        self.management_message = Some("Contacting the collector…".into());
+        std::thread::spawn(move || {
+            let result = client
+                .call(&request)
+                .map(|response| response.message)
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+    }
+
+    /// Drain a finished management call. Returns true when state changed.
+    pub fn poll_management(&mut self) -> bool {
+        let Some(receiver) = &self.management_pending else {
+            return false;
+        };
+        match receiver.try_recv() {
+            Ok(Ok(message)) => {
+                self.management_pending = None;
+                self.management_message = Some(message);
+                self.reload();
+                true
+            }
+            Ok(Err(error)) => {
+                self.management_pending = None;
+                self.management_message = Some(error);
+                true
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.management_pending = None;
+                self.management_message = Some("Management worker exited.".into());
+                true
+            }
         }
     }
 
