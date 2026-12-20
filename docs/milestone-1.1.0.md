@@ -10,7 +10,7 @@ Development branch: `development/1.1.0`. `main` is preserved.
 | A | Hardware identity, topology and configuration snapshots | In progress | Versioned snapshot model, stable/session-local identity, persisted schema with migration test, deterministic diff with uncertain-removal handling, CLI workflow |
 | B | Behavioral profiles and robust baselines | Implemented (core) | Versioned profile model with coverage/confidence, independent statistical tests, context separation, lifecycle states and persisted revisions |
 | C | Explainable diagnostic engine | Implemented (core) | Deterministic rules with prerequisites, evidence/contradiction/missing evidence, abstention, confidence rationale; CLI integration |
-| D | Longitudinal trends and comparison | Pending | Persisted trends, drift detection, benchmark repeatability, configuration/performance association without causal claims |
+| D | Longitudinal trends and comparison | Implemented (core) | Trend states, persistence detection, configuration association, benchmark repeatability and bounded queries |
 | E | Native GPUI workspaces | Pending | Diagnostics, topology, profiles, trends and comparison pages with background queries and unavailable-data states |
 | F | Integration and evaluation | Pending | Recording/incident/benchmark/evidence/fleet/firmware integration; versioned synthetic dataset with precision/recall/latency |
 | G | Performance, qualification and packaging | Pending | Startup/sampling/query/profile/evaluation latency, endurance and fault tests, full gate, reproducible local 1.1.0-dev artifact |
@@ -56,6 +56,20 @@ Development branch: `development/1.1.0`. `main` is preserved.
   storage latency, memory pressure present/quiet/unavailable, benchmark
   regression and incompatibility, determinism and rule counting, plus three
   end-to-end CLI tests.
+
+## Phase D evidence (current)
+
+- `src/trends.rs`: bounded `MetricTrend` from stored revisions, `TrendState`
+  (insufficient/stable/temporary/persistent), direction and relative change,
+  zero-variance limitation, configuration markers explicitly labelled as
+  temporal associations.
+- `bench_suite::repeatability`: qualitative repeatability from coefficient of
+  variation plus robust outlier indices, reusing existing variability
+  statistics.
+- CLI `trend [--database PATH] [--limit N] [--json]`.
+- Tests: stable/temporary/persistent chains, insufficient revisions,
+  zero-variance reference, association labelling, bounded/deduplicated points,
+  repeatability stable/noisy/insufficient, outlier indices, and two CLI tests.
 
 ## External owner-dependent gates (non-blocking)
 

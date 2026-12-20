@@ -108,6 +108,15 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show longitudinal behavioral trends from stored profile revisions.
+    Trend {
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Evaluate evidence-driven diagnostic rules over stored behavioral
     /// profiles and live read-only observations.
     Diagnose {
@@ -1436,6 +1445,88 @@ fn run_evidence_verify(file: &Path, trusted_key: &str, json: bool) -> i32 {
     }
 }
 
+fn run_trend(database: Option<std::path::PathBuf>, limit: u32, json: bool) -> i32 {
+    use hardwarescope::storage::Storage;
+    use hardwarescope::trends;
+
+    let path = database.unwrap_or_else(hardwarescope::config::database_path);
+    let mut built = Vec::new();
+    if path.exists() {
+        match Storage::open_read_only(&path) {
+            Ok(storage) => {
+                let keys = storage.behavioral_profile_keys(limit).unwrap_or_default();
+                // Configuration markers are attached to every trend but only
+                // from the latest two persisted snapshots, and only as
+                // temporal associations.
+                let configuration_diff = {
+                    let rows = storage.configuration_snapshots(2).unwrap_or_default();
+                    if rows.len() == 2 {
+                        storage
+                            .configuration_diff(rows[1].id, rows[0].id)
+                            .unwrap_or(None)
+                    } else {
+                        None
+                    }
+                };
+                for key in keys {
+                    let revisions = storage
+                        .behavioral_profile_revisions(&key, 1_000)
+                        .unwrap_or_default();
+                    let mut profiles = Vec::new();
+                    for revision in revisions {
+                        if let Ok(Some(profile)) = storage.load_behavioral_profile(revision.id) {
+                            profiles.push(profile);
+                        }
+                    }
+                    built.push(trends::build_trend(
+                        &key,
+                        &profiles,
+                        configuration_diff.as_ref(),
+                    ));
+                }
+            }
+            Err(error) => eprintln!("trend: profile database unavailable: {error}"),
+        }
+    } else {
+        eprintln!("trend: no profile database at the configured location");
+    }
+
+    if json {
+        match serde_json::to_string_pretty(&built) {
+            Ok(rendered) => println!("{rendered}"),
+            Err(error) => {
+                eprintln!("trend: could not render trends: {error}");
+                return 1;
+            }
+        }
+        return 0;
+    }
+    println!("Behavioral trends ({} keys)", built.len());
+    for trend in &built {
+        println!(
+            "  {} · {} · {} · consecutive shifts {} · latest {}",
+            trend.key.label(),
+            trend.state.slug(),
+            trend.direction.slug(),
+            trend.consecutive_shift,
+            trend
+                .latest_median
+                .map(|value| format!("{value:.3}"))
+                .unwrap_or_else(|| "-".to_string())
+        );
+        for marker in &trend.configuration_markers {
+            println!(
+                "    association: {} {} at {} ({})",
+                marker.component_id,
+                marker.category.slug(),
+                hardwarescope::model::format_unix_ms_utc(marker.at_ms),
+                marker.note
+            );
+        }
+    }
+    0
+}
+
 fn run_diagnose(database: Option<std::path::PathBuf>, json: bool) -> i32 {
     use hardwarescope::diagnosis::{self, EvidenceInput};
     use hardwarescope::profile::BehavioralProfile;
@@ -2528,6 +2619,11 @@ pub fn run(command: Command) -> i32 {
             trusted_key,
             json,
         } => return run_evidence_verify(&file, &trusted_key, json),
+        Command::Trend {
+            database,
+            limit,
+            json,
+        } => return run_trend(database, limit, json),
         Command::Diagnose { database, json } => return run_diagnose(database, json),
         Command::Configuration { command } => return run_configuration(command),
         Command::Backup { command } => return run_backup(command),

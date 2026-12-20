@@ -51,6 +51,7 @@ pub mod text;
 pub mod topology;
 #[cfg(feature = "desktop")]
 pub mod tray;
+pub mod trends;
 pub mod ui_state;
 pub mod usb_state;
 

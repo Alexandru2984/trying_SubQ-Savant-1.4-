@@ -11,6 +11,16 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Longitudinal behavioral trends (`src/trends.rs`): bounded views over stored
+  profile revisions with `Insufficient`/`Stable`/`TemporaryDeviation`/
+  `PersistentChange` states, direction and relative change, zero-variance
+  limitations, and configuration markers explicitly labelled as temporal
+  associations only.
+- Benchmark repeatability analysis (`bench_suite::repeatability`):
+  coefficient-of-variation assessment (insufficient/stable/moderate/noisy/
+  unstable), robust outlier indices and spread, reusing existing variability
+  statistics without changing benchmark limits.
+- CLI `trend [--database PATH] [--limit N] [--json]`.
 - Evidence-driven diagnostic engine (`src/diagnosis.rs`): deterministic v1
   rules for thermal deviation, storage latency increase, memory pressure and
   benchmark throughput regression, with declared prerequisites,

@@ -3592,7 +3592,7 @@ impl Storage {
         filter: Option<&crate::profile::ProfileKey>,
         limit: u32,
     ) -> Result<Vec<BehavioralProfileRow>, StorageError> {
-        let limit = limit.clamp(1, 100);
+        let limit = limit.clamp(1, 1_000);
         let mut statement = self.connection.prepare(
             "SELECT id, component_id, metric_id, unit, workload, power, revision,
                     created_at_ms, lifecycle, confidence, valid_samples, median,
@@ -3706,6 +3706,33 @@ impl Storage {
             return Ok(None);
         };
         Ok(Some(from.compare(&to)))
+    }
+
+    /// Distinct context-aware profile keys, most recently updated first.
+    /// Bounded so a large database cannot load an unbounded key list.
+    pub fn behavioral_profile_keys(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<crate::profile::ProfileKey>, StorageError> {
+        let limit = limit.clamp(1, 1_000);
+        let mut statement = self.connection.prepare(
+            "SELECT component_id, metric_id, unit, workload, power,
+                    MAX(created_at_ms) AS latest
+             FROM behavioral_profiles
+             GROUP BY component_id, metric_id, unit, workload, power
+             ORDER BY latest DESC, component_id, metric_id
+             LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok(crate::profile::ProfileKey {
+                component_id: row.get(0)?,
+                metric_id: row.get(1)?,
+                unit: row.get(2)?,
+                workload: crate::profile::WorkloadContext::from_slug(&row.get::<_, String>(3)?),
+                power: crate::profile::PowerContext::from_slug(&row.get::<_, String>(4)?),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// Keep at most `keep_per_key` revisions of every profile key. Returns the
@@ -5228,6 +5255,10 @@ mod tests {
             second_id
         );
         assert_eq!(storage.behavioral_profiles(10).unwrap().len(), 2);
+        assert_eq!(
+            storage.behavioral_profile_keys(10).unwrap(),
+            vec![key.clone()]
+        );
         assert_eq!(
             storage.load_behavioral_profile(first_id).unwrap(),
             Some(first.clone())

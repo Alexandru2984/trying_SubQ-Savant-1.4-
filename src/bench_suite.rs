@@ -349,6 +349,130 @@ pub fn variability(samples: &[f64]) -> Option<VariabilityStatistics> {
     })
 }
 
+/// Qualitative repeatability of a set of repeated runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repeatability {
+    /// Fewer than three usable runs.
+    Insufficient,
+    /// Coefficient of variation at most 2 %.
+    Stable,
+    /// At most 5 %.
+    Moderate,
+    /// At most 15 %.
+    Noisy,
+    /// More than 15 %.
+    Unstable,
+}
+
+impl Repeatability {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Insufficient => "insufficient",
+            Self::Stable => "stable",
+            Self::Moderate => "moderate",
+            Self::Noisy => "noisy",
+            Self::Unstable => "unstable",
+        }
+    }
+}
+
+/// Repeatability analysis of repeated benchmark runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepeatabilityReport {
+    pub samples: usize,
+    pub statistics: Option<VariabilityStatistics>,
+    pub assessment: Repeatability,
+    /// `(max - min) / median * 100`, when the median is positive.
+    pub spread_percent: Option<f64>,
+    /// Indices into the input of values outside the robust outlier fence.
+    pub outliers: Vec<usize>,
+    pub notes: Vec<String>,
+}
+
+/// Analyze repeated runs without changing any benchmark limit.
+///
+/// Outliers use a median ± 3 × 1.4826 × MAD fence when MAD is non-zero,
+/// otherwise mean ± 2 standard deviations. Negative and non-finite values are
+/// ignored exactly like [`variability`].
+pub fn repeatability(values: &[f64]) -> RepeatabilityReport {
+    let usable: Vec<(usize, f64)> = values
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, value)| value.is_finite() && *value >= 0.0)
+        .collect();
+    let numbers: Vec<f64> = usable.iter().map(|(_, value)| *value).collect();
+    let statistics = variability(&numbers);
+    let mut notes = Vec::new();
+    let assessment = match &statistics {
+        None => Repeatability::Insufficient,
+        Some(stats) if stats.samples < 3 => {
+            notes.push("fewer than three usable runs".to_string());
+            Repeatability::Insufficient
+        }
+        Some(stats) => {
+            let cv = stats.coefficient_of_variation;
+            if cv <= 0.02 {
+                Repeatability::Stable
+            } else if cv <= 0.05 {
+                Repeatability::Moderate
+            } else if cv <= 0.15 {
+                Repeatability::Noisy
+            } else {
+                Repeatability::Unstable
+            }
+        }
+    };
+    let mut outliers = Vec::new();
+    if let Some(stats) = &statistics
+        && stats.samples >= 3
+    {
+        let median = stats.median;
+        let mut deviations: Vec<f64> = numbers
+            .iter()
+            .map(|value| (*value - median).abs())
+            .collect();
+        deviations.sort_by(f64::total_cmp);
+        let mad = {
+            let n = deviations.len();
+            if n % 2 == 1 {
+                deviations[n / 2]
+            } else {
+                (deviations[n / 2 - 1] + deviations[n / 2]) / 2.0
+            }
+        };
+        for (index, value) in &usable {
+            let outlier = if mad > 0.0 {
+                (*value - median).abs() > 3.0 * 1.4826 * mad
+            } else if stats.stddev > 0.0 {
+                (*value - stats.mean).abs() > 2.0 * stats.stddev
+            } else {
+                false
+            };
+            if outlier {
+                outliers.push(*index);
+            }
+        }
+        if !outliers.is_empty() {
+            notes.push(format!(
+                "{} run(s) outside the outlier fence",
+                outliers.len()
+            ));
+        }
+    }
+    let spread_percent = statistics.as_ref().and_then(|stats| {
+        (stats.median > 0.0).then(|| (stats.max - stats.min) / stats.median * 100.0)
+    });
+    RepeatabilityReport {
+        samples: usable.len(),
+        statistics,
+        assessment,
+        spread_percent,
+        outliers,
+        notes,
+    }
+}
+
 /// Decide the next step of a suite.
 ///
 /// Returns `None` and clears the queue when the suite is cancelled, so a
@@ -553,6 +677,37 @@ mod tests {
             compare_runs(&negative, &baseline),
             Err(Incompatibility::MissingThroughput)
         );
+    }
+
+    #[test]
+    fn repeatability_distinguishes_stable_noisy_and_insufficient() {
+        let stable = repeatability(&[100.0, 100.2, 99.8, 100.1]);
+        assert_eq!(stable.assessment, Repeatability::Stable);
+        assert!(stable.outliers.is_empty());
+        assert!(stable.spread_percent.unwrap() < 1.0);
+
+        let noisy = repeatability(&[100.0, 112.0, 88.0, 105.0, 95.0]);
+        assert!(matches!(
+            noisy.assessment,
+            Repeatability::Noisy | Repeatability::Unstable
+        ));
+
+        let insufficient = repeatability(&[100.0]);
+        assert_eq!(insufficient.assessment, Repeatability::Insufficient);
+        assert!(insufficient.statistics.is_some());
+        assert!(insufficient.notes.iter().any(|note| note.contains("three")));
+
+        let none = repeatability(&[f64::NAN, -1.0]);
+        assert_eq!(none.assessment, Repeatability::Insufficient);
+        assert!(none.statistics.is_none());
+    }
+
+    #[test]
+    fn repeatability_flags_outliers_by_index() {
+        let report = repeatability(&[100.0, 101.0, 99.0, 100.5, 150.0]);
+        assert_eq!(report.assessment, Repeatability::Unstable);
+        assert_eq!(report.outliers, vec![4]);
+        assert!(report.notes.iter().any(|note| note.contains("outlier")));
     }
 
     #[test]
