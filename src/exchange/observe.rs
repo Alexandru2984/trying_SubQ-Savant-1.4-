@@ -366,6 +366,24 @@ pub fn telemetry_window(
     ended_at_ms: u64,
     aggregates: &[TelemetryAggregate],
 ) -> Value {
+    telemetry_window_with_aggregation(
+        document_id,
+        started_at_ms,
+        ended_at_ms,
+        aggregates,
+        "exact_min_max_mean_from_observed_samples",
+    )
+}
+
+/// Telemetry window with an explicit aggregation/selection description. The
+/// description is an existing optional contract field, not a new one.
+pub fn telemetry_window_with_aggregation(
+    document_id: &str,
+    started_at_ms: u64,
+    ended_at_ms: u64,
+    aggregates: &[TelemetryAggregate],
+    aggregation: &str,
+) -> Value {
     let duration = ended_at_ms.saturating_sub(started_at_ms);
     let sample_count: u64 = aggregates
         .iter()
@@ -422,7 +440,7 @@ pub fn telemetry_window(
             "sampleCount": sample_count,
             "missingSamples": missing_samples,
             "coveragePercent": coverage,
-            "aggregation": "exact_min_max_mean_from_observed_samples",
+            "aggregation": aggregation.chars().take(128).collect::<String>(),
             "units": units,
             "metrics": metrics,
         }),
@@ -724,6 +742,24 @@ mod tests {
         assert_eq!(document["payload"]["metrics"][0]["sampleCount"], 2);
         // No percentile is fabricated from min/max/mean.
         assert!(document["payload"]["metrics"][0].get("p95").is_none());
+    }
+
+    #[test]
+    fn telemetry_aggregation_note_is_bounded() {
+        let document = telemetry_window_with_aggregation(
+            "window-note",
+            1_000,
+            2_000,
+            &[TelemetryAggregate::from_points(
+                "cpu.utilization",
+                "percent",
+                &[(1_000, Some(1.0))],
+            )],
+            &"x".repeat(300),
+        );
+        let note = document["payload"]["aggregation"].as_str().unwrap();
+        assert_eq!(note.len(), 128);
+        assert!(validate_bytes(&serde_json::to_vec(&document).unwrap()).is_valid());
     }
 
     #[test]

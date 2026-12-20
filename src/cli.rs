@@ -1149,13 +1149,24 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                         eprintln!("exchange export: no metrics matched the selection");
                         return 2;
                     }
-                    if selected.len() > 128 {
+                    let total = selected.len();
+                    let (selected, aggregation) = if total > 128 {
+                        let mut sorted = selected;
+                        sorted.sort_by(|left, right| left.id.cmp(&right.id));
+                        sorted.truncate(128);
                         eprintln!(
-                            "exchange export: {} metrics selected but exchange v1 allows 128; pass --metric <prefix> to narrow the export",
-                            selected.len()
+                            "exchange export: warning: exporting 128 of {total} metrics (sorted by name); pass --metric <prefix> to choose"
                         );
-                        return 2;
-                    }
+                        (
+                            sorted,
+                            format!("exact_min_max_mean; bounded_128_of_{total}_sorted_by_name"),
+                        )
+                    } else {
+                        (
+                            selected,
+                            "exact_min_max_mean_from_observed_samples".to_string(),
+                        )
+                    };
                     let mut used = std::collections::HashSet::new();
                     let aggregates: Vec<observe::TelemetryAggregate> = selected
                         .into_iter()
@@ -1178,11 +1189,12 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                     let started = snapshot
                         .sampled_at_ms
                         .saturating_sub(interval.saturating_mul(count.max(1) as u64));
-                    observe::telemetry_window(
+                    observe::telemetry_window_with_aggregation(
                         "hardwarescope-telemetry-export",
                         started,
                         snapshot.sampled_at_ms,
                         &aggregates,
+                        &aggregation,
                     )
                 }
                 "benchmark" => {

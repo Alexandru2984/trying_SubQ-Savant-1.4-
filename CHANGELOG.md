@@ -51,6 +51,8 @@ database uses an independent schema version.
 - Telemetry export now emits non-empty contract unit labels, unique token metric names and at most 128 metrics (with explicit `--metric` selection), and validates before atomically publishing. The real FirmwareScope validator accepts the corrected export with matching canonical digest.
 - Formal legacy virtual-observation conversion with strict required fields, `state=not_recorded`, preserved `payload.legacySource`, deterministic identity and source digests; the converted fixture digest matches the shared expected value.
 - Validator parity fixes for duplicate/non-token metric names, collection limits, empty unit strings and unsupported document types.
+- Live rc.3 conformance: FirmwareScope 1.0.0-rc.3 was built from the immutable `11e605b` commit in an isolated temp copy and the official shared harness reported 80/80 canonical vectors, 32/32 document cases, `differentialStatus=compatible` and zero C++/Rust mismatches.
+- Bounded default telemetry export: when a host exposes more than 128 metrics, the exporter selects 128 deterministically by name, states the selection in the contract's aggregation field and warns on stderr; explicit `--metric` selection remains available.
 - Honest grant/status labels in the Infrastructure workspace, derived from the observed benchmark lifecycle: the collector never claims to have seen the owner signature or key.
 
 ## 0.9.0

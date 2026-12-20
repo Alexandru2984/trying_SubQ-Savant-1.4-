@@ -226,6 +226,54 @@ The historical Qt canonical profile used for FirmwareScope evidence manifests
 and signatures is a separate profile and is not claimed here. FirmwareScope's
 C++ validator remains authoritative.
 
+### rc.3 shared conformance, executed
+
+FirmwareScope `1.0.0-rc.3` was built from the immutable committed HEAD
+`11e605b` in an isolated temporary copy (its working tree was not touched),
+using the documented `cli-only` preset and dependency files extracted from the
+repository's own `.deps` into a temporary prefix. The binary reports
+`FirmwareScope 1.0.0-rc.3`.
+
+The official `tools/run_interop_conformance.py` was run with that binary and
+this HardwareScope release binary:
+
+```
+canonicalVectors: 80, firmwareScopeFailures: 0
+documentCases:    32, firmwareScopeFailures: 0
+hardwareScopeAvailable: true
+differentialStatus: compatible
+externalDifferentialMismatches: []
+```
+
+This is a live C++/Rust run: both implementations agree on accept/reject and
+canonical digest for every shared vector and document case.
+
+### rc.3 bidirectional acceptance, exact boundary
+
+The official `tools/run_hardwarescope_interop_acceptance.py` was run with the
+rc.3 binary, this HardwareScope binary and a recorded laboratory experiment
+result. The following steps completed before the script stopped:
+
+| Step | Result |
+| --- | --- |
+| Live `platform_inventory` export | Both valid, digest equal `f481e47d…96778b`; imported and deduplicated in FirmwareScope; hostname redaction and domain preserved |
+| Live `benchmark_metadata` export | Both valid, digest equal `fd52987d…f28aac`; imported and deduplicated |
+| FirmwareScope → HardwareScope virtual-lab observation | Both valid, digest equal `700ca6ac…cb34a8`; imported once, duplicate suppressed, domain preserved |
+| Baseline fixture parity | 15/15 agree; valid non-legacy digest parity; legacy baseline digest equal |
+| Category matrix | All 10 supported categories exercised with digest parity |
+| binary64 probe (`525391781.65323925`) | Both valid, digest equal `e8bf0731…afa8c9` |
+| Legacy conversion | `documentId` equal; C++ accepts the Rust converted output; `semanticEqual=false` for the richer live document |
+
+The script then aborts on its own assertion that HardwareScope's telemetry
+output must be **invalid**. That assertion encodes the pre-fix defect. With
+the corrected exporter, both validators accept the produced telemetry with an
+identical canonical digest (the run's document: `0f5fa367…eabf57` in both).
+The script was not modified, and a complete script pass is therefore **not**
+claimed. The frozen legacy fixture conversion matches exactly
+(`952cd360…53bfc`), while the richer live legacy document still exposes an
+optional-projection shape difference that needs a coordinated contract
+decision.
+
 ## Honest gaps
 
 - The JSON Schema is a projection; the C++ validator is authoritative. This
