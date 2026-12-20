@@ -109,6 +109,22 @@ pub fn platform_observation(
     snapshot: Option<&Snapshot>,
     options: &PlatformExportOptions,
 ) -> Result<Value, String> {
+    platform_observation_with_metadata(
+        inventory,
+        snapshot,
+        options,
+        &super::firmware_metadata::collect(),
+    )
+}
+
+/// Same as [`platform_observation`] with injected ACPI/SMBIOS metadata (used
+/// by tests and callers that already collected it).
+pub fn platform_observation_with_metadata(
+    inventory: &Inventory,
+    snapshot: Option<&Snapshot>,
+    options: &PlatformExportOptions,
+    metadata: &super::firmware_metadata::FirmwareMetadata,
+) -> Result<Value, String> {
     let domain = options.domain.unwrap_or_else(|| {
         if inventory.os.virtualization.is_some() || inventory.os.container.is_some() {
             super::ObservationDomain::VirtualMachineConfiguration
@@ -161,11 +177,14 @@ pub fn platform_observation(
     if inventory.pci_devices.is_empty() {
         missing.push("pciDevices");
     }
-    // The current collectors do not expose raw ACPI tables or SMBIOS table
-    // bytes in this export path; DMI-derived identity fields are exported
-    // above instead of fabricated structures.
-    missing.push("acpiTables");
-    missing.push("smbiosStructures");
+    if !metadata.acpi_available() {
+        missing.push("acpiTables");
+    }
+    if !metadata.smbios_available() {
+        missing.push("smbiosStructures");
+    }
+    // Reading firmware artifact bytes is not part of the nonprivileged
+    // read-only collectors, so the digest stays explicitly missing.
     missing.push("firmwareSha256");
 
     let mut cpu = json!({
@@ -187,12 +206,20 @@ pub fn platform_observation(
         "missingFields": missing,
         "inferredFields": [],
         "conflictingFields": [],
-        "redactedFields": if options.redact_hostname { vec!["hostname"] } else { Vec::<&str>::new() },
+        "redactedFields": if options.redact_hostname { vec!["hostname", "smbiosStrings"] } else { vec!["smbiosStrings"] },
         "redaction": {
             "applied": true,
-            "note": "Hostnames and any serial/UUID fields are not collected into this export."
+            "note": "Hostnames, serial/UUID fields and SMBIOS string values are not collected into this export."
         }
     });
+    if let Some(object) = payload.as_object_mut() {
+        if metadata.acpi_available() {
+            object.insert("acpiTables".into(), json!(metadata.acpi_tables));
+        }
+        if metadata.smbios_available() {
+            object.insert("smbiosStructures".into(), json!(metadata.smbios_structures));
+        }
+    }
     if let Some(snapshot) = snapshot
         && let Some(object) = payload.as_object_mut()
     {
@@ -351,6 +378,55 @@ pub fn telemetry_window(
     )
 }
 
+/// Build an `acpi_observations` document from real metadata. An empty list is
+/// an explicit error, not an empty valid document.
+pub fn acpi_observation(
+    document_id: &str,
+    metadata: &super::firmware_metadata::FirmwareMetadata,
+    created_at_ms: u64,
+) -> Result<Value, String> {
+    if !metadata.acpi_available() {
+        return Err(metadata
+            .acpi_note
+            .clone()
+            .unwrap_or_else(|| "ACPI tables are unavailable.".into()));
+    }
+    Ok(envelope(
+        DocumentType::AcpiObservations,
+        super::ObservationDomain::PhysicalHardwareObservation,
+        document_id,
+        created_at_ms,
+        "hardwarescope-local",
+        "local_read_only_collection",
+        "sysfs_acpi_tables_metadata",
+        json!({"tables": metadata.acpi_tables}),
+    ))
+}
+
+/// Build a `smbios_observations` document with redacted structure metadata.
+pub fn smbios_observation(
+    document_id: &str,
+    metadata: &super::firmware_metadata::FirmwareMetadata,
+    created_at_ms: u64,
+) -> Result<Value, String> {
+    if !metadata.smbios_available() {
+        return Err(metadata
+            .smbios_note
+            .clone()
+            .unwrap_or_else(|| "SMBIOS structures are unavailable.".into()));
+    }
+    Ok(envelope(
+        DocumentType::SmbiosObservations,
+        super::ObservationDomain::PhysicalHardwareObservation,
+        document_id,
+        created_at_ms,
+        "hardwarescope-local",
+        "local_read_only_collection",
+        "sysfs_smbios_structures_metadata_redacted",
+        json!({"structures": metadata.smbios_structures}),
+    ))
+}
+
 /// Build a `benchmark_metadata` document from an actual benchmark result.
 pub fn benchmark_metadata(document_id: &str, result: &BenchmarkResult) -> Value {
     let mut metric = json!({
@@ -435,8 +511,13 @@ mod tests {
         inventory.dmi.bios_version = Some("1.2.3".into());
         inventory.cpu.architecture = "x86_64".into();
         inventory.cpu.logical_processors = 4;
-        let document =
-            platform_observation(&inventory, None, &PlatformExportOptions::default()).unwrap();
+        let document = platform_observation_with_metadata(
+            &inventory,
+            None,
+            &PlatformExportOptions::default(),
+            &super::super::firmware_metadata::FirmwareMetadata::default(),
+        )
+        .unwrap();
         let outcome = validate_bytes(&serde_json::to_vec(&document).unwrap());
         assert!(outcome.is_valid(), "{:?}", outcome.errors);
         let text = document.to_string();
@@ -458,6 +539,58 @@ mod tests {
         let missing = document["payload"]["missingFields"].to_string();
         assert!(missing.contains("acpiTables"));
         assert!(missing.contains("firmwareSha256"));
+    }
+
+    #[test]
+    fn acpi_and_smbios_metadata_are_exported_without_raw_values() {
+        use super::super::firmware_metadata::{
+            AcpiTableObservation, FirmwareMetadata, SmbiosStructureObservation,
+        };
+        let mut inventory = Inventory::default();
+        inventory.dmi.system_vendor = Some("TestVendor".into());
+        inventory.collected_at_ms = 1_000;
+        let metadata = FirmwareMetadata {
+            acpi_tables: vec![AcpiTableObservation {
+                signature: "FACP".into(),
+                length: 244,
+                checksum_valid: true,
+                source: "sysfs.acpi.tables".into(),
+            }],
+            acpi_note: None,
+            smbios_structures: vec![SmbiosStructureObservation {
+                structure_type: 1,
+                type_name: "System Information".into(),
+                length: 27,
+                string_count: 3,
+                strings: Vec::new(),
+            }],
+            smbios_note: None,
+        };
+        let document = platform_observation_with_metadata(
+            &inventory,
+            None,
+            &PlatformExportOptions::default(),
+            &metadata,
+        )
+        .unwrap();
+        let outcome = validate_bytes(&serde_json::to_vec(&document).unwrap());
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        assert_eq!(document["payload"]["acpiTables"][0]["signature"], "FACP");
+        assert_eq!(
+            document["payload"]["smbiosStructures"][0]["typeName"],
+            "System Information"
+        );
+        let missing = document["payload"]["missingFields"].to_string();
+        assert!(!missing.contains("acpiTables"));
+        assert!(!missing.contains("smbiosStructures"));
+
+        let acpi = acpi_observation("acpi-1", &metadata, 2_000).unwrap();
+        assert!(validate_bytes(&serde_json::to_vec(&acpi).unwrap()).is_valid());
+        let smbios = smbios_observation("smbios-1", &metadata, 2_000).unwrap();
+        assert!(validate_bytes(&serde_json::to_vec(&smbios).unwrap()).is_valid());
+        // Empty metadata is an explicit error, not an empty valid document.
+        assert!(acpi_observation("acpi-2", &FirmwareMetadata::default(), 2_000).is_err());
+        assert!(smbios_observation("smbios-2", &FirmwareMetadata::default(), 2_000).is_err());
     }
 
     #[test]

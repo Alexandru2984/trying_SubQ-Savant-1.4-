@@ -1165,9 +1165,40 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                     );
                     observe::benchmark_metadata("hardwarescope-benchmark-export", &result)
                 }
+                "acpi" => {
+                    let metadata = hardwarescope::exchange::firmware_metadata::collect();
+                    match observe::acpi_observation(
+                        &format!("hardwarescope-acpi-{}", hardwarescope::model::unix_millis()),
+                        &metadata,
+                        hardwarescope::model::unix_millis(),
+                    ) {
+                        Ok(document) => document,
+                        Err(error) => {
+                            eprintln!("exchange export: {error}");
+                            return 2;
+                        }
+                    }
+                }
+                "smbios" => {
+                    let metadata = hardwarescope::exchange::firmware_metadata::collect();
+                    match observe::smbios_observation(
+                        &format!(
+                            "hardwarescope-smbios-{}",
+                            hardwarescope::model::unix_millis()
+                        ),
+                        &metadata,
+                        hardwarescope::model::unix_millis(),
+                    ) {
+                        Ok(document) => document,
+                        Err(error) => {
+                            eprintln!("exchange export: {error}");
+                            return 2;
+                        }
+                    }
+                }
                 other => {
                     eprintln!(
-                        "exchange export: unknown kind {other:?} (platform, telemetry, benchmark)"
+                        "exchange export: unknown kind {other:?} (platform, telemetry, benchmark, acpi, smbios)"
                     );
                     return 2;
                 }

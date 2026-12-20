@@ -60,6 +60,24 @@ Implemented bounds (all enforced before semantic checks):
 Diagnostics are structured (`severity`, stable `code`, bounded `field`,
 `message`).
 
+## Hardware observations
+
+`hardwarescope exchange export --kind platform` collects the existing
+read-only inventory (platform/board/firmware identity, CPU, memory, PCI
+devices, GPUs, storage, network, battery/power capabilities) and adds:
+
+- **ACPI**: table signatures, lengths and checksum validity read from
+  `/sys/firmware/acpi/tables`; table bytes are never exported. If the files
+  exist but are permission-restricted, that is stated explicitly.
+- **SMBIOS**: structure type, stable type name, length and string count parsed
+  from `/sys/firmware/dmi/tables/DMI`. String contents (which routinely contain
+  serial numbers, UUIDs and asset tags) are discarded, and `redactedFields`
+  says so.
+
+Dedicated `exchange export --kind acpi` and `--kind smbios` documents are
+produced only when the metadata is actually available; otherwise the command
+fails with the availability reason instead of writing an empty document.
+
 ## Golden-fixture results
 
 All 8 valid fixtures are accepted, all 6 invalid fixtures are rejected with

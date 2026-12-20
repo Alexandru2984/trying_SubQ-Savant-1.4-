@@ -11,6 +11,7 @@
 //! are bounded before parsing and can never execute commands or change
 //! infrastructure.
 
+pub mod firmware_metadata;
 pub mod observe;
 
 use std::collections::BTreeSet;

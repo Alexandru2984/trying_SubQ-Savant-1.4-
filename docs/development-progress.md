@@ -112,14 +112,14 @@ the documented limitations below.
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     664 passed, 0 failed
+  library:     670 passed, 0 failed
   binary:      104 passed, 0 failed
   integration:  36 passed, 0 failed
-  total:       804 passed, 0 failed
+  total:       810 passed, 0 failed
 GitHub Actions CI                                 passed (run 50632099604, commit 2163546)
 ```
 
-The 0.9.0 baseline had 743 tests. This tree adds 61.
+The 0.9.0 baseline had 743 tests. This tree adds 67.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host
