@@ -255,6 +255,8 @@ pub struct EvidencePayload {
     pub provenance: Vec<BundleProvenance>,
     /// Optional firmware/hardware identity metadata. Older bundles omit it.
     pub firmware: Option<FirmwareEvidence>,
+    /// Analyst hypotheses and their cross-domain evidence links.
+    pub hypotheses: Vec<crate::hypothesis::Hypothesis>,
 }
 
 /// One firmware observation in a portable bundle.
@@ -503,6 +505,15 @@ impl EvidencePayload {
                 include(revision.last_observed_ms);
             }
         }
+        for hypothesis in &self.hypotheses {
+            include(hypothesis.created_at_ms);
+            include(hypothesis.updated_at_ms);
+            for link in &hypothesis.links {
+                if let Some(at) = link.at_ms {
+                    include(at);
+                }
+            }
+        }
         start
             .zip(end)
             .map(|(start_ms, end_ms)| BundleTimeRange { start_ms, end_ms })
@@ -610,6 +621,15 @@ impl EvidencePayload {
             }
             for limitation in &mut firmware.limitations {
                 redact(limitation);
+            }
+        }
+        for hypothesis in &mut self.hypotheses {
+            redact(&mut hypothesis.title);
+            redact(&mut hypothesis.statement);
+            redact(&mut hypothesis.notes);
+            for link in &mut hypothesis.links {
+                redact(&mut link.label);
+                redact(&mut link.note);
             }
         }
     }
@@ -736,6 +756,14 @@ impl EvidencePayload {
         }
         if let Some(firmware) = &self.firmware {
             firmware.validate()?;
+        }
+        if self.hypotheses.len() > 1_000 {
+            return Err(EvidenceError::Invalid("too many hypotheses".into()));
+        }
+        for hypothesis in &self.hypotheses {
+            hypothesis
+                .validate()
+                .map_err(|error| EvidenceError::Invalid(error.to_string()))?;
         }
         if self.provenance.len() > MAX_PROVENANCE_ENTRIES {
             return Err(EvidenceError::Invalid(
@@ -1157,6 +1185,33 @@ impl EvidenceBundle {
                 let _ = writeln!(output, "firmware limitation: {limitation}");
             }
         }
+        for hypothesis in &self.payload.hypotheses {
+            let counts = hypothesis.counts();
+            let _ = writeln!(output, "\n== Hypothesis {} ==", hypothesis.id);
+            let _ = writeln!(
+                output,
+                "{} · {} · support {} · contradict {} · context {}",
+                hypothesis.title,
+                hypothesis.status.as_str(),
+                counts.supporting,
+                counts.contradicting,
+                counts.contextual
+            );
+            if !hypothesis.statement.is_empty() {
+                let _ = writeln!(output, "{}", hypothesis.statement);
+            }
+            for link in &hypothesis.links {
+                let _ = writeln!(
+                    output,
+                    "  {} {} {} [{}] {}",
+                    link.relationship.as_str(),
+                    link.kind.as_str(),
+                    link.reference,
+                    link.kind.domain(),
+                    link.label
+                );
+            }
+        }
         for limitation in &self.payload.limitations {
             let _ = writeln!(output, "limitation: {limitation}");
         }
@@ -1226,6 +1281,33 @@ impl EvidenceBundle {
                     row.local,
                     row.imported
                 ));
+            }
+            rows.push_str("</section>");
+        }
+        if !self.payload.hypotheses.is_empty() {
+            rows.push_str("<section><h2>Investigation hypotheses</h2>");
+            for hypothesis in &self.payload.hypotheses {
+                let counts = hypothesis.counts();
+                rows.push_str(&format!(
+                    "<article><h3>{}</h3><p>{} · support {} · contradict {} · context {}</p><p>{}</p>",
+                    escape_html(&hypothesis.title),
+                    escape_html(hypothesis.status.as_str()),
+                    counts.supporting,
+                    counts.contradicting,
+                    counts.contextual,
+                    escape_html(&hypothesis.statement)
+                ));
+                for link in &hypothesis.links {
+                    rows.push_str(&format!(
+                        "<p class=evidence>{} {} <span class=mono>{}</span> [{}] {}</p>",
+                        escape_html(link.relationship.as_str()),
+                        escape_html(link.kind.as_str()),
+                        escape_html(&link.reference),
+                        escape_html(link.kind.domain()),
+                        escape_html(&link.label)
+                    ));
+                }
+                rows.push_str("</article>");
             }
             rows.push_str("</section>");
         }
@@ -1372,6 +1454,9 @@ fn section_hashes(payload: &EvidencePayload) -> Result<BTreeMap<String, String>,
     if payload.firmware.is_some() {
         sections.push(("firmware", serde_json::to_vec(&payload.firmware)?));
     }
+    if !payload.hypotheses.is_empty() {
+        sections.push(("hypotheses", serde_json::to_vec(&payload.hypotheses)?));
+    }
     for (name, bytes) in sections {
         let mut hasher = Sha256::new();
         hasher.update(SECTION_DOMAIN);
@@ -1452,6 +1537,48 @@ mod tests {
             ..EvidencePayload::default()
         };
         EvidenceBundle::new(payload, 10_000, "0.7.0", BundlePrivacy::default()).unwrap()
+    }
+
+    #[test]
+    fn investigation_hypotheses_are_portable_and_tamper_evident() {
+        use crate::hypothesis::{
+            EvidenceKind, EvidenceLink, FORMAT_VERSION, Hypothesis, HypothesisStatus, Relationship,
+        };
+        let hypothesis = Hypothesis {
+            format_version: FORMAT_VERSION,
+            id: "hyp_1".into(),
+            incident_id: "inc_1".into(),
+            title: "Firmware context".into(),
+            statement: "Temporal proximity does not establish causation.".into(),
+            status: HypothesisStatus::Open,
+            author: "analyst".into(),
+            created_at_ms: 1_000,
+            updated_at_ms: 2_000,
+            links: vec![EvidenceLink {
+                kind: EvidenceKind::FirmwareObservation,
+                reference: "7".into(),
+                relationship: Relationship::Contextual,
+                at_ms: Some(1_500),
+                label: "platform firmware 1.0".into(),
+                note: "source domain: local_physical".into(),
+            }],
+            notes: String::new(),
+        };
+        let payload = EvidencePayload {
+            hypotheses: vec![hypothesis],
+            ..EvidencePayload::default()
+        };
+        let bundle =
+            EvidenceBundle::new(payload, 10_000, "0.10.0", BundlePrivacy::default()).unwrap();
+        assert!(bundle.manifest.section_hashes.contains_key("hypotheses"));
+        let imported = EvidenceBundle::from_bytes(&bundle.to_bytes().unwrap()).unwrap();
+        assert_eq!(imported, bundle);
+        assert!(bundle.render_text().contains("Hypothesis hyp_1"));
+        assert!(bundle.render_html().contains("Investigation hypotheses"));
+
+        let mut tampered = bundle;
+        tampered.payload.hypotheses[0].title = "rewritten".into();
+        assert!(tampered.validate().is_err());
     }
 
     #[test]

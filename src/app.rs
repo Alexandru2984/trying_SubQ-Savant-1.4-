@@ -1930,6 +1930,11 @@ impl HardwareScopeApp {
             })
             .collect();
         let firmware = self.firmware_evidence_for_incident(&incident);
+        let hypotheses = self
+            .storage
+            .as_ref()
+            .and_then(|storage| storage.hypotheses(Some(&incident.id), 200).ok())
+            .unwrap_or_default();
         let payload = EvidencePayload {
             inventory: Some(InventoryEvidence::from_inventory(&self.inventory)),
             sensors: Vec::new(),
@@ -1946,6 +1951,7 @@ impl HardwareScopeApp {
             ],
             provenance,
             firmware,
+            hypotheses,
         };
         let bundle = match EvidenceBundle::new(
             payload,
