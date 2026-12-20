@@ -3,12 +3,12 @@
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
 use hardwarescope::fleet::storage::AgentAvailability;
-use hardwarescope::model::Availability;
+use hardwarescope::model::{Availability, format_unix_ms_utc};
 
 use crate::app::HardwareScopeApp;
 use crate::app::fleet::{
-    BENCHMARK_DURATIONS_MS, BENCHMARK_THREADS, BENCHMARK_WORKLOADS, RANGE_CHOICES, WindowStats,
-    benchmark_progress, grant_display_key,
+    BENCHMARK_DURATIONS_MS, BENCHMARK_THREADS, BENCHMARK_WORKLOADS, DataFreshness, RANGE_CHOICES,
+    WindowStats, benchmark_progress, data_freshness, grant_display_key,
 };
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
@@ -230,6 +230,20 @@ impl HardwareScopeApp {
         );
 
         if let Some(host) = self.fleet.selected_summary() {
+            let now_ms = if self.fleet.loaded_at_ms > 0 {
+                self.fleet.loaded_at_ms
+            } else {
+                hardwarescope::model::unix_millis()
+            };
+            let (age, freshness) = data_freshness(now_ms, host.host.last_telemetry_ms, 60_000);
+            let freshness = format!(
+                "{age} ({})",
+                match freshness {
+                    DataFreshness::Never => "no telemetry",
+                    DataFreshness::Fresh => "fresh",
+                    DataFreshness::Stale => "stale",
+                }
+            );
             let mut rows = vec![
                 ("Host", host.host.host_id.clone(), true),
                 ("Name", host.host.display_name.clone(), false),
@@ -245,13 +259,22 @@ impl HardwareScopeApp {
                 ("Kernel", host.host.kernel.clone(), false),
                 ("Agent", host.host.agent_version.clone(), true),
                 (
-                    "Last seen",
+                    "Last seen (UTC)",
                     host.host
                         .last_seen_ms
-                        .map(|value| value.to_string())
+                        .map(format_unix_ms_utc)
                         .unwrap_or_else(|| "never".into()),
                     true,
                 ),
+                (
+                    "Last telemetry (UTC)",
+                    host.host
+                        .last_telemetry_ms
+                        .map(format_unix_ms_utc)
+                        .unwrap_or_else(|| "never".into()),
+                    true,
+                ),
+                ("Telemetry age", freshness, false),
                 ("Samples", host.samples.to_string(), true),
                 ("Containers", host.containers.to_string(), true),
                 ("Failed services", host.failed_services.to_string(), true),

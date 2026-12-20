@@ -83,6 +83,49 @@ pub struct GrantSummary {
     pub file_error: usize,
 }
 
+/// Classification of the age of the newest telemetry observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataFreshness {
+    /// The host has never delivered telemetry.
+    Never,
+    /// The newest observation is within the stale window.
+    Fresh,
+    /// The newest observation is older than the stale window.
+    Stale,
+}
+
+/// Human-readable age plus an explicit freshness classification.
+///
+/// A timestamp in the future (wall-clock skew) is never reported as a negative
+/// age; it is clamped to "now" and stays `Fresh`.
+pub fn data_freshness(
+    now_ms: u64,
+    last_ms: Option<u64>,
+    stale_after_ms: u64,
+) -> (String, DataFreshness) {
+    let Some(last) = last_ms else {
+        return ("never".to_string(), DataFreshness::Never);
+    };
+    let age = now_ms.saturating_sub(last);
+    let label = if age < 1_000 {
+        format!("{age} ms ago")
+    } else if age < 60_000 {
+        format!("{} s ago", age / 1_000)
+    } else if age < 3_600_000 {
+        format!("{} min ago", age / 60_000)
+    } else if age < 86_400_000 {
+        format!("{} h ago", age / 3_600_000)
+    } else {
+        format!("{} d ago", age / 86_400_000)
+    };
+    let state = if age > stale_after_ms {
+        DataFreshness::Stale
+    } else {
+        DataFreshness::Fresh
+    };
+    (label, state)
+}
+
 /// Human-readable lifecycle progress derived only from stored timestamps.
 /// Fine-grained workload progress is not reported by the agent.
 pub fn benchmark_progress(
@@ -1405,6 +1448,39 @@ mod tests {
         assert_eq!(grant_display_key("rejected"), "fleet.grant_rejected");
         assert_eq!(grant_display_key("cancelled"), "fleet.grant_not_run");
         assert_eq!(grant_display_key("weird"), "fleet.grant_unknown");
+    }
+
+    #[test]
+    fn data_freshness_is_explicit_and_never_negative() {
+        assert_eq!(
+            data_freshness(10_000, None, 60_000),
+            ("never".into(), DataFreshness::Never)
+        );
+        assert_eq!(
+            data_freshness(10_500, Some(10_000), 60_000),
+            ("500 ms ago".into(), DataFreshness::Fresh)
+        );
+        assert_eq!(
+            data_freshness(70_000, Some(10_000), 60_000),
+            ("1 min ago".into(), DataFreshness::Fresh)
+        );
+        assert_eq!(
+            data_freshness(70_001, Some(10_000), 60_000),
+            ("1 min ago".into(), DataFreshness::Stale)
+        );
+        assert_eq!(
+            data_freshness(3_610_000, Some(10_000), 60_000),
+            ("1 h ago".into(), DataFreshness::Stale)
+        );
+        assert_eq!(
+            data_freshness(86_410_000, Some(10_000), 60_000),
+            ("1 d ago".into(), DataFreshness::Stale)
+        );
+        // Clock skew: a future timestamp is clamped, not reported negatively.
+        assert_eq!(
+            data_freshness(10_000, Some(20_000), 60_000),
+            ("0 ms ago".into(), DataFreshness::Fresh)
+        );
     }
 
     #[test]

@@ -54,6 +54,9 @@ None of these blocked the local RC work.
 | Crash recovery honesty | Interrupted sessions keep an unknown end time; test |
 | Migration atomicity | All schema steps transactional; failed-step and resume test |
 | FirmwareScope contract | 80/80 canonical vectors, 32/32 document cases, 9 contract tests, 3 rc3 conformance tests |
+| Fleet summary performance | Grouped count queries; measured 2.90 ms → 1.51 ms per run at 100 hosts (`tests/fleet_summary_scale.rs`) |
+| Fleet data freshness | UTC last-seen/last-telemetry plus explicit fresh/stale/no-telemetry age; pure-helper test |
+| Diagnostic provenance | Source, device, formatted UTC time, evidence kind and rule id in the observation line |
 
 ## 4. Implemented with limited verification
 
@@ -97,6 +100,9 @@ milestone and are not reasons to withhold the RC.
 3. **One migration step was not transactional.** Schema step v2 ran as
    independent statements. Every step is now atomic, and a test proves a failed
    migration does not advance `user_version` and resumes on the next open.
+4. **Benchmark comparison accepted a negative baseline.** Only the candidate
+   was checked for a negative throughput, so an invalid baseline produced a
+   meaningless relative change. Both sides are now validated.
 
 ## 8. Architecture improvements
 
@@ -107,6 +113,12 @@ milestone and are not reasons to withhold the RC.
   destructive restore.
 - The support report is a serializable data structure with bounded inputs, so
   it can be tested as pure data and rendered as text or JSON.
+- Fleet dashboard summaries no longer issue four count queries and a host
+  lookup per host; grouped queries keep the cost proportional to hosts and the
+  database's tables, not their product.
+- The Fleet host detail distinguishes *contact* (last seen) from *telemetry*
+  (last sample) and classifies its age explicitly instead of showing raw
+  epoch milliseconds.
 
 No new dependency was added.
 
@@ -116,6 +128,8 @@ See `docs/performance-1.0.0-rc.1.md`. Summary of actually executed work:
 
 - Fleet ingestion at 100 simulated hosts: 276 ms for 100,000 samples,
   4 ms summary/query, 36,335,960 database bytes.
+- Fleet dashboard summary alone at 100 hosts: 2.90 ms → **1.51 ms** per run
+  after replacing per-host queries with grouped queries (release, 10 runs).
 - Agent collection: 21.0 ms per cycle over 20 cycles, +16,384 bytes RSS.
 - Bounded endurance: 1,000 paced cycles, 25,000 samples, 10.4 s executed,
   +2,457,600 bytes RSS, 2,183,168 database bytes.
@@ -140,7 +154,7 @@ No destructive experiment was run against real telemetry databases.
 
 ## 11. Test and CI results
 
-Local suite for this RC: 844 tests (688 library, 106 binary, 50 integration;
+Local suite for this RC: 847 tests (689 library, 107 binary, 51 integration;
 the endurance profile is ignored by default and was run explicitly). Exact
 command output is recorded in `docs/checkpoint.md` and the final report.
 

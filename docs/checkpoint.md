@@ -13,6 +13,10 @@ Baseline: verified 0.10.0 at `c096c20` (828 tests: 679 library, 106 binary,
 | Support diagnostics | Bounded local support report (version, build features, collector interfaces, settings validity, database integrity/schema/sessions, known limitations) as text or JSON | `src/doctor.rs`, `src/cli.rs`, `src/lib.rs` |
 | Collector inventory | One shared collector-interface list for `collectors` and `doctor` | `src/doctor.rs` |
 | Backup workflow | Read-only `inspect_backup`/`verify_restore` and CLI `backup inspect/create/restore --dry-run` | `src/backup.rs`, `src/cli.rs` |
+| Fleet summary performance | Grouped count queries and the loaded host row replace per-host queries; measured 2.90 ms → 1.51 ms at 100 hosts | `src/fleet/storage.rs`, `tests/fleet_summary_scale.rs` |
+| Fleet observability | Formatted UTC last-seen/last-telemetry and explicit fresh/stale/no-telemetry age in the host detail | `src/app/fleet.rs`, `src/ui/pages/fleet.rs` |
+| Diagnostics provenance | Observation line includes source, device, formatted UTC time, evidence kind and rule id | `src/ui/pages/diagnostics.rs` |
+| Benchmark comparison | A negative baseline throughput is invalid metadata, not a comparable run | `src/bench_suite.rs` |
 | Retention safety | `apply_retention` clamps to at least one day, matching `retention_preview`; a zero window can no longer delete everything | `src/storage.rs`, `src/fleet/storage.rs` |
 | Crash recovery | Interrupted sessions keep an unknown end time instead of fabricating `started_at_ms` | `src/storage.rs` |
 | Migration atomicity | Schema step v2 is transactional like every other step; failure does not advance `user_version` and resumes | `src/storage.rs` |
@@ -25,10 +29,10 @@ Baseline: verified 0.10.0 at `c096c20` (828 tests: 679 library, 106 binary,
 cargo fmt --all -- --check                              passed
 cargo clippy --locked --all-targets -- -D warnings      passed
 cargo test --locked
-  library:     688 passed, 0 failed
-  binary:      106 passed, 0 failed
-  integration:  50 passed, 0 failed (1 endurance test ignored by default)
-  total:       844 passed, 0 failed
+  library:     689 passed, 0 failed
+  binary:      107 passed, 0 failed
+  integration:  51 passed, 0 failed (1 endurance test ignored by default)
+  total:       847 passed, 0 failed
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --locked passed
 cargo check --locked --no-default-features \
   --bin hardwarescope-agent --bin hardwarescope-collector passed (no GPUI)

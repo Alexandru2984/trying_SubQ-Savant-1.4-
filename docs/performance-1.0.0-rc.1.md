@@ -5,10 +5,9 @@ logical processors), 30 GiB RAM, kernel `7.0.0-48-generic`, rustc 1.100.0.
 These are reproducible local measurements, not multi-machine results. No
 private host identifiers are recorded.
 
-No measured hot path changed in this milestone (the additions are the support
-report, backup inspection and retention/migration fixes), so these numbers are
-expected to agree with 0.10.0. They are reported as observed, not as an
-improvement.
+The fleet dashboard summary was optimized in this milestone after being
+measured; every other measured path is unchanged and its numbers are expected
+to agree with 0.10.0. They are reported as observed, not as an improvement.
 
 ## Collector storage and query latency
 
@@ -39,6 +38,23 @@ rss_before_bytes=4489216 rss_after_bytes=4505600 rss_delta_bytes=16384
 Within the previously observed range (14–59 ms per cycle, +8–16 KiB RSS). The
 test asserts only generous bounds, so it is a regression guard, not a precise
 benchmark.
+
+## Fleet dashboard summary (optimized in this milestone)
+
+`cargo test --locked --release --test fleet_summary_scale -- --nocapture`
+
+Workload: 100 simulated hosts, 10 batches × 50 samples each, database populated
+outside the timed region, 10 measured `host_summaries` runs after a warm-up.
+
+| Revision | Per run | Total (10 runs) |
+| --- | ---: | ---: |
+| Before (per-host count queries + host re-fetch) | 2.90 ms | 29 ms |
+| After (grouped count queries, loaded host row) | 1.51 ms | 15 ms |
+
+The change removes four queries per host plus a per-host host lookup, so the
+cost grows with hosts rather than hosts × tables. Correctness is guarded by a
+two-host attribution test and the existing isolation tests. No other hot path
+was changed.
 
 ## Bounded endurance profile
 

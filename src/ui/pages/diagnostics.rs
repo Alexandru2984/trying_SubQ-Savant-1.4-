@@ -473,8 +473,14 @@ impl HardwareScopeApp {
                             .text_size(px(9.0))
                             .text_color(theme.text_faint)
                             .child(format!(
-                                "{} · {} · {}",
-                                observation.timestamp_ms,
+                                "{} · {}{} · {} · {}",
+                                hardwarescope::model::format_unix_ms_utc(observation.timestamp_ms),
+                                observation.source,
+                                observation
+                                    .device
+                                    .as_deref()
+                                    .map(|device| format!(" · {device}"))
+                                    .unwrap_or_default(),
                                 self.tr(observation.evidence_kind.label_key()),
                                 observation.rule_id
                             )),

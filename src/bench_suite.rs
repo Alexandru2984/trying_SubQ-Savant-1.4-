@@ -276,6 +276,7 @@ pub fn compare_runs(
     }
     if !baseline.throughput.is_finite()
         || !candidate.throughput.is_finite()
+        || baseline.throughput < 0.0
         || candidate.throughput < 0.0
     {
         return Err(Incompatibility::MissingThroughput);
@@ -541,6 +542,16 @@ mod tests {
         assert_eq!(
             compare_runs(&zero, &baseline),
             Err(Incompatibility::ZeroBaseline)
+        );
+        // A negative baseline is invalid metadata, not a real zero or a
+        // comparable measurement.
+        let negative = ComparableRun {
+            throughput: -1.0,
+            ..baseline.clone()
+        };
+        assert_eq!(
+            compare_runs(&negative, &baseline),
+            Err(Incompatibility::MissingThroughput)
         );
     }
 

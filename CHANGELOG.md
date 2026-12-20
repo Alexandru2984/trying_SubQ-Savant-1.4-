@@ -12,6 +12,9 @@ service-management message.
 
 ### Added
 
+- Fleet data-freshness classification: the host detail now shows formatted UTC last-seen/last-telemetry times and an explicit `fresh`/`stale`/`no telemetry` age, derived from the loaded snapshot time.
+- Diagnostic provenance line now includes the observation source, device (when present), formatted UTC timestamp, evidence kind and rule id.
+- `tests/fleet_summary_scale.rs`: reproducible local measurement of `host_summaries` at 100 hosts.
 - `hardwarescope doctor [--json] [--profile DIR] [--database FILE]`: a bounded,
   privacy-conscious local support report covering application version, exchange
   contract version, build features, collector-interface availability, settings
@@ -36,9 +39,13 @@ service-management message.
 - Schema migration step v2 ran outside a transaction, unlike every other step.
   All steps are now transactional, and a failed migration provably does not
   advance `user_version` and can resume on the next open.
+- Benchmark comparison accepted a negative baseline throughput and reported a
+  meaningless relative change. A negative baseline is now treated as invalid
+  metadata (`MissingThroughput`), like a negative candidate.
 
 ### Changed
 
+- Fleet dashboard summaries use grouped count queries and the already-loaded host row instead of four queries plus a host re-fetch per host. Measured locally: 2.90 ms → 1.51 ms per summary run at 100 hosts (release, 10 runs).
 - Version `1.0.0-rc.1`; documentation reconciled with the actual suite and
   milestone state.
 

@@ -5,6 +5,7 @@
 //! collector owns `fleet.db` and never deletes desktop recordings. Every query
 //! is scoped by host so one host's data cannot leak into another's view.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -129,6 +130,53 @@ pub struct HostSummary {
     pub open_alerts: u64,
     pub containers: u64,
     pub failed_services: u64,
+}
+
+/// Availability of an already-loaded host row.
+///
+/// "Unreachable" means no recent authenticated contact, never a power state.
+fn availability_from(
+    host: &HostRow,
+    now: u64,
+    delayed_ms: u64,
+    offline_ms: u64,
+) -> AgentAvailability {
+    match host.status {
+        HostStatus::Revoked => AgentAvailability::Revoked,
+        HostStatus::Disabled => AgentAvailability::Disabled,
+        _ => match host.last_seen_ms {
+            None => AgentAvailability::Unknown,
+            Some(last) => {
+                let age = now.saturating_sub(last);
+                if age <= delayed_ms {
+                    AgentAvailability::Online
+                } else if age <= offline_ms {
+                    AgentAvailability::Delayed
+                } else if age <= offline_ms.saturating_mul(2) {
+                    AgentAvailability::TemporarilyDisconnected
+                } else {
+                    AgentAvailability::Unreachable
+                }
+            }
+        },
+    }
+}
+
+/// Run a `SELECT host_id, COUNT(*) ... GROUP BY host_id` query into a map.
+fn count_by_host(
+    connection: &Connection,
+    sql: &str,
+) -> Result<HashMap<String, u64>, FleetStorageError> {
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+    })?;
+    let mut counts = HashMap::new();
+    for row in rows {
+        let (host, count) = row?;
+        counts.insert(host, count);
+    }
+    Ok(counts)
 }
 
 /// Result of ingesting one batch.
@@ -1173,28 +1221,14 @@ impl FleetStorage {
         let Some(host) = self.host(host_id)? else {
             return Ok(AgentAvailability::Unknown);
         };
-        Ok(match host.status {
-            HostStatus::Revoked => AgentAvailability::Revoked,
-            HostStatus::Disabled => AgentAvailability::Disabled,
-            _ => match host.last_seen_ms {
-                None => AgentAvailability::Unknown,
-                Some(last) => {
-                    let age = now.saturating_sub(last);
-                    if age <= delayed_ms {
-                        AgentAvailability::Online
-                    } else if age <= offline_ms {
-                        AgentAvailability::Delayed
-                    } else if age <= offline_ms.saturating_mul(2) {
-                        AgentAvailability::TemporarilyDisconnected
-                    } else {
-                        AgentAvailability::Unreachable
-                    }
-                }
-            },
-        })
+        Ok(availability_from(&host, now, delayed_ms, offline_ms))
     }
 
     /// Dashboard summaries for every host.
+    ///
+    /// Counts are fetched with grouped queries instead of four queries per
+    /// host, so the cost is bounded by the number of hosts, not by
+    /// hosts × tables.
     pub fn host_summaries(
         &self,
         now: u64,
@@ -1202,38 +1236,46 @@ impl FleetStorage {
         offline_ms: u64,
     ) -> Result<Vec<HostSummary>, FleetStorageError> {
         let hosts = self.hosts(MAX_HOSTS, None)?;
+        let (samples, events, open_alerts, containers, failed_services) = {
+            let connection = self.connection();
+            (
+                count_by_host(
+                    &connection,
+                    "SELECT host_id, COUNT(*) FROM samples GROUP BY host_id",
+                )?,
+                count_by_host(
+                    &connection,
+                    "SELECT host_id, COUNT(*) FROM events GROUP BY host_id",
+                )?,
+                count_by_host(
+                    &connection,
+                    "SELECT host_id, COUNT(*) FROM alert_events
+                     WHERE ended_at_ms IS NULL GROUP BY host_id",
+                )?,
+                count_by_host(
+                    &connection,
+                    "SELECT host_id, COUNT(*) FROM containers GROUP BY host_id",
+                )?,
+                count_by_host(
+                    &connection,
+                    "SELECT host_id, COUNT(*) FROM services WHERE failed != 0 GROUP BY host_id",
+                )?,
+            )
+        };
         let mut summaries = Vec::with_capacity(hosts.len());
         for host in hosts {
-            let availability = self.availability(&host.host_id, now, delayed_ms, offline_ms)?;
-            let (samples, events): (i64, i64) = self.connection().query_row(
-                "SELECT (SELECT COUNT(*) FROM samples WHERE host_id = ?1),
-                        (SELECT COUNT(*) FROM events WHERE host_id = ?1)",
-                params![host.host_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-            let open_alerts: i64 = self.connection().query_row(
-                "SELECT COUNT(*) FROM alert_events WHERE host_id = ?1 AND ended_at_ms IS NULL",
-                params![host.host_id],
-                |row| row.get(0),
-            )?;
-            let containers: i64 = self.connection().query_row(
-                "SELECT COUNT(*) FROM containers WHERE host_id = ?1",
-                params![host.host_id],
-                |row| row.get(0),
-            )?;
-            let failed_services: i64 = self.connection().query_row(
-                "SELECT COUNT(*) FROM services WHERE host_id = ?1 AND failed != 0",
-                params![host.host_id],
-                |row| row.get(0),
-            )?;
+            let availability = availability_from(&host, now, delayed_ms, offline_ms);
+            let total = |counts: &HashMap<String, u64>| {
+                counts.get(host.host_id.as_str()).copied().unwrap_or(0)
+            };
             summaries.push(HostSummary {
-                host,
+                samples: total(&samples),
+                events: total(&events),
+                open_alerts: total(&open_alerts),
+                containers: total(&containers),
+                failed_services: total(&failed_services),
                 availability,
-                samples: samples as u64,
-                events: events as u64,
-                open_alerts: open_alerts as u64,
-                containers: containers as u64,
-                failed_services: failed_services as u64,
+                host,
             });
         }
         Ok(summaries)
@@ -2845,6 +2887,44 @@ mod tests {
                 .unwrap(),
             AgentAvailability::Revoked
         );
+    }
+
+    #[test]
+    fn host_summaries_attribute_counts_per_host() {
+        let storage = FleetStorage::in_memory().unwrap();
+        add_host(&storage, HOST_A, "alpha");
+        add_host(&storage, HOST_B, "beta");
+        storage
+            .ingest_batch(&batch("b_a1", HOST_A, 1, 1_000), "h", 1_100)
+            .unwrap();
+        for sequence in 1..=3 {
+            storage
+                .ingest_batch(
+                    &batch(
+                        &format!("b_b{sequence}"),
+                        HOST_B,
+                        sequence,
+                        1_000 + sequence,
+                    ),
+                    "h",
+                    1_100,
+                )
+                .unwrap();
+        }
+        let summaries = storage.host_summaries(2_000, 15_000, 60_000).unwrap();
+        let find = |id: &str| {
+            summaries
+                .iter()
+                .find(|summary| summary.host.host_id == id)
+                .unwrap()
+        };
+        assert_eq!(find(HOST_A).samples, 1);
+        assert_eq!(find(HOST_A).events, 1);
+        assert_eq!(find(HOST_B).samples, 3);
+        assert_eq!(find(HOST_B).events, 3);
+        assert_eq!(find(HOST_B).open_alerts, 0);
+        assert_eq!(find(HOST_B).containers, 0);
+        assert_eq!(find(HOST_B).failed_services, 0);
     }
 
     #[test]
