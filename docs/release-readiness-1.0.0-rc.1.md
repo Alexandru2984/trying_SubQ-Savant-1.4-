@@ -11,7 +11,7 @@ for final 1.0.0.
 | Version | `1.0.0-rc.1` (`Cargo.toml`, `Cargo.lock`) |
 | Baseline | verified 0.10.0 at `c096c20` |
 | Branch | `main` |
-| RC commit | `<RC_COMMIT>` |
+| Git state | `main`, clean tree at packaging time; RC commits follow the `c096c20` baseline |
 | Toolchain | Rust 1.100.0, edition 2024 |
 
 ## 2. Gate classification
@@ -140,7 +140,7 @@ No destructive experiment was run against real telemetry databases.
 
 ## 11. Test and CI results
 
-Local suite for this RC: 839 tests (687 library, 106 binary, 46 integration;
+Local suite for this RC: 844 tests (688 library, 106 binary, 50 integration;
 the endurance profile is ignored by default and was run explicitly). Exact
 command output is recorded in `docs/checkpoint.md` and the final report.
 
@@ -160,8 +160,24 @@ badge is not claimed for the RC commit until CI actually runs on it.
 ## 13. Package
 
 - Location: `dist/hardwarescope-1.0.0-rc.1-linux-x86_64.tar.gz`
-- SHA-256: `<PACKAGE_SHA256>`
-- Contents and reproducibility notes: see the archive section below.
+- Integrity: the SHA-256 is published next to the archive as
+  `hardwarescope-1.0.0-rc.1-linux-x86_64.tar.gz.sha256`; verify with
+  `sha256sum -c`. The archive also contains an inner `SHA256SUMS`.
+- Contents: `bin/hardwarescope`, `bin/hardwarescope-agent`,
+  `bin/hardwarescope-collector`, `README.md`, `CHANGELOG.md`, `Cargo.lock`,
+  `docs/`, `deploy/` examples, `locales/` and `DEPENDENCIES.txt`.
+- Extraction verified; all three binaries report `1.0.0-rc.1`; the inner
+  checksum file verifies.
+- Reproducibility: archive creation is deterministic (two independent tar runs
+  were byte-identical). Executable bit-for-bit reproducibility was **not**
+  achieved: a rebuild of the same source produced a different binary SHA-256.
+  That is reported, not hidden.
+- Privacy: the release build uses
+  `--remap-path-prefix=/home/micu=/build`; the binary contains zero occurrences
+  of the build home path, the dependency inventory contains none, and the
+  archive contains no databases, credentials or signing keys.
+- Installation, upgrade and rollback: `docs/installation.md` (also inside the
+  archive).
 
 ## 14. Locally verified capabilities
 

@@ -545,6 +545,27 @@ pub fn inspect_backup(backup: &Path) -> Result<BackupInspection, BackupError> {
     })
 }
 
+/// Verify everything a restore would need, without writing anything.
+///
+/// Applies the same target guards as [`restore_backup`] (never the active
+/// profile, never an existing destination) and then verifies the backup
+/// payload. Use this for a dry run or an operator preview.
+pub fn verify_restore(
+    backup: &Path,
+    target: &Path,
+    active_profile: Option<&Path>,
+) -> Result<BackupInspection, BackupError> {
+    if let Some(active) = active_profile
+        && absolute(target) == absolute(active)
+    {
+        return Err(BackupError::ActiveProfile);
+    }
+    if target.exists() {
+        return Err(BackupError::DestinationNotEmpty);
+    }
+    inspect_backup(backup)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,6 +675,32 @@ mod tests {
         let backup_again = create_backup(&profile, &backup, 2);
         assert!(matches!(
             backup_again,
+            Err(BackupError::DestinationNotEmpty)
+        ));
+    }
+
+    #[test]
+    fn restore_verification_applies_target_guards_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = synthetic_profile(dir.path(), 5);
+        let backup = dir.path().join("backup");
+        create_backup(&profile, &backup, 1).unwrap();
+
+        let target = dir.path().join("verified-target");
+        let inspection = verify_restore(&backup, &target, Some(&profile)).unwrap();
+        assert_eq!(
+            inspection.database_schema_version,
+            Some(crate::storage::SCHEMA_VERSION)
+        );
+        assert!(!target.exists(), "verification must not create the target");
+
+        assert!(matches!(
+            verify_restore(&backup, &profile, Some(&profile)),
+            Err(BackupError::ActiveProfile)
+        ));
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(matches!(
+            verify_restore(&backup, &target, Some(&profile)),
             Err(BackupError::DestinationNotEmpty)
         ));
     }

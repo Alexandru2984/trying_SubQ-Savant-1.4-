@@ -15,7 +15,7 @@ Baseline: verified 0.10.0 at `c096c20` (828 tests).
 | Toolchain | Rust 1.100.0, edition 2024 |
 | GUI | GPUI 0.3.0 behind the default `desktop` feature |
 | Platform | Linux (desktop and headless) |
-| Local suite | 839 tests: 687 library, 106 binary, 46 integration; zero failures |
+| Local suite | 844 tests: 688 library, 106 binary, 50 integration; zero failures |
 | Lints | `cargo clippy --locked --all-targets -- -D warnings` passed |
 | Release archive | `dist/hardwarescope-1.0.0-rc.1-linux-x86_64.tar.gz` |
 

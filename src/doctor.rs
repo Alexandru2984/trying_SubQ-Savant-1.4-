@@ -173,10 +173,13 @@ fn database_info(path: &Path) -> DatabaseInfo {
                 Ok(()) => ("ok", None),
                 Err(error) => ("error", Some(error.to_string())),
             };
-            let sessions = storage.sessions().ok().map(|rows| rows.len() as u64);
+            let sessions = storage
+                .sessions_page(1, 0, &crate::storage::SessionFilter::default())
+                .ok()
+                .map(|page| page.total);
             DatabaseInfo {
                 present: true,
-                bytes: metadata.len(),
+                bytes: storage.usage_bytes(),
                 schema_version: schema,
                 integrity,
                 detail,

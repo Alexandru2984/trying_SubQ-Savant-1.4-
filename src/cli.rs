@@ -1459,7 +1459,8 @@ fn run_backup(command: BackupCommand) -> i32 {
             json,
         } => {
             if dry_run {
-                return match backup::inspect_backup(&backup_dir) {
+                let active = hardwarescope::config::profile_dir();
+                return match backup::verify_restore(&backup_dir, &target, Some(&active)) {
                     Ok(inspection) => {
                         if json {
                             match serde_json::to_string_pretty(&inspection) {

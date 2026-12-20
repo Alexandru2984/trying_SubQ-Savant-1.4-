@@ -23,7 +23,7 @@ Baseline: verified 0.10.0 at `c096c20` (828 tests: 679 library, 106 binary,
 ```text
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
-cargo test --locked --lib                         687 passed, 0 failed
+cargo test --locked --lib                         688 passed, 0 failed
 cargo test --locked --bin hardwarescope           106 passed, 0 failed
 cargo test --locked --test support_cli              3 passed, 0 failed
 cargo test --locked --test firmwarescope_contract   9 passed, 0 failed
