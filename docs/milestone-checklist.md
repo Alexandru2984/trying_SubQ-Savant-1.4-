@@ -10,7 +10,7 @@ Baseline: verified 0.8.0 at `76c00a2` (612 tests).
 | Version | `0.9.0` (`Cargo.toml`, `Cargo.lock`) |
 | Telemetry protocol | `1` |
 | Collector schema | `fleet.db` version `2` |
-| Desktop history schema | `8` (unchanged) |
+| Desktop history schema | `10` (v9 firmware intelligence, v10 campaigns; migrations preserve data) |
 | Toolchain | Rust 1.100.0, edition 2024 |
 | GUI | GPUI 0.3.0 behind the default `desktop` feature |
 | Platform | Linux (desktop and headless) |

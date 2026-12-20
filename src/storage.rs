@@ -26,7 +26,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// Resolution maintained continuously by database triggers while recording.
 /// Exact p95 is available after an explicit rebuild because a percentile cannot
@@ -758,6 +758,25 @@ impl Storage {
                  CREATE INDEX IF NOT EXISTS firmware_imports_platform
                      ON firmware_imports (platform_identity, imported_at_ms DESC);
                  PRAGMA user_version = 9;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 10 {
+            // Benchmark campaign metadata. Steps live inside the bounded
+            // payload JSON; indexed columns support listing and lookup.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS campaigns (
+                     campaign_id TEXT PRIMARY KEY,
+                     name TEXT NOT NULL,
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL,
+                     step_count INTEGER NOT NULL,
+                     payload_json TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS campaigns_created
+                     ON campaigns (created_at_ms DESC, campaign_id);
+                 PRAGMA user_version = 10;",
             )?;
             transaction.commit()?;
         }
@@ -3107,6 +3126,94 @@ impl Storage {
             imported.as_ref(),
         ))
     }
+    /// Insert or update a validated campaign.
+    pub fn save_campaign(
+        &mut self,
+        campaign: &crate::campaign::CampaignPlan,
+    ) -> Result<(), StorageError> {
+        campaign
+            .validate()
+            .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+        let payload = serde_json::to_string(campaign)
+            .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+        self.connection.execute(
+            "INSERT INTO campaigns
+                (campaign_id, name, created_at_ms, updated_at_ms, step_count, payload_json)
+             VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(campaign_id) DO UPDATE SET
+                name=excluded.name,
+                updated_at_ms=excluded.updated_at_ms,
+                step_count=excluded.step_count,
+                payload_json=excluded.payload_json",
+            params![
+                campaign.campaign_id,
+                campaign.name,
+                campaign.created_at_ms as i64,
+                campaign.updated_at_ms as i64,
+                campaign.steps.len() as i64,
+                payload,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List campaigns, newest first.
+    pub fn campaigns(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<crate::campaign::CampaignPlan>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT payload_json FROM campaigns ORDER BY created_at_ms DESC, campaign_id LIMIT ?1",
+        )?;
+        let rows = statement.query_map(params![limit.clamp(1, 10_000)], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut campaigns = Vec::new();
+        for payload in rows {
+            let payload = payload?;
+            let campaign: crate::campaign::CampaignPlan = serde_json::from_str(&payload)
+                .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+            campaign
+                .validate()
+                .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+            campaigns.push(campaign);
+        }
+        Ok(campaigns)
+    }
+
+    /// Load one campaign by id.
+    pub fn load_campaign(
+        &self,
+        campaign_id: &str,
+    ) -> Result<Option<crate::campaign::CampaignPlan>, StorageError> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload_json FROM campaigns WHERE campaign_id = ?1",
+                params![campaign_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match payload {
+            None => Ok(None),
+            Some(payload) => {
+                let campaign: crate::campaign::CampaignPlan = serde_json::from_str(&payload)
+                    .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+                campaign
+                    .validate()
+                    .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+                Ok(Some(campaign))
+            }
+        }
+    }
+
+    /// Delete a campaign.
+    pub fn delete_campaign(&mut self, campaign_id: &str) -> Result<bool, StorageError> {
+        Ok(self.connection.execute(
+            "DELETE FROM campaigns WHERE campaign_id = ?1",
+            params![campaign_id],
+        )? > 0)
+    }
 }
 
 fn read_firmware_revision(
@@ -4268,6 +4375,58 @@ mod tests {
         let path = dir.path().join("bad.sqlite3");
         std::fs::write(&path, b"this is definitely not a sqlite database").unwrap();
         assert!(Storage::open(&path).is_err());
+    }
+
+    #[test]
+    fn campaigns_persist_and_invalid_payloads_are_rejected() {
+        use crate::campaign::{
+            ActualConfiguration, CampaignPlan, CampaignStep, CampaignStepStatus, Conditions,
+            FORMAT_VERSION, IntendedConfiguration, StepSource,
+        };
+        let mut storage = Storage::in_memory().unwrap();
+        let plan = CampaignPlan {
+            format_version: FORMAT_VERSION,
+            campaign_id: "cmp_test".into(),
+            name: "campaign".into(),
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+            description: String::new(),
+            steps: vec![CampaignStep {
+                step_id: "step-1".into(),
+                source: StepSource::Local,
+                host_id: None,
+                request_id: None,
+                status: CampaignStepStatus::Completed,
+                intended: IntendedConfiguration {
+                    workload: "cpu_integer".into(),
+                    workload_version: 1,
+                    duration_ms: 1_000,
+                    threads: 1,
+                    warm_up: false,
+                    repeats: 1,
+                },
+                actual: ActualConfiguration::default(),
+                conditions: Conditions::default(),
+                provenance: "test".into(),
+                status_history: Vec::new(),
+            }],
+        };
+        storage.save_campaign(&plan).unwrap();
+        assert_eq!(storage.load_campaign("cmp_test").unwrap(), Some(plan));
+        assert_eq!(storage.campaigns(10).unwrap().len(), 1);
+        assert!(storage.delete_campaign("cmp_test").unwrap());
+        assert_eq!(storage.load_campaign("cmp_test").unwrap(), None);
+
+        // A corrupted payload is reported, never silently accepted.
+        storage
+            .connection
+            .execute(
+                "INSERT INTO campaigns (campaign_id, name, created_at_ms, updated_at_ms, step_count, payload_json)
+                 VALUES ('bad', 'bad', 1, 1, 0, '{not json')",
+                [],
+            )
+            .unwrap();
+        assert!(storage.campaigns(10).is_err());
     }
 
     #[test]

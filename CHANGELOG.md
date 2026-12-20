@@ -32,6 +32,8 @@ database uses an independent schema version.
 - Firmware metadata section in portable evidence bundles: observed platform/firmware identity, imported document references (metadata only), revision history and the neutral discrepancy matrix. The section is opt-in and hashed separately, so pre-existing v2 bundles keep validating.
 - Firmware context in the Investigation workspace for the selected incident, with explicit source and observation-domain labels and one-hour window boundaries.
 - Read-only remote benchmark dashboard in the Infrastructure workspace: per-host request status, expiry, errors, bounded result inspection and an explicit note that submission uses the collector CLI and execution still requires a local-owner grant.
+- Comparable benchmark campaign metadata (local history schema v10): bounded steps across local and remote sessions, separate intended and actual configurations, conditions (platform, firmware revision, power, OS, sampling policy), explicit lifecycle states with recorded transitions, and provenance. Comparison reports incomparability reasons instead of attributing performance changes to firmware, and a campaign never authorizes a remote job.
+- CLI `campaign list|show|import|compare|delete` workflows.
 
 ## 0.9.0
 

@@ -10,6 +10,7 @@ pub mod baseline;
 pub mod battery_state;
 pub mod bench_suite;
 pub mod benchmark;
+pub mod campaign;
 pub mod config;
 pub mod correlation;
 pub mod destination;

@@ -77,6 +77,11 @@ pub enum Command {
         #[command(subcommand)]
         command: ExchangeCommand,
     },
+    /// Benchmark campaign metadata.
+    Campaign {
+        #[command(subcommand)]
+        command: CampaignCommand,
+    },
     /// Narrow, marked acceptance mode used by the restart integration test.
     /// It performs fixed persistence operations only and requires
     /// HARDWARESCOPE_ACCEPTANCE=1 plus a marked profile directory.
@@ -186,6 +191,52 @@ pub enum ExchangeCommand {
         database: Option<std::path::PathBuf>,
         #[arg(long)]
         json: bool,
+    },
+}
+
+/// Campaign CLI operations.
+#[derive(Debug, Subcommand)]
+pub enum CampaignCommand {
+    /// List stored campaigns.
+    List {
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
+    /// Show one campaign.
+    Show {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
+    /// Import and validate a campaign JSON file.
+    Import {
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
+    /// Compare steps of one campaign.
+    Compare {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
+    /// Delete one campaign.
+    Delete {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
     },
 }
 
@@ -564,6 +615,184 @@ fn run_replay(scenario: SyntheticScenario, compare: bool, json: bool) -> i32 {
         }
     }
     0
+}
+
+fn run_campaign(command: CampaignCommand) -> i32 {
+    use hardwarescope::campaign::{CampaignPlan, compare_campaign};
+    let database = match &command {
+        CampaignCommand::List { database, .. }
+        | CampaignCommand::Show { database, .. }
+        | CampaignCommand::Import { database, .. }
+        | CampaignCommand::Compare { database, .. }
+        | CampaignCommand::Delete { database, .. } => database.clone(),
+    };
+    let path = database.unwrap_or_else(hardwarescope::config::database_path);
+    let mut storage = match hardwarescope::storage::Storage::open(&path) {
+        Ok(storage) => storage,
+        Err(error) => {
+            eprintln!("campaign: {error}");
+            return 2;
+        }
+    };
+    match command {
+        CampaignCommand::List { json, .. } => {
+            let campaigns = storage.campaigns(1_000).unwrap_or_default();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&campaigns).unwrap_or_default()
+                );
+            } else {
+                for campaign in campaigns {
+                    let (done, total) = campaign.completion();
+                    println!(
+                        "{}\t{}\tsteps {done}/{total}\tremote={}\tcreated={}",
+                        campaign.campaign_id,
+                        campaign.name,
+                        campaign.has_remote_steps(),
+                        campaign.created_at_ms
+                    );
+                }
+            }
+            0
+        }
+        CampaignCommand::Show { id, json, .. } => match storage.load_campaign(&id) {
+            Ok(Some(campaign)) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&campaign).unwrap_or_default()
+                    );
+                } else {
+                    let (done, total) = campaign.completion();
+                    println!("campaign: {}", campaign.campaign_id);
+                    println!("name:     {}", campaign.name);
+                    println!("steps:    {done}/{total} terminal");
+                    println!("remote:   {}", campaign.has_remote_steps());
+                    for step in &campaign.steps {
+                        println!(
+                            "  {}\t{}\t{:?}\t{} ms x {}\tprovenance={}",
+                            step.step_id,
+                            step.source.as_str(),
+                            step.status,
+                            step.intended.duration_ms,
+                            step.intended.threads,
+                            step.provenance
+                        );
+                    }
+                }
+                0
+            }
+            Ok(None) => {
+                eprintln!("campaign {id} was not found");
+                2
+            }
+            Err(error) => {
+                eprintln!("campaign: {error}");
+                2
+            }
+        },
+        CampaignCommand::Import { file, json, .. } => {
+            let metadata = match std::fs::metadata(&file) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    eprintln!("campaign import: {error}");
+                    return 2;
+                }
+            };
+            if metadata.len() > hardwarescope::campaign::MAX_CAMPAIGN_BYTES as u64 {
+                eprintln!("campaign import: file exceeds the campaign size limit");
+                return 2;
+            }
+            let bytes = match std::fs::read(&file) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("campaign import: {error}");
+                    return 2;
+                }
+            };
+            let campaign: CampaignPlan = match serde_json::from_slice(&bytes) {
+                Ok(campaign) => campaign,
+                Err(error) => {
+                    eprintln!("campaign import: {error}");
+                    return 2;
+                }
+            };
+            if let Err(error) = campaign.validate() {
+                eprintln!("campaign import: {error}");
+                return 2;
+            }
+            if let Err(error) = storage.save_campaign(&campaign) {
+                eprintln!("campaign import: {error}");
+                return 2;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"saved": true, "campaign_id": campaign.campaign_id})
+                );
+            } else {
+                println!("saved campaign {}", campaign.campaign_id);
+            }
+            0
+        }
+        CampaignCommand::Compare { id, json, .. } => match storage.load_campaign(&id) {
+            Ok(Some(campaign)) => {
+                let comparisons = compare_campaign(&campaign);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&comparisons).unwrap_or_default()
+                    );
+                } else {
+                    for comparison in comparisons {
+                        println!(
+                            "{} vs {}: {}\tleft={:?}\tright={:?}\tdelta={:?}\t{}",
+                            comparison.left_step,
+                            comparison.right_step,
+                            if comparison.comparable {
+                                "comparable"
+                            } else {
+                                "incomparable"
+                            },
+                            comparison.left_throughput,
+                            comparison.right_throughput,
+                            comparison.relative_difference,
+                            comparison
+                                .reasons
+                                .iter()
+                                .map(|reason| reason.as_str())
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        );
+                    }
+                }
+                0
+            }
+            Ok(None) => {
+                eprintln!("campaign {id} was not found");
+                2
+            }
+            Err(error) => {
+                eprintln!("campaign: {error}");
+                2
+            }
+        },
+        CampaignCommand::Delete { id, .. } => match storage.delete_campaign(&id) {
+            Ok(true) => {
+                println!("deleted {id}");
+                0
+            }
+            Ok(false) => {
+                eprintln!("campaign {id} was not found");
+                2
+            }
+            Err(error) => {
+                eprintln!("campaign: {error}");
+                2
+            }
+        },
+    }
 }
 
 fn run_exchange(command: ExchangeCommand) -> i32 {
@@ -1117,6 +1346,7 @@ pub fn run(command: Command) -> i32 {
         } => return run_replay(scenario, compare, json),
         Command::Evidence { file, format } => return run_evidence(&file, format),
         Command::Exchange { command } => return run_exchange(command),
+        Command::Campaign { command } => return run_campaign(command),
         Command::Acceptance { profile, step } => return run_acceptance(&profile, step),
     }
     0
