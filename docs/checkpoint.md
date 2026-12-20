@@ -18,38 +18,45 @@ HardwareScope **1.1.0-dev** on branch `development/1.1.0` (from the verified
 
 ## Phase B — behavioral profiles (core implemented)
 
-- `src/profile.rs`: context-aware `ProfileKey`; measurement-based workload and
-  power classification; `RobustSummary` (median, MAD, IQR, p05/p95, EWMA,
-  coverage, zero variance, effective scale); qualitative `Confidence` with
-  explicit reasons; `ProfileLifecycle`; explicit `DriftCandidate`; compatibility
-  checked `ProfileComparison`.
+- `src/profile.rs`: context-aware keys, measurement-based workload/power
+  classification, robust summary (median, MAD, IQR, p05/p95, EWMA, coverage,
+  zero variance, effective scale), qualitative confidence with reasons,
+  lifecycle states, explicit drift candidates and compatibility-checked
+  comparison.
 - Baselines are never silently redefined: drift is a candidate until explicitly
-  confirmed; confirmed changes become the accepted baseline; invalidated and
-  superseded profiles are unusable.
+  confirmed; invalidated and superseded profiles are unusable.
 - Local history schema v13 with per-revision rows, digest dedupe, key+revision
-  uniqueness, bounded queries and pruning.
-- Additive migration from v12 preserves recordings.
+  uniqueness, bounded queries and pruning; additive migration from v12.
 
-Important files: `src/configuration.rs`, `src/profile.rs`, `src/storage.rs`,
-`src/cli.rs`, `src/lib.rs`, `tests/configuration_cli.rs`,
-`docs/configuration-snapshots.md`, `docs/behavioral-profiles.md`.
+## Phase C — explainable diagnostics (core implemented)
+
+- `src/diagnosis.rs`: deterministic evidence-driven rules with declared
+  prerequisites, supporting/contradicting/missing evidence, abstention,
+  candidate explanations with alternatives, qualitative confidence and
+  limitations. Rules: thermal deviation, storage latency increase, memory
+  pressure, benchmark throughput regression.
+- CLI `diagnose [--database PATH] [--json]`.
+- Never labels a statistical deviation a hardware failure.
+
+Important files: `src/configuration.rs`, `src/profile.rs`, `src/diagnosis.rs`,
+`src/storage.rs`, `src/cli.rs`, `src/lib.rs`, `tests/configuration_cli.rs`,
+`tests/diagnosis_cli.rs`, `docs/configuration-snapshots.md`,
+`docs/behavioral-profiles.md`, `docs/diagnostic-engine.md`.
 
 Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=876 failed=0 ignored=1
+  passed=885 failed=0 ignored=1
 ```
 
-Known limitations: automatic profile maintenance from the recording stream is
-not wired yet; workload classification is a coarse heuristic; diagnostic rules,
-GPUI workspaces, longitudinal trends and evaluation dataset are pending.
+Known limitations: cross-metric lag analysis, longitudinal trends, GPUI
+workspaces and the evaluation dataset are pending.
 
 ## Next actionable step
 
-Phase C: deterministic explainable diagnostic engine (`src/diagnostics.rs`
-extension or a new bounded rule module) with declared prerequisites, evidence,
-contradictions, missing evidence, abstention and confidence rationale.
+Phase D: longitudinal health trends, configuration-change association and
+benchmark repeatability analysis without predictive failure probabilities.
 
 ## External owner-dependent gates
 

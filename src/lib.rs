@@ -15,6 +15,7 @@ pub mod config;
 pub mod configuration;
 pub mod correlation;
 pub mod destination;
+pub mod diagnosis;
 pub mod diagnostics;
 pub mod doctor;
 pub mod evidence;

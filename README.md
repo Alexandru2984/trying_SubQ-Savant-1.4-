@@ -26,9 +26,11 @@ snapshots: bounded component identities (stable or explicitly session-local),
 attributes with explicit availability and source, deterministic change
 detection with observed/uncertain certainty, and local history schema v12.
 CLI: `hardwarescope configuration capture|list|show|diff`. Behavioral profiles
-with context-aware robust baselines and schema v13 are implemented next. See
+with context-aware robust baselines and schema v13, plus an evidence-driven
+diagnostic engine with CLI `diagnose`, are implemented next. See
 [docs/configuration-snapshots.md](docs/configuration-snapshots.md),
-[docs/behavioral-profiles.md](docs/behavioral-profiles.md) and
+[docs/behavioral-profiles.md](docs/behavioral-profiles.md),
+[docs/diagnostic-engine.md](docs/diagnostic-engine.md) and
 [docs/milestone-1.1.0.md](docs/milestone-1.1.0.md).
 
 ## Implemented in 1.0.0-rc.1

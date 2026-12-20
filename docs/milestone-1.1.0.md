@@ -9,7 +9,7 @@ Development branch: `development/1.1.0`. `main` is preserved.
 | --- | --- | --- | --- |
 | A | Hardware identity, topology and configuration snapshots | In progress | Versioned snapshot model, stable/session-local identity, persisted schema with migration test, deterministic diff with uncertain-removal handling, CLI workflow |
 | B | Behavioral profiles and robust baselines | Implemented (core) | Versioned profile model with coverage/confidence, independent statistical tests, context separation, lifecycle states and persisted revisions |
-| C | Explainable diagnostic engine | Pending | Deterministic rules with prerequisites, evidence/contradiction/missing evidence, abstention, confidence rationale |
+| C | Explainable diagnostic engine | Implemented (core) | Deterministic rules with prerequisites, evidence/contradiction/missing evidence, abstention, confidence rationale; CLI integration |
 | D | Longitudinal trends and comparison | Pending | Persisted trends, drift detection, benchmark repeatability, configuration/performance association without causal claims |
 | E | Native GPUI workspaces | Pending | Diagnostics, topology, profiles, trends and comparison pages with background queries and unavailable-data states |
 | F | Integration and evaluation | Pending | Recording/incident/benchmark/evidence/fleet/firmware integration; versioned synthetic dataset with precision/recall/latency |
@@ -43,6 +43,19 @@ Development branch: `development/1.1.0`. `main` is preserved.
   comparison incompatibility, format round trip, oversized input bounding,
   persistence/dedupe/prune, conflicting revision rejection, corrupt payload and
   v12 migration.
+
+## Phase C evidence (current)
+
+- `src/diagnosis.rs`: deterministic engine with four v1 rules (thermal
+  deviation, storage latency increase, memory pressure, benchmark throughput
+  regression), supporting/contradicting/missing evidence, abstention,
+  candidate explanations with alternatives, qualitative confidence and
+  limitations.
+- CLI `diagnose [--database PATH] [--json]`.
+- Tests: finding generation, abstention without baseline or with sparse data,
+  storage latency, memory pressure present/quiet/unavailable, benchmark
+  regression and incompatibility, determinism and rule counting, plus three
+  end-to-end CLI tests.
 
 ## External owner-dependent gates (non-blocking)
 

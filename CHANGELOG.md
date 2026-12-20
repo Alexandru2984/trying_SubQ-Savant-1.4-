@@ -11,6 +11,13 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Evidence-driven diagnostic engine (`src/diagnosis.rs`): deterministic v1
+  rules for thermal deviation, storage latency increase, memory pressure and
+  benchmark throughput regression, with declared prerequisites,
+  supporting/contradicting/missing evidence, abstention, candidate explanations
+  with alternatives, qualitative confidence and explicit limitations.
+- CLI `diagnose [--database PATH] [--json]` over stored profile revisions and
+  live read-only observations.
 - Versioned behavioral profiles (`src/profile.rs`): context-aware keys
   (component, metric, unit, workload, power), measurement-based workload/power
   classification, nearest-rank robust statistics (median, MAD, IQR, p05/p95,

@@ -108,6 +108,14 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Evaluate evidence-driven diagnostic rules over stored behavioral
+    /// profiles and live read-only observations.
+    Diagnose {
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Capture, list, show and compare persistent hardware configuration
     /// snapshots.
     Configuration {
@@ -1428,6 +1436,93 @@ fn run_evidence_verify(file: &Path, trusted_key: &str, json: bool) -> i32 {
     }
 }
 
+fn run_diagnose(database: Option<std::path::PathBuf>, json: bool) -> i32 {
+    use hardwarescope::diagnosis::{self, EvidenceInput};
+    use hardwarescope::profile::BehavioralProfile;
+    use hardwarescope::storage::Storage;
+
+    let path = database.unwrap_or_else(hardwarescope::config::database_path);
+    let mut profiles: Vec<BehavioralProfile> = Vec::new();
+    if path.exists() {
+        match Storage::open_read_only(&path) {
+            Ok(storage) => {
+                let rows = storage.behavioral_profiles(100).unwrap_or_default();
+                let mut seen = std::collections::BTreeSet::new();
+                for row in rows {
+                    if !seen.insert(row.key.clone()) {
+                        continue;
+                    }
+                    let revisions = storage
+                        .behavioral_profile_revisions(&row.key, 2)
+                        .unwrap_or_default();
+                    for revision in revisions {
+                        if let Ok(Some(profile)) = storage.load_behavioral_profile(revision.id) {
+                            profiles.push(profile);
+                        }
+                    }
+                }
+            }
+            Err(error) => eprintln!("diagnose: profile database unavailable: {error}"),
+        }
+    } else {
+        eprintln!(
+            "diagnose: no profile database at the configured location; evaluating live observations only"
+        );
+    }
+
+    let snapshot = take_snapshot(1000, 2);
+    let report = diagnosis::evaluate(&EvidenceInput::new(&snapshot, &profiles));
+    if json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(rendered) => println!("{rendered}"),
+            Err(error) => {
+                eprintln!("diagnose: could not render report: {error}");
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    println!(
+        "Evidence-based diagnostics (engine v{}, {} rules, {} profiles loaded)",
+        report.engine_version,
+        report.evaluated_rules,
+        profiles.len()
+    );
+    if report.findings.is_empty() {
+        println!("  no findings");
+    }
+    for finding in &report.findings {
+        println!(
+            "  finding [{}] {} · {} · confidence {}",
+            finding.rule_id,
+            finding.component,
+            finding.category.slug(),
+            finding.confidence.level.slug()
+        );
+        println!("    candidate: {}", finding.candidate.summary);
+        for alternative in &finding.candidate.alternatives {
+            println!("    alternative: {alternative}");
+        }
+        println!(
+            "    evidence: {} supporting, {} contradicting, {} missing",
+            finding.supporting.len(),
+            finding.contradicting.len(),
+            finding.missing.len()
+        );
+        for limitation in &finding.limitations {
+            println!("    limitation: {limitation}");
+        }
+    }
+    for abstention in &report.abstentions {
+        println!(
+            "  abstained [{}] {}",
+            abstention.rule_id, abstention.rationale
+        );
+    }
+    0
+}
+
 fn run_configuration(command: ConfigurationCommand) -> i32 {
     use hardwarescope::configuration::ConfigurationSnapshot;
     use hardwarescope::storage::Storage;
@@ -2433,6 +2528,7 @@ pub fn run(command: Command) -> i32 {
             trusted_key,
             json,
         } => return run_evidence_verify(&file, &trusted_key, json),
+        Command::Diagnose { database, json } => return run_diagnose(database, json),
         Command::Configuration { command } => return run_configuration(command),
         Command::Backup { command } => return run_backup(command),
         Command::Exchange { command } => return run_exchange(command),
