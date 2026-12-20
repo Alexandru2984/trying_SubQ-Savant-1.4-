@@ -82,6 +82,11 @@ pub enum Command {
         #[command(subcommand)]
         command: CampaignCommand,
     },
+    /// Cross-domain investigation hypotheses.
+    Hypothesis {
+        #[command(subcommand)]
+        command: HypothesisCommand,
+    },
     /// Narrow, marked acceptance mode used by the restart integration test.
     /// It performs fixed persistence operations only and requires
     /// HARDWARESCOPE_ACCEPTANCE=1 plus a marked profile directory.
@@ -232,6 +237,69 @@ pub enum CampaignCommand {
         database: Option<std::path::PathBuf>,
     },
     /// Delete one campaign.
+    Delete {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
+}
+
+/// Hypothesis CLI operations.
+#[derive(Debug, Subcommand)]
+pub enum HypothesisCommand {
+    /// List hypotheses.
+    List {
+        #[arg(long)]
+        incident: Option<String>,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one hypothesis.
+    Show {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create an analyst-authored hypothesis.
+    Add {
+        #[arg(long)]
+        incident: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        statement: String,
+        #[arg(long, default_value = "analyst")]
+        author: String,
+        /// Evidence in `kind:reference:relationship` form (repeatable).
+        #[arg(long = "link")]
+        links: Vec<String>,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
+    /// Add one evidence link to an existing hypothesis.
+    Link {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        reference: String,
+        #[arg(long, default_value = "contextual")]
+        relationship: String,
+        #[arg(long, default_value = "")]
+        label: String,
+        #[arg(long, default_value = "")]
+        note: String,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+    },
+    /// Delete a hypothesis.
     Delete {
         #[arg(long)]
         id: String,
@@ -615,6 +683,242 @@ fn run_replay(scenario: SyntheticScenario, compare: bool, json: bool) -> i32 {
         }
     }
     0
+}
+
+fn run_hypothesis(command: HypothesisCommand) -> i32 {
+    use hardwarescope::hypothesis::{
+        EvidenceKind, EvidenceLink, Hypothesis, Relationship, count_links, derived_status,
+    };
+    let database = match &command {
+        HypothesisCommand::List { database, .. }
+        | HypothesisCommand::Show { database, .. }
+        | HypothesisCommand::Add { database, .. }
+        | HypothesisCommand::Link { database, .. }
+        | HypothesisCommand::Delete { database, .. } => database.clone(),
+    };
+    let path = database.unwrap_or_else(hardwarescope::config::database_path);
+    let mut storage = match hardwarescope::storage::Storage::open(&path) {
+        Ok(storage) => storage,
+        Err(error) => {
+            eprintln!("hypothesis: {error}");
+            return 2;
+        }
+    };
+    match command {
+        HypothesisCommand::List { incident, json, .. } => {
+            let hypotheses = storage
+                .hypotheses(incident.as_deref(), 1_000)
+                .unwrap_or_default();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&hypotheses).unwrap_or_default()
+                );
+            } else {
+                for hypothesis in hypotheses {
+                    let counts = hypothesis.counts();
+                    println!(
+                        "{}\t{}\t{}\tincident={}\tsupport={} contradict={} context={}",
+                        hypothesis.id,
+                        hypothesis.status.as_str(),
+                        hypothesis.title,
+                        hypothesis.incident_id,
+                        counts.supporting,
+                        counts.contradicting,
+                        counts.contextual
+                    );
+                }
+            }
+            0
+        }
+        HypothesisCommand::Show { id, json, .. } => match storage.load_hypothesis(&id) {
+            Ok(Some(hypothesis)) => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&hypothesis).unwrap_or_default()
+                    );
+                } else {
+                    let counts = hypothesis.counts();
+                    println!("hypothesis: {}", hypothesis.id);
+                    println!("incident:   {}", hypothesis.incident_id);
+                    println!("title:      {}", hypothesis.title);
+                    println!(
+                        "status:     {} (derived {})",
+                        hypothesis.status.as_str(),
+                        hypothesis.derived_status().as_str()
+                    );
+                    println!("author:     {}", hypothesis.author);
+                    println!("statement:  {}", hypothesis.statement);
+                    println!(
+                        "evidence:   support={} contradict={} context={}",
+                        counts.supporting, counts.contradicting, counts.contextual
+                    );
+                    for link in &hypothesis.links {
+                        println!(
+                            "  {}\t{}\t{}\t{}",
+                            link.relationship.as_str(),
+                            link.kind.as_str(),
+                            link.reference,
+                            link.label
+                        );
+                    }
+                }
+                0
+            }
+            Ok(None) => {
+                eprintln!("hypothesis {id} was not found");
+                2
+            }
+            Err(error) => {
+                eprintln!("hypothesis: {error}");
+                2
+            }
+        },
+        HypothesisCommand::Add {
+            incident,
+            title,
+            statement,
+            author,
+            links,
+            ..
+        } => {
+            let mut parsed = Vec::new();
+            for text in links {
+                match parse_evidence_link(&text) {
+                    Ok(link) => parsed.push(link),
+                    Err(error) => {
+                        eprintln!("hypothesis add: {error}");
+                        return 2;
+                    }
+                }
+            }
+            let now = hardwarescope::fleet::protocol::now_ms();
+            let random = hardwarescope::fleet::crypto::random_bytes(6)
+                .map(|bytes| hardwarescope::fleet::crypto::hex_encode(&bytes))
+                .unwrap_or_else(|_| "000000000000".into());
+            let hypothesis = Hypothesis {
+                format_version: hardwarescope::hypothesis::FORMAT_VERSION,
+                id: format!("hyp_{now}_{random}"),
+                incident_id: incident,
+                title,
+                statement,
+                status: derived_status(&parsed),
+                author,
+                created_at_ms: now,
+                updated_at_ms: now,
+                links: parsed,
+                notes: String::new(),
+            };
+            if let Err(error) = storage.save_hypothesis(&hypothesis) {
+                eprintln!("hypothesis add: {error}");
+                return 2;
+            }
+            let counts = count_links(&hypothesis.links);
+            println!(
+                "created {} status={} support={} contradict={} context={}",
+                hypothesis.id,
+                hypothesis.status.as_str(),
+                counts.supporting,
+                counts.contradicting,
+                counts.contextual
+            );
+            0
+        }
+        HypothesisCommand::Link {
+            id,
+            kind,
+            reference,
+            relationship,
+            label,
+            note,
+            ..
+        } => {
+            let Some(kind) = EvidenceKind::parse(&kind) else {
+                eprintln!("hypothesis link: unknown evidence kind");
+                return 2;
+            };
+            let Some(relationship) = Relationship::parse(&relationship) else {
+                eprintln!(
+                    "hypothesis link: relationship must be supporting, contradicting or contextual"
+                );
+                return 2;
+            };
+            let mut hypothesis = match storage.load_hypothesis(&id) {
+                Ok(Some(hypothesis)) => hypothesis,
+                Ok(None) => {
+                    eprintln!("hypothesis {id} was not found");
+                    return 2;
+                }
+                Err(error) => {
+                    eprintln!("hypothesis: {error}");
+                    return 2;
+                }
+            };
+            let link = EvidenceLink {
+                kind,
+                reference,
+                relationship,
+                at_ms: None,
+                label,
+                note,
+            };
+            let now = hardwarescope::fleet::protocol::now_ms();
+            if let Err(error) = hypothesis.add_link(link, now) {
+                eprintln!("hypothesis link: {error}");
+                return 2;
+            }
+            if let Err(error) = storage.save_hypothesis(&hypothesis) {
+                eprintln!("hypothesis link: {error}");
+                return 2;
+            }
+            println!(
+                "updated {} status={}",
+                hypothesis.id,
+                hypothesis.status.as_str()
+            );
+            0
+        }
+        HypothesisCommand::Delete { id, .. } => match storage.delete_hypothesis(&id) {
+            Ok(true) => {
+                println!("deleted {id}");
+                0
+            }
+            Ok(false) => {
+                eprintln!("hypothesis {id} was not found");
+                2
+            }
+            Err(error) => {
+                eprintln!("hypothesis: {error}");
+                2
+            }
+        },
+    }
+}
+
+fn parse_evidence_link(text: &str) -> Result<hardwarescope::hypothesis::EvidenceLink, String> {
+    use hardwarescope::hypothesis::{EvidenceKind, EvidenceLink, Relationship};
+    let (left, relationship) = text
+        .rsplit_once(':')
+        .ok_or_else(|| format!("{text:?} is not kind:reference:relationship"))?;
+    let (kind, reference) = left
+        .split_once(':')
+        .ok_or_else(|| format!("{text:?} is not kind:reference:relationship"))?;
+    let kind =
+        EvidenceKind::parse(kind).ok_or_else(|| format!("unknown evidence kind {kind:?}"))?;
+    let relationship = Relationship::parse(relationship)
+        .ok_or_else(|| format!("unknown relationship {relationship:?}"))?;
+    if reference.is_empty() || reference.len() > 256 {
+        return Err("evidence reference must be 1..=256 characters".into());
+    }
+    Ok(EvidenceLink {
+        kind,
+        reference: reference.into(),
+        relationship,
+        at_ms: None,
+        label: String::new(),
+        note: String::new(),
+    })
 }
 
 fn run_campaign(command: CampaignCommand) -> i32 {
@@ -1347,6 +1651,7 @@ pub fn run(command: Command) -> i32 {
         Command::Evidence { file, format } => return run_evidence(&file, format),
         Command::Exchange { command } => return run_exchange(command),
         Command::Campaign { command } => return run_campaign(command),
+        Command::Hypothesis { command } => return run_hypothesis(command),
         Command::Acceptance { profile, step } => return run_acceptance(&profile, step),
     }
     0

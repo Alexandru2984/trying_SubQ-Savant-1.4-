@@ -14,7 +14,7 @@
 | 1. Baseline audit and FirmwareScope contract inspection | Done | FirmwareScope repo at `665fcae` inspected read-only; 0.9.0 package SHA-256 re-verified |
 | 2. Rust exchange implementation and golden fixtures | Done | `src/exchange/`; 8 valid, 6 invalid fixtures agree; legacy conversion; `tests/firmwarescope_contract.rs` |
 | 3. Real hardware observation export and metadata import | Done | Platform/telemetry/benchmark export; local schema v9 persists observations, imports (SHA-256 dedupe), revision history and discrepancies; CLI record/import/history; migration test from v8 |
-| 4. Firmware intelligence and cross-domain investigation | Partial | Native GPUI Firmware workspace with off-thread queries and explicit states; neutral discrepancy matrix; firmware context panel in Investigation; firmware metadata section in evidence bundles (backward compatible). Persistent analyst hypothesis links and the full cross-domain investigation engine remain pending |
+| 4. Firmware intelligence and cross-domain investigation | Done with documented limit | Native GPUI Firmware workspace; discrepancy matrix; firmware context and evidence bundle sections; persistent analyst hypotheses with cross-domain supporting/contradicting/contextual links, derived status, local resolution states, Investigation panel and CLI. Collector-only evidence classes are reported as unverified rather than assumed valid |
 | 5. Distributed benchmark GPUI and authorization lifecycle | Partial | Read-only Infrastructure dashboard shows per-host requests, status, expiry, errors and bounded results; owner-signed grant backend and replay protection preserved |
 | 6. Fleet reliability, privacy, persistence and recovery | Not started | |
 | 7. Actual interoperability acceptance, performance and release | Partial | Real FirmwareScope validator acceptance done; full round trip and release pending |
@@ -104,7 +104,7 @@ the documented limitations below.
 
 - Telemetry protocol: 1 (`PROTOCOL_VERSION`).
 - Collector fleet database schema: 2 (`FLEET_SCHEMA_VERSION`).
-- Desktop local history schema: 10 (firmware intelligence in v9, campaigns in v10; migrations preserve existing data).
+- Desktop local history schema: 11 (firmware intelligence v9, campaigns v10, hypotheses v11; migrations preserve existing data).
 - Application version: 0.9.0.
 
 ## Verified results
@@ -113,14 +113,14 @@ the documented limitations below.
 cargo fmt --all -- --check                         passed
 cargo clippy --locked --all-targets -- -D warnings passed
 cargo test --locked
-  library:     653 passed, 0 failed
+  library:     659 passed, 0 failed
   binary:      101 passed, 0 failed
-  integration:  33 passed, 0 failed
-  total:       787 passed, 0 failed
+  integration:  35 passed, 0 failed
+  total:       795 passed, 0 failed
 GitHub Actions CI                                 passed (run 50619081881, commit 91c8e03)
 ```
 
-The 0.9.0 baseline had 743 tests. This tree adds 44.
+The 0.9.0 baseline had 743 tests. This tree adds 52.
 
 The multi-host integration test uses a real TLS collector and agents on
 loopback with temporary databases: enrollment, unauthorized rejection, host

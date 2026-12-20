@@ -34,6 +34,9 @@ database uses an independent schema version.
 - Read-only remote benchmark dashboard in the Infrastructure workspace: per-host request status, expiry, errors, bounded result inspection and an explicit note that submission uses the collector CLI and execution still requires a local-owner grant.
 - Comparable benchmark campaign metadata (local history schema v10): bounded steps across local and remote sessions, separate intended and actual configurations, conditions (platform, firmware revision, power, OS, sampling policy), explicit lifecycle states with recorded transitions, and provenance. Comparison reports incomparability reasons instead of attributing performance changes to firmware, and a campaign never authorizes a remote job.
 - CLI `campaign list|show|import|compare|delete` workflows.
+- Persistent cross-domain investigation hypotheses (local history schema v11): analyst-authored statements with supporting, contradicting and contextual evidence links to incidents, firmware observations, imported FirmwareScope metadata, benchmark results/requests, campaign steps, anomalies, diagnoses and analyst notes. Status is derived conservatively from the links, evidence domains are labelled, and local references resolve to available/missing/unverified instead of being assumed valid.
+- Investigation workspace hypotheses panel with an explicit "hypothesis from firmware context" action that records contextual links and never claims causation.
+- CLI `hypothesis list|show|add|link|delete` workflows.
 
 ## 0.9.0
 

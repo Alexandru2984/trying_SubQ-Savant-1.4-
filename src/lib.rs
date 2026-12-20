@@ -25,6 +25,7 @@ pub mod fleet;
 pub mod gpu_compute;
 pub mod health;
 pub mod history;
+pub mod hypothesis;
 pub mod i18n;
 pub mod incident;
 pub mod inventory;

@@ -337,6 +337,8 @@ pub(crate) struct InvestigationUi {
     pub firmware_imports: Vec<hardwarescope::firmware::ImportedFirmwareDocument>,
     pub firmware_discrepancies: Vec<hardwarescope::firmware::DiscrepancyRow>,
     pub firmware_message: Option<String>,
+    pub hypotheses: Vec<hardwarescope::hypothesis::Hypothesis>,
+    pub hypothesis_message: Option<String>,
     pub message: Option<String>,
 }
 
@@ -363,6 +365,8 @@ impl InvestigationUi {
             firmware_imports: Vec::new(),
             firmware_discrepancies: Vec::new(),
             firmware_message: None,
+            hypotheses: Vec::new(),
+            hypothesis_message: None,
             message: None,
         }
     }
@@ -1265,9 +1269,53 @@ impl HardwareScopeApp {
                     .unwrap_or_default(),
             );
         }
+        let hypotheses = storage.hypotheses(Some(&id), 50).unwrap_or_default();
         self.investigation.firmware_context = observations;
         self.investigation.firmware_imports = imports;
         self.investigation.firmware_discrepancies = discrepancies;
+        self.investigation.hypotheses = hypotheses;
+    }
+
+    /// Create an open hypothesis from the firmware context currently loaded for
+    /// the selected incident. Links are contextual; no causation is claimed.
+    pub(crate) fn create_hypothesis_from_firmware_context(&mut self) {
+        let Some(incident_id) = self.investigation.selected_incident.clone() else {
+            self.investigation.hypothesis_message = Some("Select an incident first.".into());
+            return;
+        };
+        let observations = self.investigation.firmware_context.clone();
+        let imports = self.investigation.firmware_imports.clone();
+        if observations.is_empty() && imports.is_empty() {
+            self.investigation.hypothesis_message =
+                Some("No firmware context is available to link.".into());
+            return;
+        }
+        let now = hardwarescope::model::unix_millis();
+        let random = hardwarescope::fleet::crypto::random_bytes(6)
+            .map(|bytes| hardwarescope::fleet::crypto::hex_encode(&bytes))
+            .unwrap_or_else(|_| "000000000000".into());
+        let hypothesis = hardwarescope::hypothesis::Hypothesis::from_firmware_context(
+            &format!("hyp_{now}_{random}"),
+            &incident_id,
+            "analyst",
+            now,
+            &observations,
+            &imports,
+        );
+        let save = match self.storage.as_mut() {
+            Some(storage) => storage
+                .save_hypothesis(&hypothesis)
+                .map_err(|error| error.to_string()),
+            None => Err("local history is not open".to_string()),
+        };
+        match save {
+            Ok(()) => {
+                self.investigation.hypothesis_message =
+                    Some(format!("Created hypothesis {}.", hypothesis.id));
+                self.refresh_firmware_context();
+            }
+            Err(error) => self.investigation.hypothesis_message = Some(error),
+        }
     }
 
     /// Firmware metadata overlapping an incident, for a metadata-only

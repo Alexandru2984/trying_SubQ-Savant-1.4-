@@ -956,8 +956,143 @@ impl HardwareScopeApp {
             .child(diagnoses)
             .child(section_title(theme, self.tr("investigation.timeline")))
             .child(events)
+            .child(self.hypotheses_panel(theme, cx))
             .child(self.firmware_context_panel(theme))
             .into_any_element()
+    }
+
+    /// Analyst-authored hypotheses with cross-domain evidence links.
+    fn hypotheses_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows = div().flex().flex_col().gap_2();
+        for hypothesis in self.investigation.hypotheses.iter().take(20) {
+            let counts = hypothesis.counts();
+            let mut links = div().flex().flex_col().gap_0p5();
+            for relationship in [
+                hardwarescope::hypothesis::Relationship::Supporting,
+                hardwarescope::hypothesis::Relationship::Contradicting,
+                hardwarescope::hypothesis::Relationship::Contextual,
+            ] {
+                for link in hypothesis
+                    .links
+                    .iter()
+                    .filter(|link| link.relationship == relationship)
+                {
+                    links = links.child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(format!(
+                                "{} · {} · {} · {}",
+                                relationship.as_str(),
+                                link.kind.as_str(),
+                                link.reference,
+                                link.label
+                            ))),
+                    );
+                }
+            }
+            rows = rows.child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(badge(
+                                theme,
+                                hypothesis.status.as_str(),
+                                match hypothesis.status {
+                                    hardwarescope::hypothesis::HypothesisStatus::Confirmed => {
+                                        theme.success
+                                    }
+                                    hardwarescope::hypothesis::HypothesisStatus::Refuted => {
+                                        theme.danger
+                                    }
+                                    hardwarescope::hypothesis::HypothesisStatus::Supported => {
+                                        theme.accent
+                                    }
+                                    hardwarescope::hypothesis::HypothesisStatus::Contradicted => {
+                                        theme.warning
+                                    }
+                                    _ => theme.text_muted,
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text)
+                                    .child(SharedString::from(hypothesis.title.clone())),
+                            )
+                            .child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                                SharedString::from(format!(
+                                    "support={} contradict={} context={} · derived {}",
+                                    counts.supporting,
+                                    counts.contradicting,
+                                    counts.contextual,
+                                    hypothesis.derived_status().as_str()
+                                )),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(hypothesis.statement.clone())),
+                    )
+                    .child(links),
+            );
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(section_title(theme, self.tr("investigation.hypotheses")))
+                    .child(div().flex_1())
+                    .child(tagged_chip(
+                        theme,
+                        self.tr("investigation.hypothesis_from_context"),
+                        "hypothesis-from-context",
+                        false,
+                        cx.listener(|app, _, _, cx| {
+                            app.create_hypothesis_from_firmware_context();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .when_some(
+                self.investigation.hypothesis_message.clone(),
+                |this, message| {
+                    this.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(message)),
+                    )
+                },
+            )
+            .when(self.investigation.hypotheses.is_empty(), |this| {
+                this.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_faint)
+                        .child(self.tr("investigation.hypothesis_none")),
+                )
+            })
+            .child(rows)
     }
 
     /// Firmware observations and imported metadata associated with the

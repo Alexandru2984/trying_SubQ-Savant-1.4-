@@ -26,7 +26,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Resolution maintained continuously by database triggers while recording.
 /// Exact p95 is available after an explicit rebuild because a percentile cannot
@@ -777,6 +777,27 @@ impl Storage {
                  CREATE INDEX IF NOT EXISTS campaigns_created
                      ON campaigns (created_at_ms DESC, campaign_id);
                  PRAGMA user_version = 10;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 11 {
+            // Analyst-authored cross-domain investigation hypotheses. Links
+            // live inside the bounded payload JSON.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS hypotheses (
+                     id TEXT PRIMARY KEY,
+                     incident_id TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     status TEXT NOT NULL,
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL,
+                     link_count INTEGER NOT NULL,
+                     payload_json TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS hypotheses_incident
+                     ON hypotheses (incident_id, updated_at_ms DESC);
+                 PRAGMA user_version = 11;",
             )?;
             transaction.commit()?;
         }
@@ -3214,6 +3235,101 @@ impl Storage {
             params![campaign_id],
         )? > 0)
     }
+    /// Insert or update a validated hypothesis.
+    pub fn save_hypothesis(
+        &mut self,
+        hypothesis: &crate::hypothesis::Hypothesis,
+    ) -> Result<(), StorageError> {
+        hypothesis
+            .validate()
+            .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+        let payload = serde_json::to_string(hypothesis)
+            .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+        self.connection.execute(
+            "INSERT INTO hypotheses
+                (id, incident_id, title, status, created_at_ms, updated_at_ms, link_count, payload_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(id) DO UPDATE SET
+                incident_id=excluded.incident_id,
+                title=excluded.title,
+                status=excluded.status,
+                updated_at_ms=excluded.updated_at_ms,
+                link_count=excluded.link_count,
+                payload_json=excluded.payload_json",
+            params![
+                hypothesis.id,
+                hypothesis.incident_id,
+                hypothesis.title,
+                hypothesis.status.as_str(),
+                hypothesis.created_at_ms as i64,
+                hypothesis.updated_at_ms as i64,
+                hypothesis.links.len() as i64,
+                payload,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List hypotheses for an incident (or all) newest first.
+    pub fn hypotheses(
+        &self,
+        incident_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<crate::hypothesis::Hypothesis>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT payload_json FROM hypotheses
+             WHERE (?1 IS NULL OR incident_id = ?1)
+             ORDER BY updated_at_ms DESC, id LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![incident_id, limit.clamp(1, 10_000)], |row| {
+            row.get::<_, String>(0)
+        })?;
+        let mut hypotheses = Vec::new();
+        for payload in rows {
+            let payload = payload?;
+            let hypothesis: crate::hypothesis::Hypothesis = serde_json::from_str(&payload)
+                .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+            hypothesis
+                .validate()
+                .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+            hypotheses.push(hypothesis);
+        }
+        Ok(hypotheses)
+    }
+
+    /// Load one hypothesis.
+    pub fn load_hypothesis(
+        &self,
+        id: &str,
+    ) -> Result<Option<crate::hypothesis::Hypothesis>, StorageError> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload_json FROM hypotheses WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match payload {
+            None => Ok(None),
+            Some(payload) => {
+                let hypothesis: crate::hypothesis::Hypothesis = serde_json::from_str(&payload)
+                    .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+                hypothesis
+                    .validate()
+                    .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+                Ok(Some(hypothesis))
+            }
+        }
+    }
+
+    /// Delete a hypothesis.
+    pub fn delete_hypothesis(&mut self, id: &str) -> Result<bool, StorageError> {
+        Ok(self
+            .connection
+            .execute("DELETE FROM hypotheses WHERE id = ?1", params![id])?
+            > 0)
+    }
 }
 
 fn read_firmware_revision(
@@ -4427,6 +4543,53 @@ mod tests {
             )
             .unwrap();
         assert!(storage.campaigns(10).is_err());
+    }
+
+    #[test]
+    fn hypotheses_persist_and_corrupt_payloads_are_rejected() {
+        use crate::hypothesis::{
+            EvidenceKind, EvidenceLink, FORMAT_VERSION, Hypothesis, HypothesisStatus, Relationship,
+        };
+        let mut storage = Storage::in_memory().unwrap();
+        let hypothesis = Hypothesis {
+            format_version: FORMAT_VERSION,
+            id: "hyp_1".into(),
+            incident_id: "inc_1".into(),
+            title: "Firmware context".into(),
+            statement: "Temporal proximity does not establish causation.".into(),
+            status: HypothesisStatus::Open,
+            author: "analyst".into(),
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+            links: vec![EvidenceLink {
+                kind: EvidenceKind::FirmwareObservation,
+                reference: "1".into(),
+                relationship: Relationship::Contextual,
+                at_ms: Some(1_000),
+                label: "platform".into(),
+                note: "context".into(),
+            }],
+            notes: String::new(),
+        };
+        storage.save_hypothesis(&hypothesis).unwrap();
+        assert_eq!(
+            storage.load_hypothesis("hyp_1").unwrap(),
+            Some(hypothesis.clone())
+        );
+        assert_eq!(
+            storage.hypotheses(Some("inc_1"), 10).unwrap(),
+            vec![hypothesis]
+        );
+        storage
+            .connection
+            .execute(
+                "INSERT INTO hypotheses (id, incident_id, title, status, created_at_ms, updated_at_ms, link_count, payload_json)
+                 VALUES ('bad', 'inc', 'bad', 'open', 1, 1, 0, '{not json')",
+                [],
+            )
+            .unwrap();
+        assert!(storage.hypotheses(None, 10).is_err());
+        assert!(storage.delete_hypothesis("hyp_1").unwrap());
     }
 
     #[test]
