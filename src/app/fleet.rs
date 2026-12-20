@@ -73,6 +73,57 @@ pub const BENCHMARK_WORKLOADS: [&str; 5] = [
 pub const BENCHMARK_DURATIONS_MS: [u64; 3] = [1_000, 5_000, 30_000];
 pub const BENCHMARK_THREADS: [u32; 3] = [1, 2, 4];
 
+/// Owner-grant verification counts for the visible benchmark requests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GrantSummary {
+    pub valid: usize,
+    pub no_grant: usize,
+    pub invalid: usize,
+    pub not_configured: usize,
+    pub file_error: usize,
+}
+
+/// Human-readable lifecycle progress derived only from stored timestamps.
+/// Fine-grained workload progress is not reported by the agent.
+pub fn benchmark_progress(
+    row: &hardwarescope::fleet::storage::BenchmarkRequestRow,
+    now_ms: u64,
+) -> String {
+    match row.status.as_str() {
+        "pending" => {
+            if row.expires_at_ms <= now_ms {
+                "queued · expired".to_string()
+            } else {
+                format!("queued · expires in {} ms", row.expires_at_ms - now_ms)
+            }
+        }
+        "running" => {
+            let started = row.started_at_ms.unwrap_or(row.issued_at_ms);
+            format!(
+                "running · {} ms elapsed of {} ms requested",
+                now_ms.saturating_sub(started),
+                row.duration_ms
+            )
+        }
+        "interrupted" => match row.started_at_ms {
+            Some(started) => format!(
+                "interrupted · ran {} ms of {} ms requested",
+                row.completed_at_ms
+                    .unwrap_or(now_ms)
+                    .saturating_sub(started),
+                row.duration_ms
+            ),
+            None => "interrupted".to_string(),
+        },
+        "completed" => "completed".to_string(),
+        "failed" => "failed".to_string(),
+        "rejected" => "rejected".to_string(),
+        "cancelled" => "cancelled".to_string(),
+        "expired" => "expired".to_string(),
+        other => format!("state {other}"),
+    }
+}
+
 /// Selectable investigation ranges.
 pub const RANGE_CHOICES: [(u64, &str); 4] = [
     (15 * 60 * 1000, "15m"),
@@ -404,9 +455,71 @@ impl FleetUi {
             self.management_message = Some("Select a benchmark request first.".into());
             return;
         };
+        let status = self
+            .benchmarks
+            .iter()
+            .find(|row| row.request_id == request_id)
+            .map(|row| row.status.clone())
+            .unwrap_or_default();
+        match status.as_str() {
+            "pending" => {}
+            "running" => {
+                self.management_message = Some(
+                    "Running work cannot be stopped remotely; cancellation only affects queued requests."
+                        .into(),
+                );
+                return;
+            }
+            other if !other.is_empty() => {
+                self.management_message = Some(format!(
+                    "Request is already terminal ({other}); nothing to cancel."
+                ));
+                return;
+            }
+            _ => {
+                self.management_message =
+                    Some("Request state is unknown; refresh before cancelling.".into());
+                return;
+            }
+        }
         self.spawn_management(
             hardwarescope::fleet::management::ManagementRequest::CancelBenchmark { request_id },
         );
+    }
+
+    /// Selected benchmark row, if any.
+    pub fn selected_benchmark_row(
+        &self,
+    ) -> Option<&hardwarescope::fleet::storage::BenchmarkRequestRow> {
+        let selected = self.selected_benchmark.as_ref()?;
+        self.benchmarks
+            .iter()
+            .find(|row| &row.request_id == selected)
+    }
+
+    /// Counts of request lifecycle states currently visible.
+    pub fn benchmark_state_counts(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut counts = std::collections::BTreeMap::new();
+        for row in &self.benchmarks {
+            *counts.entry(row.status.clone()).or_insert(0) += 1;
+        }
+        counts
+    }
+
+    /// Counts of owner-grant verification results for visible requests.
+    pub fn grant_summary(&self) -> GrantSummary {
+        use hardwarescope::fleet::benchmark_auth::GrantStatus;
+        let mut summary = GrantSummary::default();
+        for row in &self.benchmarks {
+            match self.grant_status_for(&row.request_id) {
+                GrantStatus::Valid => summary.valid += 1,
+                GrantStatus::NoGrant => summary.no_grant += 1,
+                GrantStatus::InvalidSignature => summary.invalid += 1,
+                GrantStatus::NotConfigured => summary.not_configured += 1,
+                GrantStatus::FileError => summary.file_error += 1,
+            }
+        }
+        summary
     }
 
     fn spawn_management(&mut self, request: hardwarescope::fleet::management::ManagementRequest) {
@@ -1292,6 +1405,104 @@ mod tests {
         assert_eq!(grant_display_key("rejected"), "fleet.grant_rejected");
         assert_eq!(grant_display_key("cancelled"), "fleet.grant_not_run");
         assert_eq!(grant_display_key("weird"), "fleet.grant_unknown");
+    }
+
+    #[test]
+    fn benchmark_progress_and_cancel_are_state_aware() {
+        use hardwarescope::fleet::storage::BenchmarkRequestRow;
+        let row = BenchmarkRequestRow {
+            request_id: "req_state".into(),
+            host_id: HOST.into(),
+            workload: "cpu_integer".into(),
+            duration_ms: 5_000,
+            threads: 1,
+            status: "running".into(),
+            issued_at_ms: 1_000,
+            expires_at_ms: 60_000,
+            completed_at_ms: None,
+            error: None,
+            started_at_ms: Some(1_000),
+            updated_at_ms: Some(2_000),
+        };
+        assert_eq!(
+            benchmark_progress(&row, 4_000),
+            "running · 3000 ms elapsed of 5000 ms requested"
+        );
+        let mut interrupted = row.clone();
+        interrupted.status = "interrupted".into();
+        interrupted.completed_at_ms = Some(2_500);
+        assert_eq!(
+            benchmark_progress(&interrupted, 10_000),
+            "interrupted · ran 1500 ms of 5000 ms requested"
+        );
+        let mut pending = row.clone();
+        pending.status = "pending".into();
+        pending.started_at_ms = None;
+        assert_eq!(
+            benchmark_progress(&pending, 30_000),
+            "queued · expires in 30000 ms"
+        );
+
+        let mut fleet = FleetUi {
+            benchmarks: vec![row],
+            selected_benchmark: Some("req_state".into()),
+            ..FleetUi::default()
+        };
+        fleet.cancel_selected_benchmark();
+        assert!(
+            fleet
+                .management_message
+                .as_deref()
+                .unwrap()
+                .contains("cannot be stopped remotely")
+        );
+        assert!(fleet.management_pending.is_none());
+        fleet.benchmarks[0].status = "completed".into();
+        fleet.management_message = None;
+        fleet.cancel_selected_benchmark();
+        assert!(
+            fleet
+                .management_message
+                .as_deref()
+                .unwrap()
+                .contains("already terminal")
+        );
+    }
+
+    #[test]
+    fn grant_summary_uses_real_signature_verification() {
+        use hardwarescope::fleet::benchmark_auth::{
+            BenchmarkGrant, append_grant, generate_owner_key, load_signing_key,
+        };
+        use hardwarescope::fleet::protocol::BenchmarkJob;
+
+        let directory = TempDir::new().unwrap();
+        let path = database(&directory);
+        let mut fleet = FleetUi::new(Some(path));
+        fleet.reload();
+        fleet.configure_authorization(None, None);
+        assert_eq!(fleet.grant_summary().not_configured, 1);
+
+        let key_path = directory.path().join("owner.key");
+        let public = generate_owner_key(&key_path).unwrap();
+        let grant_path = directory.path().join("grants.json");
+        let row = &fleet.benchmarks[0];
+        let job = BenchmarkJob {
+            request_id: row.request_id.clone(),
+            workload: row.workload.clone(),
+            duration_ms: row.duration_ms,
+            threads: row.threads,
+            storage_file_bytes: 0,
+            issued_at_ms: row.issued_at_ms,
+            expires_at_ms: row.expires_at_ms,
+            nonce: "nonce_gui_1".into(),
+        };
+        let signing = load_signing_key(&key_path).unwrap();
+        append_grant(&grant_path, BenchmarkGrant::sign(&job, &signing)).unwrap();
+        fleet.configure_authorization(Some(grant_path), Some(public));
+        let summary = fleet.grant_summary();
+        assert_eq!(summary.valid, 1);
+        assert_eq!(summary.no_grant, 0);
     }
 
     #[test]

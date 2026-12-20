@@ -54,6 +54,7 @@ database uses an independent schema version.
 - Live rc.3 conformance: FirmwareScope 1.0.0-rc.3 was built from the immutable `11e605b` commit in an isolated temp copy and the official shared harness reported 80/80 canonical vectors, 32/32 document cases, `differentialStatus=compatible` and zero C++/Rust mismatches.
 - Bounded default telemetry export: when a host exposes more than 128 metrics, the exporter selects 128 deterministically by name, states the selection in the contract's aggregation field and warns on stderr; explicit `--metric` selection remains available.
 - Live legacy virtual-observation conversion now mirrors FirmwareScope's rc.3 output exactly, including markers carried in host measurements. Both validators agree on the converted digest `c430b204…48fa20` for a real lab-exported legacy document.
+- Distributed benchmark workspace now shows lifecycle progress (queued/expiring, running elapsed vs requested, interrupted runtime), aggregate running/interrupted counts, owner-grant verification counts, and refuses cancellation of running or terminal requests with an explicit reason. Grant status is verified against the owner's configured public key and grant file; the collector still never sees the grant.
 - Honest grant/status labels in the Infrastructure workspace, derived from the observed benchmark lifecycle: the collector never claims to have seen the owner signature or key.
 
 ## 0.9.0

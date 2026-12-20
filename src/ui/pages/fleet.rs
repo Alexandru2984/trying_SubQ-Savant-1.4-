@@ -8,7 +8,7 @@ use hardwarescope::model::Availability;
 use crate::app::HardwareScopeApp;
 use crate::app::fleet::{
     BENCHMARK_DURATIONS_MS, BENCHMARK_THREADS, BENCHMARK_WORKLOADS, RANGE_CHOICES, WindowStats,
-    grant_display_key,
+    benchmark_progress, grant_display_key,
 };
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
@@ -423,6 +423,9 @@ impl HardwareScopeApp {
                                         .unwrap_or_default()
                                 ))),
                         )
+                        .child(div().text_size(px(9.5)).text_color(theme.text_muted).child(
+                            SharedString::from(benchmark_progress(row, self.fleet.loaded_at_ms)),
+                        ))
                         .when_some(row.error.clone(), |this, error| {
                             this.child(
                                 div()
@@ -503,12 +506,35 @@ impl HardwareScopeApp {
                     theme,
                     self.tr("fleet.benchmark_cancel"),
                     "fleet-benchmark-cancel",
-                    false,
+                    self.fleet
+                        .selected_benchmark_row()
+                        .is_some_and(|row| row.status == "pending"),
                     cx.listener(|app, _, _, cx| {
                         app.fleet.cancel_selected_benchmark();
                         cx.notify();
                     }),
                 ));
+            let states = self.fleet.benchmark_state_counts();
+            let grants = self.fleet.grant_summary();
+            let count = |map: &std::collections::BTreeMap<String, usize>, key: &str| {
+                map.get(key).copied().unwrap_or(0)
+            };
+            let benchmark_summary = div()
+                .flex()
+                .gap_3()
+                .flex_wrap()
+                .text_size(px(9.5))
+                .text_color(theme.text_faint)
+                .child(SharedString::from(format!(
+                    "pending {} · running {} · interrupted {}",
+                    count(&states, "pending"),
+                    count(&states, "running"),
+                    count(&states, "interrupted")
+                )))
+                .child(SharedString::from(format!(
+                    "grants valid {} · missing {} · invalid {} · not configured {}",
+                    grants.valid, grants.no_grant, grants.invalid, grants.not_configured
+                )));
             let alerts = self
                 .fleet
                 .alerts
@@ -566,6 +592,7 @@ impl HardwareScopeApp {
                         )
                     })
                     .child(div().flex().flex_col().gap_1().children(benchmarks))
+                    .child(benchmark_summary)
                     .when_some(self.fleet.benchmark_result.clone(), |this, result| {
                         this.child(
                             div()
