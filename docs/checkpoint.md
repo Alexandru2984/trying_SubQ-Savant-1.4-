@@ -129,6 +129,10 @@ cargo test --locked
 - Diagnostic evaluation: precision 1.000, recall 1.000, mean latency 24,000 ms
   (synthetic dataset v1).
 - Details in `docs/performance-1.1.0-dev.md`.
+- Distribution: `dist/hardwarescope-1.1.0-dev-linux-x86_64.tar.gz` with an
+  adjacent `.sha256`; extraction and all three `--version` reports verified and
+  the inner `SHA256SUMS` checked. Archive creation is reproducible (two tar
+  runs byte-identical); executable bit-for-bit reproducibility is not claimed.
 
 ## Next actionable step
 

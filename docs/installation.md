@@ -1,20 +1,20 @@
 # Installation, upgrade and rollback
 
-HardwareScope 1.0.0-rc.1 targets Linux x86_64. Ordinary operation never needs
+HardwareScope 1.1.0-dev targets Linux x86_64. Ordinary operation never needs
 root, setuid helpers or capabilities.
 
 ## Verify the archive
 
 ```bash
-sha256sum -c hardwarescope-1.0.0-rc.1-linux-x86_64.tar.gz.sha256
-tar -xzf hardwarescope-1.0.0-rc.1-linux-x86_64.tar.gz
-cd hardwarescope-1.0.0-rc.1-linux-x86_64
+sha256sum -c hardwarescope-1.1.0-dev-linux-x86_64.tar.gz.sha256
+tar -xzf hardwarescope-1.1.0-dev-linux-x86_64.tar.gz
+cd hardwarescope-1.1.0-dev-linux-x86_64
 ./bin/hardwarescope --version
 ./bin/hardwarescope-agent --version
 ./bin/hardwarescope-collector --version
 ```
 
-All three must report `1.0.0-rc.1`. A checksum match proves the archive was not
+All three must report `1.1.0-dev`. A checksum match proves the archive was not
 corrupted; it is not a signature or a proof of publisher identity.
 
 ## Desktop prerequisites
