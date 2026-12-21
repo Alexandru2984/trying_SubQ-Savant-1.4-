@@ -45,6 +45,14 @@ Phase C: connect real read-only power/energy sources to `Measurement`
 bounded energy observations with an additive migration, and build
 longitudinal battery capacity/charge windows with deterministic tests.
 
+## CI
+
+- `development/1.2.0` is published at `origin/development/1.2.0`.
+- The existing CI workflow was extended with an additive `workflow_dispatch`
+  trigger (no gate removed) and dispatched for this branch.
+- Run `50831557472` (commit `c7e2735`) was in progress when this checkpoint was
+  written; its conclusion must be read from GitHub, not assumed.
+
 ## External owner-dependent gates
 
 Real multi-machine HA, privileged ACPI/SMBIOS, unavailable hardware sensors,
