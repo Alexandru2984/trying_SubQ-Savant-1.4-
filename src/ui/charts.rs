@@ -84,6 +84,27 @@ pub enum ChartEvent {
     Reset,
 }
 
+/// Best-effort mapping from a persisted unit symbol to a display unit.
+///
+/// Unknown symbols (including milliseconds) stay [`Unit::Text`] so a value is
+/// never silently rescaled or mislabelled.
+pub fn unit_from_symbol(symbol: &str) -> Unit {
+    match symbol.to_ascii_lowercase().as_str() {
+        "percent" | "%" => Unit::Percent,
+        "celsius" | "°c" => Unit::Celsius,
+        "hz" | "hertz" => Unit::Hertz,
+        "w" | "watts" => Unit::Watts,
+        "v" | "volts" => Unit::Volts,
+        "a" | "amperes" => Unit::Amperes,
+        "rpm" => Unit::Rpm,
+        "bytes" | "b" => Unit::Bytes,
+        "bytes/s" | "b/s" => Unit::BytesPerSecond,
+        "j" | "joules" => Unit::Joules,
+        "s" | "seconds" => Unit::Seconds,
+        _ => Unit::Text,
+    }
+}
+
 /// Combined data range of all series, if there is any sample.
 pub fn data_range(series: &[ChartSeries]) -> Option<TimeRange> {
     let mut start = u64::MAX;
@@ -584,6 +605,18 @@ mod tests {
             gpui::rgb(0x63a9ff),
             Unit::Percent,
         )
+    }
+
+    #[test]
+    fn unit_symbols_map_without_rescaling() {
+        assert_eq!(unit_from_symbol("percent"), Unit::Percent);
+        assert_eq!(unit_from_symbol("%"), Unit::Percent);
+        assert_eq!(unit_from_symbol("°C"), Unit::Celsius);
+        assert_eq!(unit_from_symbol("Hz"), Unit::Hertz);
+        assert_eq!(unit_from_symbol("W"), Unit::Watts);
+        // Milliseconds are not seconds: the value stays raw.
+        assert_eq!(unit_from_symbol("ms"), Unit::Text);
+        assert_eq!(unit_from_symbol("unknown"), Unit::Text);
     }
 
     #[test]

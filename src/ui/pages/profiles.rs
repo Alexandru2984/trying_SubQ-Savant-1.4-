@@ -5,6 +5,7 @@ use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelu
 
 use crate::app::HardwareScopeApp;
 use crate::app::profiles::{ProfilesFilter, ProfilesState};
+use crate::ui::charts::{ChartSeries, interactive_chart, unit_from_symbol};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
@@ -403,6 +404,46 @@ impl HardwareScopeApp {
                         grid = grid.child(cell);
                     }
                     details = details.child(grid);
+                    // Bounded baseline-vs-current history: one point per
+                    // stored revision median, interactive like every chart.
+                    if let Some(selected) = self.profiles.selected_entry() {
+                        let chart_points: Vec<hardwarescope::history::SeriesPoint> = selected
+                            .trend
+                            .points
+                            .iter()
+                            .filter_map(|point| {
+                                point
+                                    .median
+                                    .map(|median| hardwarescope::history::SeriesPoint {
+                                        at_ms: point.at_ms,
+                                        value: Some(median),
+                                    })
+                            })
+                            .collect();
+                        if !chart_points.is_empty() {
+                            let entity = cx.entity();
+                            let on_event =
+                                move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {
+                                    entity.update(cx, |app, cx| {
+                                        app.handle_chart_event("profiles-detail", event);
+                                        cx.notify();
+                                    });
+                                };
+                            details = details.child(interactive_chart(
+                                theme,
+                                "profiles-detail-chart",
+                                vec![ChartSeries::new(
+                                    selected.key.metric_id.clone(),
+                                    chart_points,
+                                    theme.accent,
+                                    unit_from_symbol(&selected.key.unit),
+                                )],
+                                140.0,
+                                self.view.chart_state("profiles-detail"),
+                                on_event,
+                            ));
+                        }
+                    }
                     if let Some(comparison) = comparison
                         && !comparison.compatible
                     {

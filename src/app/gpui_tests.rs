@@ -408,6 +408,82 @@ async fn diagnostic_findings_can_be_recorded_as_incident_events(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn profile_and_comparison_workspaces_render_with_interactive_charts(cx: &mut TestAppContext) {
+    use crate::ui::charts::{ChartEvent, TimeRange};
+    use hardwarescope::profile::{
+        BehavioralProfile, PowerContext, ProfileKey, ProfileObservation, WorkloadContext,
+    };
+    use hardwarescope::trends::build_trend;
+
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let key = ProfileKey::new(
+        "cpu:package:0",
+        "cpu.temperature",
+        "celsius",
+        WorkloadContext::CpuHeavy,
+        PowerContext::Ac,
+    );
+    let observations = |base: f64, revision: u64| -> Vec<ProfileObservation> {
+        (0..60)
+            .map(|index| {
+                ProfileObservation::new(
+                    revision * 60_000 + index * 1_000,
+                    Some(base + (index % 5) as f64),
+                )
+            })
+            .collect()
+    };
+    let baseline = BehavioralProfile::build(key.clone(), &observations(50.0, 0), None);
+    let candidate = BehavioralProfile::build(key.clone(), &observations(80.0, 1), Some(&baseline));
+    let trend = build_trend(&key, &[baseline.clone(), candidate.clone()], None);
+    app.update(cx, |app, _| {
+        app.profiles.data.entries = vec![super::profiles::ProfileEntry {
+            key: key.clone(),
+            latest: candidate.clone(),
+            previous: Some(baseline.clone()),
+            trend,
+        }];
+        app.profiles.selected = Some(key.clone());
+        app.profiles.state = super::profiles::ProfilesState::Ready;
+        app.comparison.data.profiles = vec![super::comparison::ComparisonEntry {
+            key: key.clone(),
+            baseline: baseline.clone(),
+            candidate: candidate.clone(),
+            comparison: baseline.compare(&candidate),
+        }];
+        app.comparison.selected = Some(key.clone());
+        app.comparison.state = super::comparison::ComparisonState::Ready;
+    });
+
+    click(cx, "nav-PRF");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Profiles);
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        app.handle_chart_event(
+            "profiles-detail",
+            ChartEvent::ZoomIn {
+                full: TimeRange::new(0, 120_000),
+            },
+        );
+        assert!(app.view.chart_state("profiles-detail").zoom.is_some());
+    });
+
+    click(cx, "nav-CMP");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Comparison);
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        app.handle_chart_event(
+            "comparison-detail",
+            ChartEvent::ZoomIn {
+                full: TimeRange::new(0, 120_000),
+            },
+        );
+        assert!(app.view.chart_state("comparison-detail").zoom.is_some());
+    });
+}
+
+#[gpui::test]
 async fn firmware_navigation_opens_workspace(cx: &mut TestAppContext) {
     let settings = Settings::default();
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));

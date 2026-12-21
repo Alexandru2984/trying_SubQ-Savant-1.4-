@@ -5,6 +5,7 @@ use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelu
 
 use crate::app::HardwareScopeApp;
 use crate::app::comparison::{ComparisonState, ComparisonView};
+use crate::ui::charts::{ChartSeries, interactive_chart, unit_from_symbol};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
@@ -381,6 +382,46 @@ impl HardwareScopeApp {
                                     .child(SharedString::from(value)),
                             ),
                     );
+                }
+                // Baseline vs candidate medians, bounded to two points.
+                if let (Some(baseline), Some(candidate)) = (
+                    entry.baseline.summary.median,
+                    entry.candidate.summary.median,
+                ) {
+                    let baseline_at = entry
+                        .baseline
+                        .created_at_ms
+                        .min(entry.candidate.created_at_ms.saturating_sub(1));
+                    let points = vec![
+                        hardwarescope::history::SeriesPoint {
+                            at_ms: baseline_at,
+                            value: Some(baseline),
+                        },
+                        hardwarescope::history::SeriesPoint {
+                            at_ms: entry.candidate.created_at_ms.max(baseline_at + 1),
+                            value: Some(candidate),
+                        },
+                    ];
+                    let entity = cx.entity();
+                    let on_event = move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {
+                        entity.update(cx, |app, cx| {
+                            app.handle_chart_event("comparison-detail", event);
+                            cx.notify();
+                        });
+                    };
+                    grid = grid.child(interactive_chart(
+                        theme,
+                        "comparison-detail-chart",
+                        vec![ChartSeries::new(
+                            entry.key.metric_id.clone(),
+                            points,
+                            theme.accent,
+                            unit_from_symbol(&entry.key.unit),
+                        )],
+                        120.0,
+                        self.view.chart_state("comparison-detail"),
+                        on_event,
+                    ));
                 }
                 grid
             }

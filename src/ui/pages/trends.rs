@@ -3,33 +3,13 @@
 
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
-use hardwarescope::model::Unit;
 use hardwarescope::trends::{TrendDirection, TrendState};
 
 use crate::app::HardwareScopeApp;
 use crate::app::trends::TrendsState;
-use crate::ui::charts::{ChartSeries, interactive_chart};
+use crate::ui::charts::{ChartSeries, interactive_chart, unit_from_symbol};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
-
-fn chart_unit(unit: &str) -> Unit {
-    match unit.to_ascii_lowercase().as_str() {
-        "percent" | "%" => Unit::Percent,
-        "celsius" | "°c" => Unit::Celsius,
-        "hz" | "hertz" => Unit::Hertz,
-        "w" | "watts" => Unit::Watts,
-        "v" | "volts" => Unit::Volts,
-        "a" | "amperes" => Unit::Amperes,
-        "rpm" => Unit::Rpm,
-        "bytes" | "b" => Unit::Bytes,
-        "bytes/s" | "b/s" => Unit::BytesPerSecond,
-        "j" | "joules" => Unit::Joules,
-        "s" | "seconds" => Unit::Seconds,
-        // Milliseconds and unknown units stay raw: converting them would
-        // mislabel the values.
-        _ => Unit::Text,
-    }
-}
 
 fn next_state(current: Option<TrendState>) -> Option<TrendState> {
     const ORDER: [TrendState; 4] = [
@@ -308,7 +288,7 @@ impl HardwareScopeApp {
                         entry.key.metric_id.clone(),
                         points,
                         theme.accent,
-                        chart_unit(&entry.key.unit),
+                        unit_from_symbol(&entry.key.unit),
                     );
                     let entity = cx.entity();
                     let on_event = move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {

@@ -11,6 +11,7 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Interactive baseline-vs-current charts in the Behavioral Profiles and Comparison workspaces, using the shared chart-state machinery and a unit-symbol mapping that never rescales unknown units.
 - Bounded diagnostic metadata in FirmwareScope exchange documents via the contract's optional-extension mechanism: a `diagnosticContext` payload object (rule id/version, component, interval, category, severity, confidence, candidate summary, evidence counts, limitations; at most 16 findings and 16 abstentions) plus the optional capability `hardwarescope.diagnostics.metadata.v1`. No mandatory schema change.
 - Category-specific behavioral profile matrix test covering GPU, memory, storage, battery, thermal and power metrics.
 - Three additional evidence-driven rules: CPU frequency reduction (gated on utilization and always stating that frequency alone does not prove throttling), GPU utilization shift (informational), and power consumption increase under the same context. Each declares prerequisites and abstains when they are missing.
