@@ -112,6 +112,27 @@ Full suite: `passed=975 failed=0 ignored=2`.
 - Run `50838611127` (`391f452`): dispatched, in progress at checkpoint time;
   its conclusion must be read from GitHub and is not assumed.
 
+## Final 1.2.0-dev qualification evidence
+
+- Endurance (release, explicit `--ignored`): `cycles=2000 elapsed_s=10.29
+  rss_delta_bytes=2121728 db_bytes=2588672 findings_seen=1801`; the loop covers
+  profile build/persist, diagnosis, trends and timeline assembly.
+- Distribution: `dist/hardwarescope-1.2.0-dev-linux-x86_64.tar.gz`, 25,829,136
+  bytes, SHA-256 `74d9a59afdd636f4535b4cb0680bd364297efab21db40c941ba796ca0cdf03cd`;
+  extraction, three version reports and inner checksums verified; archive
+  creation reproducible from the same binaries.
+- CI: run `50855732441` dispatched for `d856beb` (queued at checkpoint time;
+  conclusion not assumed). Earlier runs `50831557472` and `50833226128`
+  succeeded on older commits.
+
+## Remaining integration gaps
+
+- Energy/thermal measurements are not yet correlated with stored incidents and
+  evidence bundles beyond the existing diagnostic sections.
+- Fleet views do not summarize energy capabilities.
+- Numerical evaluation is a local dataset (12/12 cases), not physical
+  calibration.
+
 ## Next actionable step
 
 Phase C: connect real read-only power/energy sources to `Measurement`
