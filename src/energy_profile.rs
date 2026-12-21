@@ -493,6 +493,45 @@ pub fn runtime_estimate(
     })
 }
 
+/// One observed external-power transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerSourceTransition {
+    pub at_ms: u64,
+    /// `true` = external power present, `false` = absent, `None` = unknown.
+    pub previous: Option<bool>,
+    pub current: Option<bool>,
+}
+
+/// Detect external-power transitions from timestamped battery samples.
+///
+/// A change from unknown to known is reported as a transition too, with the
+/// unknown side explicit. Unchanged and duplicate timestamps produce nothing.
+/// The output is bounded.
+pub fn power_source_transitions(samples: &[(u64, BatterySample)]) -> Vec<PowerSourceTransition> {
+    let mut ordered = samples.to_vec();
+    ordered.sort_by_key(|(at, _)| *at);
+    ordered.dedup_by_key(|(at, _)| *at);
+    let mut transitions = Vec::new();
+    let mut previous: Option<Option<bool>> = None;
+    for (at, sample) in ordered {
+        let current = sample.ac_online;
+        if let Some(previous) = previous
+            && previous != current
+        {
+            transitions.push(PowerSourceTransition {
+                at_ms: at,
+                previous,
+                current,
+            });
+            if transitions.len() >= 1_000 {
+                break;
+            }
+        }
+        previous = Some(current);
+    }
+    transitions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,5 +731,40 @@ mod tests {
             runtime_estimate(Some(10.0), &[0.0, 0.0, 0.0, 0.0, 0.0]),
             Err(RuntimeRefusal::TooFewPowerSamples)
         );
+    }
+
+    #[test]
+    fn power_source_transitions_are_explicit_and_bounded() {
+        let battery = |ac: Option<bool>| BatterySample {
+            name: "BAT0".into(),
+            ac_online: ac,
+            ..Default::default()
+        };
+        let samples = vec![
+            (3_000, battery(Some(true))),
+            (1_000, battery(Some(false))),
+            (2_000, battery(None)),
+            (4_000, battery(Some(true))),
+            (5_000, battery(Some(true))),
+        ];
+        let transitions = power_source_transitions(&samples);
+        assert_eq!(transitions.len(), 2);
+        assert_eq!(
+            (
+                transitions[0].at_ms,
+                transitions[0].previous,
+                transitions[0].current
+            ),
+            (2_000, Some(false), None)
+        );
+        assert_eq!(
+            (
+                transitions[1].at_ms,
+                transitions[1].previous,
+                transitions[1].current
+            ),
+            (3_000, None, Some(true))
+        );
+        assert!(power_source_transitions(&[]).is_empty());
     }
 }
