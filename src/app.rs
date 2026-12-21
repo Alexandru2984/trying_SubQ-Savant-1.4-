@@ -30,8 +30,8 @@ use hardwarescope::config::{
 };
 use hardwarescope::diagnostics::{DiagnosticEngine, DiagnosticInput};
 use hardwarescope::evidence::{
-    BundlePrivacy, EvidenceBundle, EvidencePayload, EvidencePoint, EvidenceSeries,
-    InventoryEvidence,
+    BundlePrivacy, DiagnosticEvidence, EvidenceBundle, EvidencePayload, EvidencePoint,
+    EvidenceSeries, InventoryEvidence,
 };
 use hardwarescope::export;
 use hardwarescope::history::{MetricHistory, Stats};
@@ -1959,6 +1959,24 @@ impl HardwareScopeApp {
             .as_ref()
             .and_then(|storage| storage.hypotheses(Some(&incident.id), 200).ok())
             .unwrap_or_default();
+        let diagnostic_profiles: Vec<_> = self
+            .profiles
+            .data
+            .entries
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .previous
+                    .clone()
+                    .into_iter()
+                    .chain(std::iter::once(entry.latest.clone()))
+            })
+            .collect();
+        let diagnostic_report = hardwarescope::diagnosis::evaluate(
+            &hardwarescope::diagnosis::EvidenceInput::new(&self.snapshot, &diagnostic_profiles),
+        );
+        let diagnostics = (!diagnostic_report.findings.is_empty())
+            .then(|| DiagnosticEvidence::from_report(&diagnostic_report));
         let payload = EvidencePayload {
             inventory: Some(InventoryEvidence::from_inventory(&self.inventory)),
             sensors: Vec::new(),
@@ -1975,6 +1993,7 @@ impl HardwareScopeApp {
             ],
             provenance,
             firmware,
+            diagnostics,
             hypotheses,
         };
         let bundle = match EvidenceBundle::new(

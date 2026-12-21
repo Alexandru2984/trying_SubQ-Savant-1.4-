@@ -126,6 +126,111 @@ pub fn data_freshness(
     (label, state)
 }
 
+/// Qualitative summary of a host's state, derived only from collector data
+/// HardwareScope already receives. It is not a hardware health score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostDiagnosticLevel {
+    Healthy,
+    Attention,
+    Unknown,
+}
+
+impl HostDiagnosticLevel {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Attention => "attention",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Bounded local diagnostic summary with explicit reasons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostDiagnosticSummary {
+    pub level: HostDiagnosticLevel,
+    pub reasons: Vec<String>,
+}
+
+/// Summarize availability, telemetry freshness and collector-reported counts.
+///
+/// Every reason is derived from already authorized data; no new remote
+/// information is collected and no arbitrary health score is invented.
+pub fn host_diagnostic_summary(
+    availability: hardwarescope::fleet::storage::AgentAvailability,
+    last_telemetry_ms: Option<u64>,
+    open_alerts: u64,
+    failed_services: u64,
+    now_ms: u64,
+    stale_after_ms: u64,
+) -> HostDiagnosticSummary {
+    use hardwarescope::fleet::storage::AgentAvailability;
+
+    let mut reasons = Vec::new();
+    let mut attention = false;
+    match availability {
+        AgentAvailability::Online => {}
+        AgentAvailability::Delayed => {
+            reasons.push("agent contact delayed".to_string());
+            attention = true;
+        }
+        AgentAvailability::TemporarilyDisconnected => {
+            reasons.push("agent temporarily disconnected".to_string());
+            attention = true;
+        }
+        AgentAvailability::Unreachable => {
+            reasons.push("agent unreachable".to_string());
+            attention = true;
+        }
+        AgentAvailability::Unknown => {
+            reasons.push("no authenticated contact yet".to_string());
+            return HostDiagnosticSummary {
+                level: HostDiagnosticLevel::Unknown,
+                reasons,
+            };
+        }
+        AgentAvailability::Disabled => {
+            reasons.push("host disabled".to_string());
+            attention = true;
+        }
+        AgentAvailability::Revoked => {
+            reasons.push("host revoked".to_string());
+            attention = true;
+        }
+    }
+    if open_alerts > 0 {
+        reasons.push(format!("{open_alerts} open alert(s)"));
+        attention = true;
+    }
+    if failed_services > 0 {
+        reasons.push(format!("{failed_services} failed service(s)"));
+        attention = true;
+    }
+    let (age, freshness) = data_freshness(now_ms, last_telemetry_ms, stale_after_ms);
+    match freshness {
+        DataFreshness::Never => {
+            reasons.push("no telemetry yet".to_string());
+            attention = true;
+        }
+        DataFreshness::Stale => {
+            reasons.push(format!("telemetry {age}"));
+            attention = true;
+        }
+        DataFreshness::Fresh => {}
+    }
+    if !attention {
+        reasons.push("recent contact and telemetry, no open alerts".to_string());
+    }
+    HostDiagnosticSummary {
+        level: if attention {
+            HostDiagnosticLevel::Attention
+        } else {
+            HostDiagnosticLevel::Healthy
+        },
+        reasons,
+    }
+}
+
 /// Human-readable lifecycle progress derived only from stored timestamps.
 /// Fine-grained workload progress is not reported by the agent.
 pub fn benchmark_progress(
@@ -1481,6 +1586,42 @@ mod tests {
             data_freshness(10_000, Some(20_000), 60_000),
             ("0 ms ago".into(), DataFreshness::Fresh)
         );
+    }
+
+    #[test]
+    fn host_diagnostic_summary_is_qualitative_and_reasoned() {
+        use hardwarescope::fleet::storage::AgentAvailability;
+
+        let healthy =
+            host_diagnostic_summary(AgentAvailability::Online, Some(9_000), 0, 0, 10_000, 60_000);
+        assert_eq!(healthy.level, HostDiagnosticLevel::Healthy);
+        assert_eq!(healthy.reasons.len(), 1);
+
+        let stale = host_diagnostic_summary(
+            AgentAvailability::Online,
+            Some(1_000),
+            0,
+            0,
+            100_000,
+            60_000,
+        );
+        assert_eq!(stale.level, HostDiagnosticLevel::Attention);
+        assert!(
+            stale
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("telemetry"))
+        );
+
+        let unreachable =
+            host_diagnostic_summary(AgentAvailability::Unreachable, None, 2, 1, 100_000, 60_000);
+        assert_eq!(unreachable.level, HostDiagnosticLevel::Attention);
+        assert!(unreachable.reasons.len() >= 4);
+
+        let unknown =
+            host_diagnostic_summary(AgentAvailability::Unknown, None, 0, 0, 100_000, 60_000);
+        assert_eq!(unknown.level, HostDiagnosticLevel::Unknown);
+        assert_eq!(unknown.reasons, vec!["no authenticated contact yet"]);
     }
 
     #[test]

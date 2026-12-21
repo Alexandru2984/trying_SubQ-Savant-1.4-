@@ -12,7 +12,7 @@ Development branch: `development/1.1.0`. `main` is preserved.
 | C | Explainable diagnostic engine | Implemented (core) | Deterministic rules with prerequisites, evidence/contradiction/missing evidence, abstention, confidence rationale; CLI integration |
 | D | Longitudinal trends and comparison | Implemented (core) | Trend states, persistence detection, configuration association, benchmark repeatability and bounded queries |
 | E | Native GPUI workspaces | Implemented (core) | All five requested areas exist natively: Diagnostics (live + evidence-based findings), Hardware Topology, Behavioral Profiles, Health Trends and Comparison, each with explicit unavailable-data states; physical accessibility acceptance remains external |
-| F | Integration and evaluation | In progress | Versioned synthetic dataset with event-level precision/recall/abstention/latency and a bounded aligned diagnostic timeline implemented; recording/incident/evidence/fleet/firmware integration remains |
+| F | Integration and evaluation | Implemented (core) | Versioned synthetic dataset with measured event-level metrics, aligned timeline, optional diagnostic evidence-bundle section, incident event conversion, fleet diagnostic summary and FirmwareScope conformance re-verified; deeper UI wiring of incident insertion remains |
 | G | Performance, qualification and packaging | Implemented (core) | Startup, GPUI state-load, fleet-summary, evaluation and 10.3 s intelligence endurance measurements recorded; full gate passed; `dist/hardwarescope-1.1.0-dev-linux-x86_64.tar.gz` produced with adjacent SHA-256 |
 
 ## Phase A evidence (current)

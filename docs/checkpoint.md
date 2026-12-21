@@ -93,7 +93,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=926 failed=0 ignored=2
+  passed=929 failed=0 ignored=2
 ```
 
 ## System events and diagnostic timeline (core implemented)
@@ -115,6 +115,23 @@ cargo test --locked
   timestamps, deterministic ids and duplicate removal, monotonic contradiction,
   merged timeline counts and ordering, range filtering, and boot-event
   determinism; plus an end-to-end CLI test.
+
+## Integration with existing evidence (core implemented)
+
+- Evidence bundles: optional `diagnostics` payload section with bounded findings,
+  abstentions, synthetic evaluation summary and limitations; hashed separately,
+  validated on import, privacy-sanitized and rendered in text/HTML. Old bundles
+  without the section still validate.
+- Incidents: `IncidentEvent::from_evidence_diagnosis` converts a finding into a
+  derived `Diagnostic` event with candidate summary and supporting/contradicting/
+  missing evidence; nothing is stored unless the caller inserts it.
+- Fleet: read-only host detail shows a qualitative local diagnostic summary
+  derived only from already-authorized collector data (availability, telemetry
+  freshness, open alerts, failed services), with explicit reasons and no
+  invented health score.
+- Benchmarks and configuration changes already feed the diagnostic timeline.
+- FirmwareScope contract re-verified: 80/80 canonical vectors and 32/32
+  document cases.
 
 ## Phase G (in progress) — performance and endurance
 

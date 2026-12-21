@@ -255,6 +255,8 @@ pub struct EvidencePayload {
     pub provenance: Vec<BundleProvenance>,
     /// Optional firmware/hardware identity metadata. Older bundles omit it.
     pub firmware: Option<FirmwareEvidence>,
+    /// Optional explainable diagnostic evidence. Older bundles omit it.
+    pub diagnostics: Option<DiagnosticEvidence>,
     /// Analyst hypotheses and their cross-domain evidence links.
     pub hypotheses: Vec<crate::hypothesis::Hypothesis>,
 }
@@ -337,6 +339,214 @@ impl From<&crate::firmware::ImportedFirmwareDocument> for FirmwareEvidenceImport
             firmware_version: document.firmware_version.clone(),
             firmware_revision: document.firmware_revision.clone(),
         }
+    }
+}
+
+/// Maximum diagnostic findings kept in one evidence bundle.
+pub const MAX_DIAGNOSTIC_FINDINGS: usize = 64;
+/// Maximum diagnostic abstentions kept in one evidence bundle.
+pub const MAX_DIAGNOSTIC_ABSTENTIONS: usize = 64;
+
+/// One explainable diagnostic finding in portable form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticFindingEvidence {
+    pub rule_id: String,
+    pub rule_version: u32,
+    pub component: String,
+    pub interval_start_ms: u64,
+    pub interval_end_ms: u64,
+    pub category: String,
+    pub severity: String,
+    pub candidate_summary: String,
+    pub confidence: String,
+    pub supporting: Vec<String>,
+    pub contradicting: Vec<String>,
+    pub missing: Vec<String>,
+    pub limitations: Vec<String>,
+}
+
+/// One explicit abstention in portable form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticAbstentionEvidence {
+    pub rule_id: String,
+    pub rationale: String,
+    pub missing: Vec<String>,
+}
+
+/// Synthetic evaluation summary. It is never real-hardware validation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticEvaluationEvidence {
+    pub dataset_version: u32,
+    pub engine_version: u32,
+    pub scenarios: usize,
+    pub true_positives: usize,
+    pub false_positives: usize,
+    pub true_negatives: usize,
+    pub false_negatives: usize,
+    pub abstentions: usize,
+    pub precision: f64,
+    pub recall: f64,
+    pub mean_detection_latency_ms: Option<u64>,
+    pub max_detection_latency_ms: Option<u64>,
+}
+
+impl DiagnosticEvaluationEvidence {
+    pub fn from_report(report: &crate::evaluation::EvaluationReport) -> Self {
+        Self {
+            dataset_version: report.dataset_version,
+            engine_version: report.engine_version,
+            scenarios: report.scenarios,
+            true_positives: report.true_positives,
+            false_positives: report.false_positives,
+            true_negatives: report.true_negatives,
+            false_negatives: report.false_negatives,
+            abstentions: report.abstentions,
+            precision: report.precision,
+            recall: report.recall,
+            mean_detection_latency_ms: report.mean_detection_latency_ms,
+            max_detection_latency_ms: report.max_detection_latency_ms,
+        }
+    }
+}
+
+/// Optional diagnostic section of an evidence bundle.
+///
+/// Metadata and summaries only: no raw telemetry, command lines or secrets.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagnosticEvidence {
+    pub engine_version: u32,
+    pub findings: Vec<DiagnosticFindingEvidence>,
+    pub abstentions: Vec<DiagnosticAbstentionEvidence>,
+    pub evaluation: Option<DiagnosticEvaluationEvidence>,
+    pub limitations: Vec<String>,
+}
+
+impl DiagnosticEvidence {
+    pub fn from_report(report: &crate::diagnosis::DiagnosticReport) -> Self {
+        let findings = report
+            .findings
+            .iter()
+            .take(MAX_DIAGNOSTIC_FINDINGS)
+            .map(|finding| DiagnosticFindingEvidence {
+                rule_id: finding.rule_id.clone(),
+                rule_version: finding.rule_version,
+                component: finding.component.clone(),
+                interval_start_ms: finding.interval_start_ms,
+                interval_end_ms: finding.interval_end_ms,
+                category: finding.category.slug().to_string(),
+                severity: format!("{:?}", finding.severity).to_ascii_lowercase(),
+                candidate_summary: finding.candidate.summary.clone(),
+                confidence: finding.confidence.level.slug().to_string(),
+                supporting: finding
+                    .supporting
+                    .iter()
+                    .take(16)
+                    .map(|item| format!("{} ({})", item.reference, item.note))
+                    .collect(),
+                contradicting: finding
+                    .contradicting
+                    .iter()
+                    .take(16)
+                    .map(|item| format!("{} ({})", item.reference, item.note))
+                    .collect(),
+                missing: finding
+                    .missing
+                    .iter()
+                    .take(16)
+                    .map(|item| format!("{} ({})", item.reference, item.note))
+                    .collect(),
+                limitations: finding.limitations.iter().take(8).cloned().collect(),
+            })
+            .collect();
+        let abstentions = report
+            .abstentions
+            .iter()
+            .take(MAX_DIAGNOSTIC_ABSTENTIONS)
+            .map(|abstention| DiagnosticAbstentionEvidence {
+                rule_id: abstention.rule_id.clone(),
+                rationale: abstention.rationale.clone(),
+                missing: abstention
+                    .missing
+                    .iter()
+                    .take(16)
+                    .map(|item| format!("{} ({})", item.reference, item.note))
+                    .collect(),
+            })
+            .collect();
+        Self {
+            engine_version: report.engine_version,
+            findings,
+            abstentions,
+            evaluation: None,
+            limitations: vec![
+                "A statistical finding is not a confirmed hardware failure".to_string(),
+            ],
+        }
+    }
+
+    pub fn with_evaluation(mut self, report: &crate::evaluation::EvaluationReport) -> Self {
+        self.evaluation = Some(DiagnosticEvaluationEvidence::from_report(report));
+        self
+    }
+
+    /// Bounded structural validation of an untrusted bundle section.
+    pub fn validate(&self) -> Result<(), EvidenceError> {
+        if self.findings.len() > MAX_DIAGNOSTIC_FINDINGS {
+            return Err(EvidenceError::Invalid(
+                "too many diagnostic findings".into(),
+            ));
+        }
+        if self.abstentions.len() > MAX_DIAGNOSTIC_ABSTENTIONS {
+            return Err(EvidenceError::Invalid(
+                "too many diagnostic abstentions".into(),
+            ));
+        }
+        for finding in &self.findings {
+            for text in [
+                &finding.rule_id,
+                &finding.component,
+                &finding.candidate_summary,
+            ] {
+                validate_text("diagnostic finding", text)?;
+            }
+            for text in finding
+                .supporting
+                .iter()
+                .chain(&finding.contradicting)
+                .chain(&finding.missing)
+                .chain(&finding.limitations)
+            {
+                validate_text("diagnostic evidence", text)?;
+            }
+        }
+        for abstention in &self.abstentions {
+            validate_text("diagnostic rule", &abstention.rule_id)?;
+            validate_text("diagnostic rationale", &abstention.rationale)?;
+            for text in &abstention.missing {
+                validate_text("diagnostic missing evidence", text)?;
+            }
+        }
+        if let Some(evaluation) = &self.evaluation {
+            if !(0.0..=1.0).contains(&evaluation.precision)
+                || !(0.0..=1.0).contains(&evaluation.recall)
+            {
+                return Err(EvidenceError::Invalid(
+                    "diagnostic evaluation metrics must be in 0..=1".into(),
+                ));
+            }
+            if evaluation.true_positives + evaluation.false_positives > evaluation.scenarios
+                || evaluation.true_positives + evaluation.false_negatives > evaluation.scenarios
+            {
+                return Err(EvidenceError::Invalid(
+                    "diagnostic evaluation counts exceed the scenario count".into(),
+                ));
+            }
+        }
+        for limitation in &self.limitations {
+            validate_text("diagnostic limitation", limitation)?;
+        }
+        Ok(())
     }
 }
 
@@ -505,6 +715,12 @@ impl EvidencePayload {
                 include(revision.last_observed_ms);
             }
         }
+        if let Some(diagnostics) = &self.diagnostics {
+            for finding in &diagnostics.findings {
+                include(finding.interval_start_ms);
+                include(finding.interval_end_ms);
+            }
+        }
         for hypothesis in &self.hypotheses {
             include(hypothesis.created_at_ms);
             include(hypothesis.updated_at_ms);
@@ -632,9 +848,36 @@ impl EvidencePayload {
                 redact(&mut link.note);
             }
         }
+        if let Some(diagnostics) = &mut self.diagnostics {
+            for finding in &mut diagnostics.findings {
+                redact(&mut finding.component);
+                redact(&mut finding.candidate_summary);
+                for text in finding
+                    .supporting
+                    .iter_mut()
+                    .chain(&mut finding.contradicting)
+                    .chain(&mut finding.missing)
+                    .chain(&mut finding.limitations)
+                {
+                    redact(text);
+                }
+            }
+            for abstention in &mut diagnostics.abstentions {
+                redact(&mut abstention.rationale);
+                for text in &mut abstention.missing {
+                    redact(text);
+                }
+            }
+            for limitation in &mut diagnostics.limitations {
+                redact(limitation);
+            }
+        }
     }
 
     fn validate(&self) -> Result<(), EvidenceError> {
+        if let Some(diagnostics) = &self.diagnostics {
+            diagnostics.validate()?;
+        }
         if self.series.len() > MAX_SERIES {
             return Err(EvidenceError::Invalid("too many series".to_string()));
         }
@@ -1321,6 +1564,50 @@ impl EvidenceBundle {
                 diagnosis.id, diagnosis.classification
             );
         }
+        if let Some(diagnostics) = &self.payload.diagnostics {
+            let _ = writeln!(output, "\n== Diagnostic evidence ==");
+            let _ = writeln!(
+                output,
+                "engine v{} · {} finding(s) · {} abstention(s)",
+                diagnostics.engine_version,
+                diagnostics.findings.len(),
+                diagnostics.abstentions.len()
+            );
+            for finding in &diagnostics.findings {
+                let _ = writeln!(
+                    output,
+                    "{} · {} · {} · confidence {} · {}",
+                    finding.rule_id,
+                    finding.component,
+                    finding.category,
+                    finding.confidence,
+                    finding.candidate_summary
+                );
+                for limitation in &finding.limitations {
+                    let _ = writeln!(output, "  limitation: {limitation}");
+                }
+            }
+            for abstention in &diagnostics.abstentions {
+                let _ = writeln!(
+                    output,
+                    "abstained {} · {}",
+                    abstention.rule_id, abstention.rationale
+                );
+            }
+            if let Some(evaluation) = &diagnostics.evaluation {
+                let _ = writeln!(
+                    output,
+                    "synthetic evaluation: dataset v{} · precision {:.3} · recall {:.3} · tp {} fp {} tn {} fn {}",
+                    evaluation.dataset_version,
+                    evaluation.precision,
+                    evaluation.recall,
+                    evaluation.true_positives,
+                    evaluation.false_positives,
+                    evaluation.true_negatives,
+                    evaluation.false_negatives
+                );
+            }
+        }
         if let Some(firmware) = &self.payload.firmware {
             let _ = writeln!(output, "\n== Firmware and platform metadata ==");
             for observation in &firmware.observations {
@@ -1435,6 +1722,32 @@ impl EvidenceBundle {
                     "<p><strong>{}</strong> · {}</p>",
                     escape_html(&diagnosis.title_key),
                     escape_html(diagnosis.classification.label_key())
+                ));
+            }
+            rows.push_str("</section>");
+        }
+        if let Some(diagnostics) = &self.payload.diagnostics {
+            rows.push_str("<section><h2>Diagnostic evidence</h2>");
+            rows.push_str(&format!(
+                "<p>engine v{} · {} finding(s) · {} abstention(s)</p>",
+                diagnostics.engine_version,
+                diagnostics.findings.len(),
+                diagnostics.abstentions.len()
+            ));
+            for finding in &diagnostics.findings {
+                rows.push_str(&format!(
+                    "<p><span class=mono>{}</span> · {} · {} · confidence {}</p><p>{}</p>",
+                    escape_html(&finding.rule_id),
+                    escape_html(&finding.component),
+                    escape_html(&finding.category),
+                    escape_html(&finding.confidence),
+                    escape_html(&finding.candidate_summary)
+                ));
+            }
+            if let Some(evaluation) = &diagnostics.evaluation {
+                rows.push_str(&format!(
+                    "<p class=mono>synthetic evaluation v{} · precision {:.3} · recall {:.3}</p>",
+                    evaluation.dataset_version, evaluation.precision, evaluation.recall
                 ));
             }
             rows.push_str("</section>");
@@ -1641,6 +1954,9 @@ fn section_hashes(payload: &EvidencePayload) -> Result<BTreeMap<String, String>,
     // created before it existed still validate against their manifest.
     if payload.firmware.is_some() {
         sections.push(("firmware", serde_json::to_vec(&payload.firmware)?));
+    }
+    if payload.diagnostics.is_some() {
+        sections.push(("diagnostics", serde_json::to_vec(&payload.diagnostics)?));
     }
     if !payload.hypotheses.is_empty() {
         sections.push(("hypotheses", serde_json::to_vec(&payload.hypotheses)?));
@@ -1901,6 +2217,63 @@ mod tests {
         // remains valid (backward compatibility).
         let legacy = bundle();
         assert!(!legacy.manifest.section_hashes.contains_key("firmware"));
+        legacy.validate().unwrap();
+    }
+
+    #[test]
+    fn diagnostic_section_round_trips_and_is_tamper_evident() {
+        use crate::diagnosis::{self, EvidenceInput};
+        use crate::model::snapshot::{MemorySample, Snapshot};
+
+        let snapshot = Snapshot {
+            sampled_at_ms: 5_000,
+            memory: MemorySample {
+                total_bytes: 100,
+                used_bytes: Some(95),
+                pressure_some_avg10: Some(25.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = diagnosis::evaluate(&EvidenceInput::new(&snapshot, &[]));
+        assert!(!report.findings.is_empty());
+        let diagnostics = DiagnosticEvidence::from_report(&report)
+            .with_evaluation(&crate::evaluation::evaluate_dataset());
+        let payload = EvidencePayload {
+            diagnostics: Some(diagnostics),
+            ..EvidencePayload::default()
+        };
+        let diagnostic_bundle =
+            EvidenceBundle::new(payload, 256 * 1024, "1.1.0-dev", BundlePrivacy::default())
+                .unwrap();
+        assert!(
+            diagnostic_bundle
+                .manifest
+                .section_hashes
+                .contains_key("diagnostics")
+        );
+        let bytes = diagnostic_bundle.to_bytes().unwrap();
+        let imported = EvidenceBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(imported, diagnostic_bundle);
+        assert!(
+            diagnostic_bundle
+                .render_text()
+                .contains("Diagnostic evidence")
+        );
+        assert!(
+            diagnostic_bundle
+                .render_html()
+                .contains("Diagnostic evidence")
+        );
+
+        let mut tampered = diagnostic_bundle;
+        tampered.payload.diagnostics.as_mut().unwrap().findings[0].candidate_summary =
+            "evil".into();
+        assert!(tampered.validate().is_err());
+
+        // A bundle without the optional section keeps its original hashes.
+        let legacy = bundle();
+        assert!(!legacy.manifest.section_hashes.contains_key("diagnostics"));
         legacy.validate().unwrap();
     }
 

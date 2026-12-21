@@ -252,6 +252,21 @@ impl HardwareScopeApp {
                     host.availability.as_str().to_string(),
                     false,
                 ),
+                (
+                    "Local diagnostics",
+                    {
+                        let summary = crate::app::fleet::host_diagnostic_summary(
+                            host.availability,
+                            host.host.last_telemetry_ms,
+                            host.open_alerts,
+                            host.failed_services,
+                            now_ms,
+                            60_000,
+                        );
+                        format!("{}: {}", summary.level.slug(), summary.reasons.join("; "))
+                    },
+                    false,
+                ),
                 ("Group", host.host.group.clone(), false),
                 ("Environment", host.host.environment.clone(), false),
                 ("Role", host.host.role.clone(), false),

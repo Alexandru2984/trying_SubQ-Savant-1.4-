@@ -11,6 +11,15 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Optional diagnostic section in evidence bundles (`DiagnosticEvidence`):
+  bounded findings, abstentions, synthetic evaluation summary and limitations,
+  hashed as their own section, validated on import, privacy-sanitized and
+  rendered in text/HTML. Pre-existing bundles remain valid.
+- Incident conversion for diagnostic findings
+  (`IncidentEvent::from_evidence_diagnosis`) with supporting, contradicting and
+  missing evidence; insertion stays an explicit caller action.
+- Qualitative local diagnostic summary in the read-only fleet host detail,
+  derived only from already-authorized data and without a health score.
 - Intelligence-layer endurance profile (`tests/intelligence_endurance.rs`,
   ignored by default): 2,000 paced cycles exercising profile build and
   persistence, diagnosis, trends and timeline assembly with measured RSS and

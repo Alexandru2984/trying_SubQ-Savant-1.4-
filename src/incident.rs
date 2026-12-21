@@ -411,6 +411,64 @@ impl IncidentEvent {
         self
     }
 
+    /// Convert an evidence-driven diagnostic finding into an incident event.
+    ///
+    /// Additive only: nothing is stored unless the caller inserts it. The
+    /// event carries the rule id, candidate summary and the finding's
+    /// supporting, contradicting and missing evidence. It is a derived
+    /// observation, never a confirmed hardware defect.
+    pub fn from_evidence_diagnosis(finding: &crate::diagnosis::EvidenceDiagnosis) -> Self {
+        let at_ms = finding.interval_end_ms;
+        let severity = match finding.severity {
+            crate::diagnostics::DiagnosticSeverity::Info => IncidentSeverity::Info,
+            crate::diagnostics::DiagnosticSeverity::Warning => IncidentSeverity::Warning,
+            crate::diagnostics::DiagnosticSeverity::Critical => IncidentSeverity::Critical,
+        };
+        let mut event = Self::new(
+            at_ms,
+            EventCategory::Diagnostic,
+            severity,
+            finding.rule_id.clone(),
+            Provenance::live("diagnosis"),
+        )
+        .with_component(finding.component.clone())
+        .with_summary(finding.candidate.summary.clone())
+        .with_duration(
+            finding
+                .interval_end_ms
+                .saturating_sub(finding.interval_start_ms),
+        );
+        for item in &finding.supporting {
+            event = event.with_evidence(Evidence::new(
+                EvidenceClass::StatisticalAnomaly,
+                at_ms,
+                item.source.clone(),
+                format!(
+                    "{}: {}",
+                    item.reference,
+                    item.observed.as_deref().unwrap_or("unavailable")
+                ),
+            ));
+        }
+        for item in &finding.contradicting {
+            event = event.with_evidence(Evidence::new(
+                EvidenceClass::InsufficientEvidence,
+                at_ms,
+                item.source.clone(),
+                format!("contradicting {}: {}", item.reference, item.note),
+            ));
+        }
+        for item in &finding.missing {
+            event = event.with_evidence(Evidence::new(
+                EvidenceClass::InsufficientEvidence,
+                at_ms,
+                item.source.clone(),
+                format!("missing {}: {}", item.reference, item.note),
+            ));
+        }
+        event
+    }
+
     /// Identity of the condition, independent of its latest timestamp.
     pub fn fingerprint(&self) -> String {
         format!(
@@ -1090,6 +1148,40 @@ mod tests {
             Provenance::live("test"),
         )
         .with_component(component)
+    }
+
+    #[test]
+    fn diagnostic_finding_becomes_an_incident_event() {
+        use crate::model::snapshot::{MemorySample, Snapshot};
+
+        let snapshot = Snapshot {
+            sampled_at_ms: 5_000,
+            memory: MemorySample {
+                total_bytes: 100,
+                used_bytes: Some(95),
+                pressure_some_avg10: Some(25.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report =
+            crate::diagnosis::evaluate(&crate::diagnosis::EvidenceInput::new(&snapshot, &[]));
+        let finding = report
+            .findings
+            .iter()
+            .find(|finding| finding.rule_id == crate::diagnosis::MEMORY_RULE)
+            .expect("memory finding");
+        let event = IncidentEvent::from_evidence_diagnosis(finding);
+        assert_eq!(event.category, EventCategory::Diagnostic);
+        assert_eq!(event.severity, IncidentSeverity::Warning);
+        assert_eq!(event.title_key, crate::diagnosis::MEMORY_RULE);
+        assert_eq!(event.component.as_deref(), Some("memory"));
+        assert!(event.summary.contains("pressure"));
+        assert!(!event.evidence.is_empty());
+        assert_eq!(event.provenance.source, "diagnosis");
+        assert!(!event.provenance.replay);
+        // Deterministic for identical input.
+        assert_eq!(event.id, IncidentEvent::from_evidence_diagnosis(finding).id);
     }
 
     #[test]
