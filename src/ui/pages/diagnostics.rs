@@ -518,7 +518,115 @@ impl HardwareScopeApp {
                     ),
             )
             .child(list)
+            .child(self.evidence_panel(theme, cx))
             .child(self.timeline_panel(theme))
+    }
+
+    /// Evidence-driven findings over the loaded behavioral profiles.
+    ///
+    /// This is a bounded, deterministic evaluation of the latest stored
+    /// revisions; it is not a hardware certification.
+    fn evidence_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        use hardwarescope::diagnosis::{self, EvidenceInput};
+
+        let mut profiles = Vec::new();
+        for entry in &self.profiles.data.entries {
+            if let Some(previous) = &entry.previous {
+                profiles.push(previous.clone());
+            }
+            profiles.push(entry.latest.clone());
+        }
+        let report = diagnosis::evaluate(&EvidenceInput::new(&self.snapshot, &profiles));
+        let mut body = div().flex().flex_col().gap_2();
+
+        if profiles.is_empty() {
+            body = body
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .child(self.tr("diagnostics.evidence_no_profiles")),
+                )
+                .child(tagged_chip(
+                    theme,
+                    self.tr("diagnostics.evidence_load"),
+                    "diagnostics-evidence-load",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.profiles.request(app.database_path.clone());
+                        cx.notify();
+                    }),
+                ));
+        }
+        if report.findings.is_empty() && report.abstentions.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("diagnostics.evidence_empty")),
+            );
+        }
+        for finding in &report.findings {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(div().text_size(px(10.5)).text_color(theme.text).child(
+                        SharedString::from(format!(
+                            "{} · {} · confidence {}",
+                            finding.rule_id,
+                            finding.component,
+                            finding.confidence.level.slug()
+                        )),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(finding.candidate.summary.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(format!(
+                                "{} supporting · {} contradicting · {} missing",
+                                finding.supporting.len(),
+                                finding.contradicting.len(),
+                                finding.missing.len()
+                            ))),
+                    )
+                    .children(finding.limitations.iter().take(2).map(|limitation| {
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(limitation.clone()))
+                    })),
+            );
+        }
+        for abstention in &report.abstentions {
+            body = body.child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                SharedString::from(format!("{} · {}", abstention.rule_id, abstention.rationale)),
+            ));
+        }
+
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(card_header(
+                theme,
+                self.tr("diagnostics.evidence"),
+                Some(format!("{}", report.findings.len())),
+            ))
+            .child(body)
     }
 
     // --------------------------------------------------------------- Benchmarks

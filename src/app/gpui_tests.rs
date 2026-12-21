@@ -123,6 +123,7 @@ fn test_app_with_inventory(
         firmware: super::firmware::FirmwareUi::default(),
         profiles: super::profiles::ProfilesUi::default(),
         trends: super::trends::TrendsUi::default(),
+        comparison: super::comparison::ComparisonUi::default(),
         theme,
         system_prefers_dark: true,
         focus_handle: cx.focus_handle(),
@@ -325,6 +326,21 @@ async fn trends_navigation_opens_workspace(cx: &mut TestAppContext) {
             | super::trends::TrendsState::Idle
             | super::trends::TrendsState::Failed(_)
             | super::trends::TrendsState::Empty
+    )));
+}
+
+#[gpui::test]
+async fn comparison_navigation_opens_workspace(cx: &mut TestAppContext) {
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-CMP");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Comparison);
+    assert!(app.read_with(cx, |app, _| matches!(
+        app.comparison.state,
+        super::comparison::ComparisonState::Loading
+            | super::comparison::ComparisonState::Idle
+            | super::comparison::ComparisonState::Failed(_)
+            | super::comparison::ComparisonState::Empty
     )));
 }
 

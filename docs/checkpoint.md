@@ -70,7 +70,8 @@ yet.
   comparison, limitations and configuration markers (temporal association
   only).
 - Health Trends workspace (`Page::Trends`, marker `TRD`) over the same bounded query with state/direction filters, an interactive median chart, revision evidence table and configuration associations.
-- GPUI navigation tests plus nine state/filter/worker tests across both workspaces.
+- Comparison workspace (`Page::Comparison`, marker `CMP`) for profile-revision and configuration-snapshot comparison with compatibility warnings, plus an evidence-based findings panel in the Diagnostics workspace.
+- GPUI navigation tests plus thirteen state/filter/worker tests across the three workspaces.
 
 ## Phase F (core) — deterministic scenario evaluation
 
@@ -92,7 +93,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=921 failed=0 ignored=1
+  passed=926 failed=0 ignored=1
 ```
 
 ## System events and diagnostic timeline (core implemented)

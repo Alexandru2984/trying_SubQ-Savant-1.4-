@@ -11,6 +11,13 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Native Comparison workspace (`Page::Comparison`, marker `CMP`): profile
+  revision comparison with compatibility warnings, median/relative/MAD/coverage
+  deltas, an incompatible-only filter, and configuration snapshot diff
+  inspection with before/after values and certainty.
+- Evidence-based findings panel in the Diagnostics workspace, evaluating the
+  bounded diagnosis rules over loaded profile revisions with supporting,
+  contradicting and missing evidence counts.
 - Bounded read-only system-event model and temporally aligned diagnostic
   timeline (`src/system_events.rs`): deterministic event ids, explicit source
   and synthetic flag, wall-clock rollback compensation with recorded offsets,

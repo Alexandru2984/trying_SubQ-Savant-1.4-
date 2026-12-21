@@ -56,12 +56,14 @@ use hardwarescope::ui_state::{Page, ViewState};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
+pub(crate) mod comparison;
 pub(crate) mod firmware;
 pub(crate) mod fleet;
 pub(crate) mod profiles;
 mod shell;
 pub(crate) mod trends;
 
+use comparison::ComparisonUi;
 use firmware::FirmwareUi;
 use fleet::FleetUi;
 use profiles::ProfilesUi;
@@ -486,6 +488,7 @@ pub struct HardwareScopeApp {
     pub(crate) fleet: FleetUi,
     pub(crate) firmware: FirmwareUi,
     pub(crate) profiles: ProfilesUi,
+    pub(crate) comparison: ComparisonUi,
     pub(crate) trends: TrendsUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
@@ -611,6 +614,7 @@ impl HardwareScopeApp {
         );
         let firmware = FirmwareUi::default();
         let profiles = ProfilesUi::default();
+        let comparison = ComparisonUi::default();
         let trends = TrendsUi::default();
         let mut app = Self {
             view: ViewState::from_settings(&settings),
@@ -680,6 +684,7 @@ impl HardwareScopeApp {
             fleet,
             firmware,
             profiles,
+            comparison,
             trends,
             theme,
             system_prefers_dark,
@@ -1184,6 +1189,9 @@ impl HardwareScopeApp {
             changed = true;
         }
         if self.trends.poll() {
+            changed = true;
+        }
+        if self.comparison.poll() {
             changed = true;
         }
         if self.fleet.poll_management() {
@@ -2682,6 +2690,15 @@ impl HardwareScopeApp {
         }
         if page == Page::Trends {
             self.trends.request(self.database_path.clone());
+        }
+        if page == Page::Comparison {
+            self.comparison.request(self.database_path.clone());
+        }
+        if page == Page::Diagnostics
+            && self.profiles.data.entries.is_empty()
+            && matches!(self.profiles.state, profiles::ProfilesState::Idle)
+        {
+            self.profiles.request(self.database_path.clone());
         }
     }
 

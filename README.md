@@ -28,8 +28,8 @@ detection with observed/uncertain certainty, and local history schema v12.
 CLI: `hardwarescope configuration capture|list|show|diff`. Behavioral profiles
 with context-aware robust baselines and schema v13, an evidence-driven
 diagnostic engine with CLI `diagnose`, longitudinal trends with CLI `trend`, and
-a native Behavioral Profiles workspace and a Health Trends workspace are
-implemented so far. The built-in
+a native Behavioral Profiles workspace, a Health Trends workspace and a
+Comparison workspace are implemented so far. The built-in
 labelled scenario dataset and `evaluate` CLI provide measured (synthetic)
 diagnostic metrics. A bounded system-event timeline with CLI `timeline` merges
 events, findings, profile revisions, configuration changes and benchmark
