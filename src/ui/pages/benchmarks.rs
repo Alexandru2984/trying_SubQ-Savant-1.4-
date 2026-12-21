@@ -595,6 +595,7 @@ impl HardwareScopeApp {
             )
             .child(self.benchmark_suite_panel(theme, cx))
             .child(self.panel_with(theme, "benchmarks.results", None, results))
+            .child(self.efficiency_comparison_panel(theme, cx))
     }
 
     pub(crate) fn benchmark_suite_panel(
@@ -963,4 +964,98 @@ impl HardwareScopeApp {
     }
 
     // ------------------------------------------------------------------ History
+    /// Efficiency Comparison workspace over stored benchmark runs.
+    ///
+    /// Energy is not stored with benchmark results yet, so the panel shows the
+    /// explicit missing prerequisite instead of inventing consumption.
+    fn efficiency_comparison_panel(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::ui::charts::{ChartSeries, interactive_chart};
+        use hardwarescope::efficiency::{compare_efficiency, efficiency};
+
+        let mut body = div().flex().flex_col().gap_2();
+        if self.benchmark.results.len() < 2 {
+            body = body.child(empty_state(theme, self.tr("efficiency.empty")));
+        } else {
+            let baseline = &self.benchmark.results[1];
+            let candidate = &self.benchmark.results[0];
+            let baseline_efficiency =
+                efficiency(Some(baseline.operations), None, Some(baseline.duration_ms));
+            let candidate_efficiency = efficiency(
+                Some(candidate.operations),
+                None,
+                Some(candidate.duration_ms),
+            );
+            let comparison = compare_efficiency(&baseline_efficiency, &candidate_efficiency);
+            body = body.child(
+                div()
+                    .text_size(px(9.5))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_faint)
+                    .child(SharedString::from(format!(
+                        "{} vs {} · baseline throughput {} · candidate throughput {} · compatible {} · missing {}",
+                        baseline.workload.as_str(),
+                        candidate.workload.as_str(),
+                        baseline_efficiency.throughput_ops_per_sec.map(|v| format!("{v:.1} ops/s")).unwrap_or_else(|| "-".into()),
+                        candidate_efficiency.throughput_ops_per_sec.map(|v| format!("{v:.1} ops/s")).unwrap_or_else(|| "-".into()),
+                        comparison.compatible,
+                        comparison.missing.join(",")
+                    ))),
+            );
+            for limitation in &comparison.limitations {
+                body = body.child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(theme.text_faint)
+                        .child(SharedString::from(limitation.clone())),
+                );
+            }
+        }
+        let points: Vec<hardwarescope::history::SeriesPoint> = self
+            .benchmark
+            .results
+            .iter()
+            .rev()
+            .filter_map(|result| {
+                result
+                    .throughput_ops_per_sec
+                    .map(|value| hardwarescope::history::SeriesPoint {
+                        at_ms: result.started_at_ms,
+                        value: Some(value),
+                    })
+            })
+            .collect();
+        if !points.is_empty() {
+            let entity = cx.entity();
+            let on_event = move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {
+                entity.update(cx, |app, cx| {
+                    app.handle_chart_event("efficiency-comparison", event);
+                    cx.notify();
+                });
+            };
+            body = body.child(interactive_chart(
+                theme,
+                "efficiency-comparison-chart",
+                vec![ChartSeries::new(
+                    "throughput",
+                    points,
+                    theme.accent,
+                    Unit::Count,
+                )],
+                130.0,
+                self.view.chart_state("efficiency-comparison"),
+                on_event,
+            ));
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("efficiency.title")))
+            .child(body)
+    }
 }

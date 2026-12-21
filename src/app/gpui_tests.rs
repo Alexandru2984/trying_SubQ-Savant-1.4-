@@ -642,6 +642,26 @@ async fn power_navigation_starts_energy_and_battery_queries(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn efficiency_comparison_workspace_dispatches_chart_events(cx: &mut TestAppContext) {
+    use crate::ui::charts::{ChartEvent, TimeRange};
+
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-BEN");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Benchmarks);
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        app.handle_chart_event(
+            "efficiency-comparison",
+            ChartEvent::ZoomIn {
+                full: TimeRange::new(0, 10_000),
+            },
+        );
+        assert!(app.view.chart_state("efficiency-comparison").zoom.is_some());
+    });
+}
+
+#[gpui::test]
 async fn firmware_navigation_opens_workspace(cx: &mut TestAppContext) {
     let settings = Settings::default();
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));

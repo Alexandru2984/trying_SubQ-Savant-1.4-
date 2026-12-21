@@ -320,6 +320,8 @@
   "battery.not_loaded": "Nu a rulat încă nicio interogare de baterie.",
   "battery.loading": "Se încarcă dovezile bateriei…",
   "battery.empty": "Nu există încă observații de energie ale bateriei.",
+  "efficiency.title": "Comparație de eficiență",
+  "efficiency.empty": "Sunt necesare cel puțin două rulări de benchmark stocate pentru o comparație de eficiență.",
   "power.no_rapl": "Nu există domenii powercap lizibile",
   "power.estimate_note": "Sănătatea și timpul rămas sunt estimări derivate din valori ale kernelului, nu garanții.",
   "power.charging": "Se încarcă",
