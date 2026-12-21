@@ -209,6 +209,7 @@ impl HardwareScopeApp {
                 charts
             })
             .child(self.energy_panel(theme, cx))
+            .child(self.thermal_intelligence_panel(theme, cx))
             .child(self.cpu_thermal_panel(theme))
     }
 
@@ -402,6 +403,134 @@ impl HardwareScopeApp {
             .gap_2()
             .child(header)
             .child(body)
+    }
+
+    /// Thermal intelligence summary and interactive temperature chart over
+    /// the bounded in-memory histories. No database work happens here.
+    fn thermal_intelligence_panel(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::ui::charts::{ChartSeries, interactive_chart};
+        use hardwarescope::thermal::{
+            ThermalSample, recovery_windows, thermal_trend, throttling_indicators,
+        };
+
+        let workload = hardwarescope::profile::classify_workload(&self.snapshot);
+        let mut series: Vec<(String, Vec<hardwarescope::history::SeriesPoint>)> = Vec::new();
+        for (id, history) in &self.histories {
+            let lower = id.to_ascii_lowercase();
+            if !(lower.contains("temperature") || lower.contains("temp")) {
+                continue;
+            }
+            let points: Vec<_> = history.points().copied().collect();
+            if !points.is_empty() {
+                series.push((id.clone(), points));
+            }
+        }
+        series.sort_by(|left, right| left.0.cmp(&right.0));
+        let Some((id, points)) = series.first() else {
+            return panel(theme).p_3().child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("thermal.unavailable")),
+            );
+        };
+        let samples: Vec<ThermalSample> = points
+            .iter()
+            .map(|point| ThermalSample {
+                at_ms: point.at_ms,
+                celsius: point.value,
+                workload,
+            })
+            .collect();
+        let trend = thermal_trend(&samples, 60_000);
+        let recoveries = recovery_windows(&samples, 60_000);
+        let latest_recovery = recoveries.last();
+        let max_temperature = samples
+            .iter()
+            .filter_map(|sample| sample.celsius)
+            .fold(None, |max: Option<f64>, value| {
+                Some(max.map_or(value, |max| max.max(value)))
+            });
+        let limit = self
+            .inventory
+            .thermal_limits
+            .iter()
+            .filter_map(|limit| limit.celsius)
+            .fold(None, |min: Option<f64>, value| {
+                Some(min.map_or(value, |min| min.min(value)))
+            });
+        let throttle = throttling_indicators(
+            self.snapshot.throttling.package_delta,
+            None,
+            max_temperature,
+            limit,
+            self.snapshot.cpu.total_usage_percent,
+        );
+        let chart_points: Vec<_> = points
+            .iter()
+            .filter(|point| point.value.is_some())
+            .copied()
+            .collect();
+        let entity = cx.entity();
+        let on_event = move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {
+            entity.update(cx, |app, cx| {
+                app.handle_chart_event("thermal-intelligence", event);
+                cx.notify();
+            });
+        };
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("thermal.title")))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_faint)
+                    .child(SharedString::from(format!(
+                        "{id} · trend {} · slope {} °C/min · sustained {} · recoveries {} · throttle {} ({})",
+                        trend.phase.slug(),
+                        trend
+                            .slope_c_per_min
+                            .map(|value| format!("{value:+.2}"))
+                            .unwrap_or_else(|| "-".to_string()),
+                        trend.sustained,
+                        recoveries.len(),
+                        throttle.confidence.slug(),
+                        throttle.explanation
+                    ))),
+            )
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(SharedString::from(match latest_recovery {
+                        Some(window) => format!(
+                            "last recovery {} ms · drop {:.1} °C · settled {}",
+                            window.duration_ms, window.drop_c, window.settled
+                        ),
+                        None => "no recovery window observed".to_string(),
+                    })),
+            )
+            .child(interactive_chart(
+                theme,
+                "thermal-intelligence-chart",
+                vec![ChartSeries::new(
+                    id.clone(),
+                    chart_points,
+                    theme.warning,
+                    Unit::Celsius,
+                )],
+                140.0,
+                self.view.chart_state("thermal-intelligence"),
+                on_event,
+            ))
     }
 
     // ----------------------------------------------------------------- Network

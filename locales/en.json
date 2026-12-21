@@ -311,6 +311,8 @@
   "energy.stale": "stale",
   "energy.domain": "Domain",
   "energy.no_power": "No power values in the selected domain; energy counters are listed below.",
+  "thermal.title": "Thermal intelligence",
+  "thermal.unavailable": "No temperature history is available yet.",
   "power.no_rapl": "No readable powercap domains",
   "power.estimate_note": "Health and remaining time are estimates derived from kernel values, not guarantees.",
   "power.charging": "Charging",

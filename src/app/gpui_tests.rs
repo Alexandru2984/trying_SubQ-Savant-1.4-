@@ -588,6 +588,35 @@ async fn energy_workspace_renders_with_interactive_chart(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn thermal_intelligence_panel_renders_with_interactive_chart(cx: &mut TestAppContext) {
+    use crate::ui::charts::{ChartEvent, TimeRange};
+
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        for index in 0..10u64 {
+            app.push_history(
+                "cpu.temperature.package",
+                index * 1_000,
+                Some(50.0 + index as f64),
+            );
+        }
+    });
+    click(cx, "nav-PWR");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Power);
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        app.handle_chart_event(
+            "thermal-intelligence",
+            ChartEvent::ZoomIn {
+                full: TimeRange::new(0, 10_000),
+            },
+        );
+        assert!(app.view.chart_state("thermal-intelligence").zoom.is_some());
+    });
+}
+
+#[gpui::test]
 async fn firmware_navigation_opens_workspace(cx: &mut TestAppContext) {
     let settings = Settings::default();
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
