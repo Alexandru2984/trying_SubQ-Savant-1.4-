@@ -56,6 +56,7 @@ use hardwarescope::ui_state::{Page, ViewState};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
+pub(crate) mod battery;
 pub(crate) mod comparison;
 pub(crate) mod energy;
 pub(crate) mod firmware;
@@ -64,6 +65,7 @@ pub(crate) mod profiles;
 mod shell;
 pub(crate) mod trends;
 
+use battery::BatteryUi;
 use comparison::ComparisonUi;
 use energy::EnergyUi;
 use firmware::FirmwareUi;
@@ -494,6 +496,7 @@ pub struct HardwareScopeApp {
     pub(crate) profiles: ProfilesUi,
     pub(crate) comparison: ComparisonUi,
     pub(crate) energy: EnergyUi,
+    pub(crate) battery: BatteryUi,
     pub(crate) trends: TrendsUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
@@ -621,6 +624,7 @@ impl HardwareScopeApp {
         let profiles = ProfilesUi::default();
         let comparison = ComparisonUi::default();
         let energy = EnergyUi::default();
+        let battery = BatteryUi::default();
         let trends = TrendsUi::default();
         let mut app = Self {
             view: ViewState::from_settings(&settings),
@@ -693,6 +697,7 @@ impl HardwareScopeApp {
             profiles,
             comparison,
             energy,
+            battery,
             trends,
             theme,
             system_prefers_dark,
@@ -1203,6 +1208,9 @@ impl HardwareScopeApp {
             changed = true;
         }
         if self.energy.poll() {
+            changed = true;
+        }
+        if self.battery.poll() {
             changed = true;
         }
         if self.fleet.poll_management() {
@@ -2803,6 +2811,7 @@ impl HardwareScopeApp {
         }
         if page == Page::Power {
             self.energy.request(self.database_path.clone());
+            self.battery.request(self.database_path.clone());
         }
         if page == Page::Topology {
             self.reload_topology_history();
