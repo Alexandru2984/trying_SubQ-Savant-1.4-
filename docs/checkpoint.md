@@ -43,7 +43,21 @@ checksummed local archive.
 Important files: `src/energy.rs`, `src/lib.rs`, `docs/energy-model.md`,
 `docs/milestone-1.2.0.md`.
 
-Full suite: `passed=957 failed=0 ignored=2`.
+Full suite: `passed=962 failed=0 ignored=2`.
+
+## Phase C (core) — energy profiles and battery analytics
+
+- `src/energy_profile.rs`: per-domain integrated energy/mean/peak with partial
+  aggregation verdict; longitudinal battery capacity history; charge/
+  discharge window segmentation with gap splitting; conditional runtime
+  estimates with explicit refusals and assumptions.
+- Tests: overlapping vs separable domains, unavailable power not integrated as
+  zero, labelled capacity change, window merge/split, runtime estimate and
+  refusal cases.
+- A test exposed and fixed a real classification bug: `"discharging"`
+  contains `"charging"`, so the negative state is now checked first.
+- No migration was required: capacity and windows are derived from the v14
+  energy observations.
 
 ## Next actionable step
 

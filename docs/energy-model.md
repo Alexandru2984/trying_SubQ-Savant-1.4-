@@ -80,6 +80,30 @@ valid samples:
 Integration assumes linear power between adjacent samples. With irregular
 sampling this is an approximation, not exact physical energy.
 
+## Energy-domain profiles
+
+`energy_profile::build_energy_profiles` groups persisted measurements by
+domain, integrates power with the bounded trapezoidal method, and reports
+samples, valid samples, coverage, integrated energy, mean power over covered
+time, peak power, sources, quality states and limitations. Aggregation reuses
+the overlap verdict: overlapping domains or a platform/component mix produce
+no total; an allowed component sum is explicitly **partial**.
+
+## Battery analytics
+
+- `battery_capacity_history` keeps remaining, full-charge and design energy
+  separate. It reports earliest/latest full-charge values, observed change and
+  the latest full-charge/design ratio, always labelled firmware-reported and
+  without a degradation probability.
+- `charge_discharge_windows` classifies observed samples into
+  charging/discharging/idle/ambiguous windows, splits on gaps larger than the
+  configured maximum, and records energy delta, mean power, AC state and
+  limitations. A change of external power inside a window is reported.
+- `runtime_estimate` returns a conditional estimate only with reported
+  remaining energy and at least five stable discharge-power samples. It refuses
+  missing energy, too few samples or high variability, and states its
+  assumptions; it is never a guaranteed duration.
+
 ## Known limitations
 
 - No sensor is queried here; collectors and domains are wired in later phases.

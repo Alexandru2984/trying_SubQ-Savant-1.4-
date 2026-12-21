@@ -19,6 +19,7 @@ pub mod diagnosis;
 pub mod diagnostics;
 pub mod doctor;
 pub mod energy;
+pub mod energy_profile;
 pub mod evaluation;
 pub mod evidence;
 pub mod exchange;
