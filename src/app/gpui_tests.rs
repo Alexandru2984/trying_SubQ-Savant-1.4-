@@ -345,6 +345,56 @@ async fn comparison_navigation_opens_workspace(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn diagnostic_findings_can_be_recorded_as_incident_events(cx: &mut TestAppContext) {
+    use hardwarescope::profile::{
+        BehavioralProfile, PowerContext, ProfileKey, ProfileObservation, WorkloadContext,
+    };
+
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let key = ProfileKey::new(
+        "cpu:package:0",
+        "cpu.temperature",
+        "celsius",
+        WorkloadContext::CpuHeavy,
+        PowerContext::Ac,
+    );
+    let observations = |base: f64, revision: u64| -> Vec<ProfileObservation> {
+        (0..60)
+            .map(|index| {
+                ProfileObservation::new(
+                    revision * 60_000 + index * 1_000,
+                    Some(base + (index % 5) as f64),
+                )
+            })
+            .collect()
+    };
+    let baseline = BehavioralProfile::build(key.clone(), &observations(50.0, 0), None);
+    let candidate = BehavioralProfile::build(key.clone(), &observations(80.0, 1), Some(&baseline));
+    let trend =
+        hardwarescope::trends::build_trend(&key, &[baseline.clone(), candidate.clone()], None);
+    app.update(cx, |app, _| {
+        app.profiles.data.entries = vec![super::profiles::ProfileEntry {
+            key,
+            latest: candidate,
+            previous: Some(baseline),
+            trend,
+        }];
+        let count = app.record_diagnostic_findings();
+        assert!(count > 0, "the thermal finding is recorded");
+        assert!(!app.incident_store.incidents().is_empty());
+        assert!(
+            app.incident_store
+                .incidents()
+                .iter()
+                .any(|incident| incident.events.iter().any(|event| {
+                    event.category == hardwarescope::incident::EventCategory::Diagnostic
+                }))
+        );
+    });
+}
+
+#[gpui::test]
 async fn firmware_navigation_opens_workspace(cx: &mut TestAppContext) {
     let settings = Settings::default();
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));

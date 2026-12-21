@@ -89,8 +89,11 @@ snapshot, then stores the result. It never requires root.
 
 ## Known limitations
 
-- Topology edges are not yet persisted with per-edge provenance; the existing
-  `topology::HardwareTopology` remains the relationship view.
+- Topology edges are persisted inside the snapshot payload (`EdgeEvidence`) with
+  relation, certainty, provenance and observation time; they are not yet a
+  separately queryable table.
+- All currently emitted edges are kernel-reported (`Observed`). The model can
+  represent `Inferred` and `Uncertain`, but no current edge claims them.
 - A snapshot is a point-in-time observation. Enumeration-order changes on
   hardware without stable keys can appear as removals plus additions, which is
   why session-local identity is labelled explicitly.

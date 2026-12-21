@@ -2433,6 +2433,43 @@ impl HardwareScopeApp {
         }
     }
 
+    /// Profiles available to the evidence engine (latest two revisions per key).
+    pub(crate) fn diagnostic_profiles(&self) -> Vec<hardwarescope::profile::BehavioralProfile> {
+        self.profiles
+            .data
+            .entries
+            .iter()
+            .flat_map(|entry| {
+                entry
+                    .previous
+                    .clone()
+                    .into_iter()
+                    .chain(std::iter::once(entry.latest.clone()))
+            })
+            .collect()
+    }
+
+    /// Deterministic evidence-based diagnostic report over the loaded profiles.
+    pub(crate) fn diagnostic_evidence_report(&self) -> hardwarescope::diagnosis::DiagnosticReport {
+        hardwarescope::diagnosis::evaluate(&hardwarescope::diagnosis::EvidenceInput::new(
+            &self.snapshot,
+            &self.diagnostic_profiles(),
+        ))
+    }
+
+    /// Insert current evidence-based findings into the incident store as
+    /// derived diagnostic events. Returns how many findings were recorded.
+    pub(crate) fn record_diagnostic_findings(&mut self) -> usize {
+        let findings = self.diagnostic_evidence_report().findings;
+        let count = findings.len();
+        for finding in findings {
+            self.ingest_incident_event(
+                hardwarescope::incident::IncidentEvent::from_evidence_diagnosis(&finding),
+            );
+        }
+        count
+    }
+
     fn ingest_incident_event(&mut self, event: hardwarescope::incident::IncidentEvent) {
         let change = self.incident_store.ingest(event);
         if let Some(incident) = self.incident_store.get(&change.incident_id)

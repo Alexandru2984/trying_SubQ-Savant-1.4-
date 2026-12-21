@@ -527,16 +527,8 @@ impl HardwareScopeApp {
     /// This is a bounded, deterministic evaluation of the latest stored
     /// revisions; it is not a hardware certification.
     fn evidence_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        use hardwarescope::diagnosis::{self, EvidenceInput};
-
-        let mut profiles = Vec::new();
-        for entry in &self.profiles.data.entries {
-            if let Some(previous) = &entry.previous {
-                profiles.push(previous.clone());
-            }
-            profiles.push(entry.latest.clone());
-        }
-        let report = diagnosis::evaluate(&EvidenceInput::new(&self.snapshot, &profiles));
+        let profiles = self.diagnostic_profiles();
+        let report = self.diagnostic_evidence_report();
         let mut body = div().flex().flex_col().gap_2();
 
         if profiles.is_empty() {
@@ -626,6 +618,20 @@ impl HardwareScopeApp {
                 self.tr("diagnostics.evidence"),
                 Some(format!("{}", report.findings.len())),
             ))
+            .when(!report.findings.is_empty(), |this| {
+                this.child(tagged_chip(
+                    theme,
+                    self.tr("diagnostics.evidence_record"),
+                    "diagnostics-evidence-record",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        let count = app.record_diagnostic_findings();
+                        app.status_message =
+                            format!("{} {count}", app.tr("diagnostics.evidence_recorded"));
+                        cx.notify();
+                    }),
+                ))
+            })
             .child(body)
     }
 

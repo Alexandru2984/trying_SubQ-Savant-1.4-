@@ -856,6 +856,8 @@
   "diagnostics.evidence_empty": "No evidence-based finding or abstention applies.",
   "diagnostics.evidence_no_profiles": "No behavioral profiles are loaded; findings need a baseline and a current revision.",
   "diagnostics.evidence_load": "Load profiles",
+  "diagnostics.evidence_record": "Record findings as incident events",
+  "diagnostics.evidence_recorded": "Recorded diagnostic findings:",
   "diagnostics.none": "No diagnostic observations yet",
   "diagnostics.acknowledged": "Diagnostic acknowledged",
   "diagnostics.category.processor": "Processor",

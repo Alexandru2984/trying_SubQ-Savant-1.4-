@@ -195,6 +195,21 @@ impl Component {
     }
 }
 
+/// Maximum topology edges kept in one configuration snapshot.
+pub const MAX_EDGES: usize = 4096;
+
+/// One observed relationship with its provenance, persisted with the
+/// configuration snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EdgeEvidence {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    pub certainty: String,
+    pub provenance: String,
+    pub observed_at_ms: u64,
+}
+
 /// One persisted configuration view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigurationSnapshot {
@@ -203,6 +218,9 @@ pub struct ConfigurationSnapshot {
     pub app_version: String,
     pub environment: BTreeMap<String, Attribute>,
     pub components: Vec<Component>,
+    /// Observed relationships with provenance. Older documents omit it.
+    #[serde(default)]
+    pub edges: Vec<EdgeEvidence>,
     pub capabilities: Vec<HardwareCapability>,
     /// Subsystems that could not be enumerated in this snapshot.
     pub unavailable_subsystems: BTreeSet<String>,
@@ -266,12 +284,33 @@ impl ConfigurationSnapshot {
             observed_text(inventory.os.container.as_deref(), "inventory.os"),
         );
 
+        let edges: Vec<EdgeEvidence> = topology
+            .edges
+            .iter()
+            .take(MAX_EDGES)
+            .map(|edge| EdgeEvidence {
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                relation: edge.relation.slug().to_string(),
+                certainty: edge.certainty.slug().to_string(),
+                provenance: edge.provenance.clone(),
+                observed_at_ms: edge.observed_at_ms,
+            })
+            .collect();
+        if topology.edges.len() > MAX_EDGES {
+            limitations.push(
+                "Topology edge limit reached; further relationships were omitted".to_string(),
+            );
+            limitations.truncate(MAX_LIMITATIONS);
+        }
+
         Self {
             format_version: FORMAT_VERSION,
             observed_at_ms: inventory.collected_at_ms.max(snapshot.sampled_at_ms),
             app_version: crate::VERSION.to_string(),
             environment,
             components,
+            edges,
             capabilities: topology.capabilities,
             unavailable_subsystems,
             limitations,
@@ -1203,6 +1242,16 @@ mod tests {
     fn snapshot() -> Snapshot {
         Snapshot {
             sampled_at_ms: 11_000,
+            memory: crate::model::snapshot::MemorySample {
+                numa_nodes: vec![crate::model::snapshot::NumaMemory {
+                    node: 0,
+                    total_bytes: 1_000,
+                    free_bytes: 500,
+                    distance: vec![10],
+                    cpulist: Some("0-3".into()),
+                }],
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -1228,6 +1277,22 @@ mod tests {
         // Round trip through the persisted representation.
         let json = first.canonical_json().unwrap();
         assert_eq!(ConfigurationSnapshot::from_json(&json).unwrap(), first);
+        // Kernel-reported relationships are persisted with provenance and time.
+        assert!(!first.edges.is_empty());
+        assert!(first.edges.iter().all(|edge| {
+            !edge.provenance.is_empty()
+                && edge.certainty == "observed"
+                && edge.observed_at_ms == 11_000
+        }));
+        // Older documents without the edge section still parse.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("edges");
+        assert!(
+            ConfigurationSnapshot::from_json(&value.to_string())
+                .unwrap()
+                .edges
+                .is_empty()
+        );
         let future = json.replace(
             &format!("\"format_version\":{FORMAT_VERSION}"),
             "\"format_version\":99",

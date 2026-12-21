@@ -93,7 +93,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=929 failed=0 ignored=2
+  passed=930 failed=0 ignored=2
 ```
 
 ## System events and diagnostic timeline (core implemented)
@@ -124,11 +124,14 @@ cargo test --locked
   without the section still validate.
 - Incidents: `IncidentEvent::from_evidence_diagnosis` converts a finding into a
   derived `Diagnostic` event with candidate summary and supporting/contradicting/
-  missing evidence; nothing is stored unless the caller inserts it.
+  missing evidence; the Diagnostics workspace can now insert the current
+  findings into the incident store explicitly.
 - Fleet: read-only host detail shows a qualitative local diagnostic summary
   derived only from already-authorized collector data (availability, telemetry
   freshness, open alerts, failed services), with explicit reasons and no
   invented health score.
+- Topology: every edge carries `EdgeCertainty`, a provenance string and its
+  observation time; configuration snapshots persist the bounded edge list.
 - Benchmarks and configuration changes already feed the diagnostic timeline.
 - FirmwareScope contract re-verified: 80/80 canonical vectors and 32/32
   document cases.

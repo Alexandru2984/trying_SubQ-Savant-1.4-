@@ -856,6 +856,8 @@
   "diagnostics.evidence_empty": "Nu se aplică nicio constatare sau abținere bazată pe dovezi.",
   "diagnostics.evidence_no_profiles": "Nu sunt încărcate profiluri de comportament; constatările au nevoie de o referință și o revizie curentă.",
   "diagnostics.evidence_load": "Încarcă profilurile",
+  "diagnostics.evidence_record": "Înregistrează constatările ca evenimente de incident",
+  "diagnostics.evidence_recorded": "Constatări diagnostice înregistrate:",
   "diagnostics.none": "Încă nu există observații diagnostice",
   "diagnostics.acknowledged": "Diagnostic recunoscut",
   "diagnostics.category.processor": "Procesor",

@@ -150,6 +150,18 @@ pub enum TopologyRelation {
     TelemetryFor,
 }
 
+impl TopologyRelation {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::MemberOfNuma => "member_of_numa",
+            Self::SharedCache => "shared_cache",
+            Self::SensorOf => "sensor_of",
+            Self::PowerSourceFor => "power_source_for",
+            Self::TelemetryFor => "telemetry_for",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopologyNode {
     pub id: String,
@@ -161,11 +173,60 @@ pub struct TopologyNode {
     pub availability: Availability,
 }
 
+/// How firmly an edge is established.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeCertainty {
+    /// Reported directly by a kernel or firmware interface.
+    #[default]
+    Observed,
+    /// Derived from naming or ordering rather than an explicit link.
+    Inferred,
+    /// The source could not be enumerated or contradicted itself.
+    Uncertain,
+}
+
+impl EdgeCertainty {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Observed => "observed",
+            Self::Inferred => "inferred",
+            Self::Uncertain => "uncertain",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TopologyEdge {
     pub from: String,
     pub to: String,
     pub relation: TopologyRelation,
+    /// How firmly the relationship is established.
+    #[serde(default)]
+    pub certainty: EdgeCertainty,
+    /// Interface or mechanism that reported the relationship.
+    #[serde(default)]
+    pub provenance: String,
+    /// Observation time of the underlying snapshot.
+    #[serde(default)]
+    pub observed_at_ms: u64,
+}
+
+impl TopologyEdge {
+    /// True only for an explicitly reported relationship.
+    pub fn is_confirmed(&self) -> bool {
+        self.certainty == EdgeCertainty::Observed
+    }
+}
+
+fn relation_provenance(relation: TopologyRelation) -> &'static str {
+    match relation {
+        TopologyRelation::MemberOfNuma => "sysfs cpulist + numa_node",
+        TopologyRelation::SharedCache => "sysfs cache shared_cpu_list",
+        TopologyRelation::SensorOf => "hwmon/thermal sensor association",
+        TopologyRelation::PowerSourceFor => "power_supply scope",
+        TopologyRelation::TelemetryFor => "collector metric-to-device mapping",
+    }
 }
 
 /// Explicit capability report. It never turns an unavailable interface into a
@@ -324,13 +385,30 @@ impl<'a> Builder<'a> {
     }
 
     fn add_edge(&mut self, from: String, to: String, relation: TopologyRelation) {
+        self.add_edge_with_certainty(from, to, relation, EdgeCertainty::Observed);
+    }
+
+    fn add_edge_with_certainty(
+        &mut self,
+        from: String,
+        to: String,
+        relation: TopologyRelation,
+        certainty: EdgeCertainty,
+    ) {
         if from != to
             && !self
                 .edges
                 .iter()
                 .any(|edge| edge.from == from && edge.to == to && edge.relation == relation)
         {
-            self.edges.push(TopologyEdge { from, to, relation });
+            self.edges.push(TopologyEdge {
+                from,
+                to,
+                relation,
+                certainty,
+                provenance: relation_provenance(relation).to_string(),
+                observed_at_ms: self.snapshot.sampled_at_ms,
+            });
         }
     }
 
