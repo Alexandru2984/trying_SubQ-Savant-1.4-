@@ -63,20 +63,36 @@ Important files: `src/configuration.rs`, `src/profile.rs`, `src/diagnosis.rs`,
 `docs/configuration-snapshots.md`, `docs/behavioral-profiles.md`,
 `docs/diagnostic-engine.md`, `docs/longitudinal-trends.md`.
 
+Known limitations: cross-metric lag analysis and the evaluation dataset are
+pending; the remaining GPUI workspaces (Health Trends, Comparison) and the
+Diagnostics evidence view are not implemented yet.
+
+## Phase E (core) — native Behavioral Profiles workspace
+
+- New `Page::Profiles` (`PRF`) with its own embedded icon and English/Romanian
+  labels.
+- `src/app/profiles.rs`: bounded background query on a worker thread, request
+  generation and cancellation, stale detection, explicit
+  idle/loading/ready/empty/failed states, search/lifecycle/trend filtering and
+  selected-profile inspection.
+- `src/ui/pages/profiles.rs`: profile list and detail panel with robust
+  statistics, confidence reasons, drift candidate, compatibility-checked
+  comparison, limitations and configuration markers (temporal association
+  only).
+- GPUI navigation test plus six state/filter/worker tests.
+
 Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=896 failed=0 ignored=1
+  passed=903 failed=0 ignored=1
 ```
-
-Known limitations: cross-metric lag analysis, GPUI workspaces and the
-evaluation dataset are pending.
 
 ## Next actionable step
 
-Phase E: native GPUI Diagnostics, Behavioral Profiles, Health Trends and
-Comparison workspaces with bounded background queries.
+Phase F: deterministic scenario replay and evaluation with measured
+precision/recall/detection latency, then the remaining GPUI workspaces
+(Diagnostics evidence view, Health Trends, Comparison) and 1.1.0-dev packaging.
 
 ## External owner-dependent gates
 

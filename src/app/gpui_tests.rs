@@ -121,6 +121,7 @@ fn test_app_with_inventory(
         report: ReportUi::new(),
         fleet,
         firmware: super::firmware::FirmwareUi::default(),
+        profiles: super::profiles::ProfilesUi::default(),
         theme,
         system_prefers_dark: true,
         focus_handle: cx.focus_handle(),
@@ -290,6 +291,23 @@ async fn fleet_remote_investigation_workflow(cx: &mut TestAppContext) {
     );
     // Deeper anchor/replay/export interactions are covered by the
     // app::fleet unit tests, which do not depend on element visibility.
+}
+
+#[gpui::test]
+async fn profiles_navigation_opens_workspace(cx: &mut TestAppContext) {
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-PRF");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Profiles);
+    // The database query runs on a worker thread; the page shows an explicit
+    // state rather than fabricated profiles.
+    assert!(app.read_with(cx, |app, _| matches!(
+        app.profiles.state,
+        super::profiles::ProfilesState::Loading
+            | super::profiles::ProfilesState::Idle
+            | super::profiles::ProfilesState::Failed(_)
+            | super::profiles::ProfilesState::Empty
+    )));
 }
 
 #[gpui::test]

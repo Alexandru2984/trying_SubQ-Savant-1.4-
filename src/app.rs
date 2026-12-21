@@ -58,10 +58,12 @@ use crate::ui::theme::Theme;
 
 pub(crate) mod firmware;
 pub(crate) mod fleet;
+pub(crate) mod profiles;
 mod shell;
 
 use firmware::FirmwareUi;
 use fleet::FleetUi;
+use profiles::ProfilesUi;
 use shell::state_key;
 
 /// Metrics retained in live history; the per-metric ring is bounded anyway.
@@ -481,6 +483,7 @@ pub struct HardwareScopeApp {
     pub(crate) report: ReportUi,
     pub(crate) fleet: FleetUi,
     pub(crate) firmware: FirmwareUi,
+    pub(crate) profiles: ProfilesUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
     pub(crate) focus_handle: FocusHandle,
@@ -604,6 +607,7 @@ impl HardwareScopeApp {
             settings.fleet_owner_public_key.clone(),
         );
         let firmware = FirmwareUi::default();
+        let profiles = ProfilesUi::default();
         let mut app = Self {
             view: ViewState::from_settings(&settings),
             settings,
@@ -671,6 +675,7 @@ impl HardwareScopeApp {
             report: ReportUi::new(),
             fleet,
             firmware,
+            profiles,
             theme,
             system_prefers_dark,
             focus_handle: cx.focus_handle(),
@@ -1168,6 +1173,9 @@ impl HardwareScopeApp {
         }
 
         if self.firmware.poll() {
+            changed = true;
+        }
+        if self.profiles.poll() {
             changed = true;
         }
         if self.fleet.poll_management() {
@@ -2660,6 +2668,9 @@ impl HardwareScopeApp {
         }
         if page == Page::Firmware {
             self.firmware.request(self.database_path.clone());
+        }
+        if page == Page::Profiles {
+            self.profiles.request(self.database_path.clone());
         }
     }
 

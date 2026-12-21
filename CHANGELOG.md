@@ -11,6 +11,11 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Native Behavioral Profiles workspace (`Page::Profiles`, marker `PRF`): a
+  bounded background query with cancellation and stale detection, explicit
+  idle/loading/ready/empty/failed states, search/lifecycle/trend filtering, and
+  a detail panel with robust statistics, confidence reasons, drift candidate,
+  compatibility-checked comparison, limitations and configuration markers.
 - Longitudinal behavioral trends (`src/trends.rs`): bounded views over stored
   profile revisions with `Insufficient`/`Stable`/`TemporaryDeviation`/
   `PersistentChange` states, direction and relative change, zero-variance

@@ -11,7 +11,7 @@ Development branch: `development/1.1.0`. `main` is preserved.
 | B | Behavioral profiles and robust baselines | Implemented (core) | Versioned profile model with coverage/confidence, independent statistical tests, context separation, lifecycle states and persisted revisions |
 | C | Explainable diagnostic engine | Implemented (core) | Deterministic rules with prerequisites, evidence/contradiction/missing evidence, abstention, confidence rationale; CLI integration |
 | D | Longitudinal trends and comparison | Implemented (core) | Trend states, persistence detection, configuration association, benchmark repeatability and bounded queries |
-| E | Native GPUI workspaces | Pending | Diagnostics, topology, profiles, trends and comparison pages with background queries and unavailable-data states |
+| E | Native GPUI workspaces | In progress | Profile workspace implemented with background query, filtering, evidence inspection and unavailable-data states; Diagnostics evidence view, Health Trends and Comparison remain |
 | F | Integration and evaluation | Pending | Recording/incident/benchmark/evidence/fleet/firmware integration; versioned synthetic dataset with precision/recall/latency |
 | G | Performance, qualification and packaging | Pending | Startup/sampling/query/profile/evaluation latency, endurance and fault tests, full gate, reproducible local 1.1.0-dev artifact |
 

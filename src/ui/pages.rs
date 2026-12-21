@@ -37,6 +37,7 @@ mod investigation;
 mod memory_storage_sensors;
 mod monitoring;
 mod processes;
+mod profiles;
 mod storage_system;
 mod topology;
 
@@ -59,6 +60,7 @@ impl HardwareScopeApp {
             Page::Diagnostics => self.page_diagnostics(theme, cx).into_any_element(),
             Page::Fleet => self.page_fleet(theme, cx).into_any_element(),
             Page::Firmware => self.page_firmware(theme, cx).into_any_element(),
+            Page::Profiles => self.page_profiles(theme, cx).into_any_element(),
             Page::Investigation => self.page_investigation(theme, cx).into_any_element(),
             Page::History => self.page_history(theme, cx).into_any_element(),
             Page::Reports => self.page_reports(theme, cx).into_any_element(),

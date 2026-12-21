@@ -27,8 +27,8 @@ attributes with explicit availability and source, deterministic change
 detection with observed/uncertain certainty, and local history schema v12.
 CLI: `hardwarescope configuration capture|list|show|diff`. Behavioral profiles
 with context-aware robust baselines and schema v13, an evidence-driven
-diagnostic engine with CLI `diagnose`, and longitudinal trends with CLI
-`trend`, are implemented next. See
+diagnostic engine with CLI `diagnose`, longitudinal trends with CLI `trend`, and
+a native Behavioral Profiles workspace are implemented so far. See
 [docs/configuration-snapshots.md](docs/configuration-snapshots.md),
 [docs/behavioral-profiles.md](docs/behavioral-profiles.md),
 [docs/diagnostic-engine.md](docs/diagnostic-engine.md),
