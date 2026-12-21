@@ -55,6 +55,18 @@ produced.
 - Read-only: no rule changes voltage, frequency, fan, power or thermal limits.
 - A statistical deviation is never labelled a hardware failure.
 
+## Exchange metadata extension
+
+`exchange::observe::attach_diagnostic_context` adds a bounded
+`diagnosticContext` payload object and advertises the optional capability
+`hardwarescope.diagnostics.metadata.v1`. This uses the contract's existing
+optional-extension behavior (additional properties are permitted and preserved;
+optional capabilities are not required). It carries rule id/version, component,
+interval, category, severity, qualitative confidence, candidate summary, evidence
+counts and up to four limitations for at most 16 findings, plus at most 16
+abstentions. No raw telemetry, command line or host identifier is included, and
+a document without the extension validates exactly as before.
+
 ## CLI
 
 ```bash

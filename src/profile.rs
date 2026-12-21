@@ -961,6 +961,106 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(classify_power(&battery), PowerContext::Battery);
+
+        let gpu_only = Snapshot {
+            gpus: vec![GpuSample {
+                utilization_percent: Some(90.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(classify_workload(&gpu_only), WorkloadContext::GpuHeavy);
+    }
+
+    #[test]
+    fn hardware_metric_categories_keep_units_and_contexts() {
+        let categories = [
+            (
+                "gpu:0000:01:00.0",
+                "gpu.utilization",
+                "percent",
+                WorkloadContext::GpuHeavy,
+                PowerContext::Ac,
+                40.0,
+            ),
+            (
+                "system",
+                "memory.used.percent",
+                "percent",
+                WorkloadContext::MemoryIntensive,
+                PowerContext::Ac,
+                70.0,
+            ),
+            (
+                "storage:nvme0n1",
+                "disk.latency_ms",
+                "ms",
+                WorkloadContext::StorageActive,
+                PowerContext::Ac,
+                2.0,
+            ),
+            (
+                "battery:BAT0",
+                "battery.charge.percent",
+                "percent",
+                WorkloadContext::Idle,
+                PowerContext::Battery,
+                80.0,
+            ),
+            (
+                "thermal:0",
+                "cpu.temperature",
+                "celsius",
+                WorkloadContext::CpuHeavy,
+                PowerContext::Ac,
+                55.0,
+            ),
+            (
+                "cpu:package:0",
+                "cpu.power",
+                "W",
+                WorkloadContext::CpuHeavy,
+                PowerContext::Ac,
+                35.0,
+            ),
+        ];
+        let mut profiles = Vec::new();
+        for (component, metric, unit, workload, power, base) in categories {
+            let key = ProfileKey::new(component, metric, unit, workload, power);
+            let values: Vec<ProfileObservation> = (0..40)
+                .map(|index| {
+                    ProfileObservation::new(index * 1_000, Some(base + (index % 5) as f64))
+                })
+                .collect();
+            let profile = BehavioralProfile::build(key.clone(), &values, None);
+            assert_eq!(profile.key, key);
+            assert_eq!(profile.summary.valid, 40);
+            assert_eq!(profile.summary.samples, 40);
+            assert!(profile.summary.median.is_some());
+            assert!(
+                profile
+                    .confidence
+                    .reasons
+                    .contains(&ConfidenceReason::NoBaseline)
+            );
+            assert_eq!(
+                BehavioralProfile::from_json(&profile.canonical_json().unwrap()).unwrap(),
+                profile
+            );
+            profiles.push(profile);
+        }
+        // Profiles of different metrics/contexts are never compared as if
+        // they measured the same thing.
+        for (index, first) in profiles.iter().enumerate() {
+            for second in profiles.iter().skip(index + 1) {
+                let comparison = first.compare(second);
+                assert!(
+                    !comparison.compatible,
+                    "{} vs {}",
+                    first.key.metric_id, second.key.metric_id
+                );
+            }
+        }
     }
 
     #[test]

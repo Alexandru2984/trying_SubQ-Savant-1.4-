@@ -263,6 +263,94 @@ pub fn platform_observation_with_metadata(
     ))
 }
 
+/// Payload field carrying bounded diagnostic metadata.
+pub const DIAGNOSTIC_CONTEXT_FIELD: &str = "diagnosticContext";
+/// Optional capability advertised when diagnostic metadata is attached.
+pub const DIAGNOSTIC_CAPABILITY: &str = "hardwarescope.diagnostics.metadata.v1";
+/// Maximum findings carried by an exchange document.
+pub const MAX_EXCHANGE_FINDINGS: usize = 16;
+/// Maximum abstentions carried by an exchange document.
+pub const MAX_EXCHANGE_ABSTENTIONS: usize = 16;
+
+/// Attach bounded diagnostic metadata to an already built exchange document.
+///
+/// This uses the contract's existing optional-extension behavior: the envelope
+/// and payload allow additional properties, and the feature is advertised in
+/// `capabilities.optional` (validators preserve but do not require it). No
+/// mandatory field or schema change is introduced. The metadata is a summary:
+/// no raw telemetry, command lines or host identifiers.
+pub fn attach_diagnostic_context(
+    document: &mut Value,
+    report: &crate::diagnosis::DiagnosticReport,
+) -> Result<(), String> {
+    let object = document
+        .as_object_mut()
+        .ok_or("exchange document must be an object")?;
+    {
+        let payload = object
+            .get_mut("payload")
+            .and_then(Value::as_object_mut)
+            .ok_or("exchange payload object is required")?;
+        let findings: Vec<Value> = report
+            .findings
+            .iter()
+            .take(MAX_EXCHANGE_FINDINGS)
+            .map(|finding| {
+                json!({
+                    "ruleId": bounded(finding.rule_id.clone(), 128),
+                    "ruleVersion": finding.rule_version,
+                    "component": bounded(finding.component.clone(), 256),
+                    "intervalStart": timestamp(finding.interval_start_ms.max(1)),
+                    "intervalEnd": timestamp(finding.interval_end_ms.max(1)),
+                    "category": finding.category.slug(),
+                    "severity": format!("{:?}", finding.severity).to_ascii_lowercase(),
+                    "confidence": finding.confidence.level.slug(),
+                    "candidateSummary": bounded(finding.candidate.summary.clone(), 512),
+                    "supporting": finding.supporting.len(),
+                    "contradicting": finding.contradicting.len(),
+                    "missing": finding.missing.len(),
+                    "limitations": finding.limitations.iter().take(4).map(|line| bounded(line.clone(), 256)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let abstentions: Vec<Value> = report
+            .abstentions
+            .iter()
+            .take(MAX_EXCHANGE_ABSTENTIONS)
+            .map(|abstention| {
+                json!({
+                    "ruleId": bounded(abstention.rule_id.clone(), 128),
+                    "rationale": bounded(abstention.rationale.clone(), 512),
+                    "missing": abstention.missing.len(),
+                })
+            })
+            .collect();
+        payload.insert(
+            DIAGNOSTIC_CONTEXT_FIELD.into(),
+            json!({
+                "engineVersion": report.engine_version,
+                "findings": findings,
+                "abstentions": abstentions,
+                "note": "Candidate explanations only; not confirmed hardware defects."
+            }),
+        );
+    }
+    if let Some(capabilities) = object
+        .get_mut("capabilities")
+        .and_then(Value::as_object_mut)
+    {
+        let optional = capabilities
+            .entry("optional")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(array) = optional.as_array_mut()
+            && !array.iter().any(|value| value == DIAGNOSTIC_CAPABILITY)
+        {
+            array.push(json!(DIAGNOSTIC_CAPABILITY));
+        }
+    }
+    Ok(())
+}
+
 /// Exact aggregate of a telemetry series for an exchange window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TelemetryAggregate {
@@ -608,6 +696,71 @@ mod tests {
         let missing = document["payload"]["missingFields"].to_string();
         assert!(missing.contains("acpiTables"));
         assert!(missing.contains("firmwareSha256"));
+    }
+
+    #[test]
+    fn diagnostic_context_is_an_optional_preserved_extension() {
+        use crate::model::snapshot::{MemorySample, Snapshot};
+
+        let snapshot = Snapshot {
+            sampled_at_ms: 5_000,
+            memory: MemorySample {
+                total_bytes: 100,
+                used_bytes: Some(95),
+                pressure_some_avg10: Some(25.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report =
+            crate::diagnosis::evaluate(&crate::diagnosis::EvidenceInput::new(&snapshot, &[]));
+        assert!(!report.findings.is_empty());
+
+        let mut inventory = Inventory::default();
+        inventory.dmi.system_vendor = Some("TestVendor".into());
+        inventory.dmi.system_model = Some("TestModel".into());
+        inventory.cpu.architecture = "x86_64".into();
+        let mut document = platform_observation_with_metadata(
+            &inventory,
+            None,
+            &PlatformExportOptions::default(),
+            &super::super::firmware_metadata::FirmwareMetadata::default(),
+        )
+        .unwrap();
+        attach_diagnostic_context(&mut document, &report).unwrap();
+
+        let outcome = validate_bytes(&serde_json::to_vec(&document).unwrap());
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        let validated = outcome.document.unwrap();
+        assert_eq!(
+            validated.payload[DIAGNOSTIC_CONTEXT_FIELD]["engineVersion"],
+            report.engine_version
+        );
+        assert!(
+            validated.payload[DIAGNOSTIC_CONTEXT_FIELD]["findings"]
+                .as_array()
+                .unwrap()
+                .len()
+                <= MAX_EXCHANGE_FINDINGS
+        );
+        // The complete original document, including the extension, is kept.
+        assert!(validated.raw["payload"][DIAGNOSTIC_CONTEXT_FIELD].is_object());
+        let capability_count = |document: &Value| {
+            document["capabilities"]["optional"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|value| *value == DIAGNOSTIC_CAPABILITY)
+                .count()
+        };
+        assert_eq!(capability_count(&document), 1);
+        // Attaching twice neither duplicates the capability nor fails.
+        attach_diagnostic_context(&mut document, &report).unwrap();
+        assert_eq!(capability_count(&document), 1);
+        // No private paths or raw telemetry leak into the extension.
+        let text = document.to_string();
+        assert!(!text.contains("/home/"));
+        assert!(!text.contains("commandLine"));
     }
 
     #[test]

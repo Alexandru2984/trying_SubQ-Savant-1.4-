@@ -94,7 +94,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=936 failed=0 ignored=2
+  passed=938 failed=0 ignored=2
 ```
 
 ## System events and diagnostic timeline (core implemented)
@@ -136,7 +136,11 @@ cargo test --locked
   observation time; configuration snapshots persist the bounded edge list.
 - Benchmarks and configuration changes already feed the diagnostic timeline.
 - FirmwareScope contract re-verified: 80/80 canonical vectors and 32/32
-  document cases.
+  document cases. Bounded diagnostic metadata is attached through the
+  contract's optional-extension mechanism (`diagnosticContext` payload field plus
+  an optional capability), with conformance and preservation tests.
+- Category-specific profile matrix test covers GPU, memory, storage, battery,
+  thermal and power units/contexts and refuses cross-category comparison.
 
 ## Phase G (in progress) — performance and endurance
 
@@ -167,6 +171,13 @@ cargo test --locked
 - New CLI `profile capture|list` builds profiles from live read-only samples.
 - Synthetic evaluation remains separate: precision 1.000, recall 1.000 over 12
   labelled scenarios.
+
+## CI status
+
+`gh` is authenticated on this machine, but `development/1.1.0` is local-only;
+pushing it is an owner action and has not been done. No CI run therefore exists
+for these commits. The equivalent local gates (fmt, Clippy, Rustdoc, full test
+suite, headless check, package) were executed.
 
 ## Next actionable step
 

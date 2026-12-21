@@ -91,6 +91,16 @@ CREATE TABLE behavioral_profiles (
 - `prune_behavioral_profile_revisions(keep_per_key)` bounds growth.
 - The v12 → v13 migration is additive and transactional.
 
+## Category coverage
+
+One profile model covers CPU, GPU, memory, storage, battery, thermal and power
+metrics; the category is carried by the metric id, unit and context key rather
+than by separate implementations. A test matrix builds a profile for each of
+GPU utilization, memory usage, storage latency, battery charge, CPU temperature
+and CPU power, verifies the unit/context are preserved and the document round
+trips, and asserts that profiles of different categories are never compared as
+if they measured the same thing.
+
 ## Known limitations
 
 - Profiles are built from caller-supplied observations; automatic per-metric

@@ -11,6 +11,8 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Bounded diagnostic metadata in FirmwareScope exchange documents via the contract's optional-extension mechanism: a `diagnosticContext` payload object (rule id/version, component, interval, category, severity, confidence, candidate summary, evidence counts, limitations; at most 16 findings and 16 abstentions) plus the optional capability `hardwarescope.diagnostics.metadata.v1`. No mandatory schema change.
+- Category-specific behavioral profile matrix test covering GPU, memory, storage, battery, thermal and power metrics.
 - Three additional evidence-driven rules: CPU frequency reduction (gated on utilization and always stating that frequency alone does not prove throttling), GPU utilization shift (informational), and power consumption increase under the same context. Each declares prerequisites and abstains when they are missing.
 - Comparison workspace views for stored benchmark-run pairs (compatibility checked) and derived diagnostic findings, in addition to profile revisions and configuration snapshots.
 - Merged diagnostic timeline panel in the Diagnostics workspace: boot event,
