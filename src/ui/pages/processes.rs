@@ -209,6 +209,7 @@ impl HardwareScopeApp {
                 charts
             })
             .child(self.energy_panel(theme, cx))
+            .child(self.battery_analytics_panel(theme, cx))
             .child(self.thermal_intelligence_panel(theme, cx))
             .child(self.cpu_thermal_panel(theme))
     }
@@ -531,6 +532,139 @@ impl HardwareScopeApp {
                 self.view.chart_state("thermal-intelligence"),
                 on_event,
             ))
+    }
+
+    /// Battery Analytics panel over the bounded BatteryUi report.
+    fn battery_analytics_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::app::battery::BatteryState;
+        use crate::ui::charts::{ChartSeries, interactive_chart};
+
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(section_title(theme, self.tr("battery.title")));
+        if self.battery.is_stale() {
+            header = header.child(tagged_chip(
+                theme,
+                self.tr("battery.stale"),
+                "battery-stale",
+                true,
+                cx.listener(|_, _, _, _| {}),
+            ));
+        }
+        if self.battery.state == BatteryState::Loading {
+            header = header.child(tagged_chip(
+                theme,
+                self.tr("battery.cancel"),
+                "battery-cancel",
+                false,
+                cx.listener(|app, _, _, cx| {
+                    app.battery.cancel();
+                    cx.notify();
+                }),
+            ));
+        } else {
+            header = header.child(tagged_chip(
+                theme,
+                self.tr("battery.refresh"),
+                "battery-refresh",
+                false,
+                cx.listener(|app, _, _, cx| {
+                    app.battery.refresh();
+                    cx.notify();
+                }),
+            ));
+        }
+
+        let mut body = div().flex().flex_col().gap_2();
+        match &self.battery.state {
+            BatteryState::Idle => {
+                body = body.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .child(self.tr("battery.not_loaded")),
+                )
+            }
+            BatteryState::Loading => {
+                body = body.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .child(self.tr("battery.loading")),
+                )
+            }
+            BatteryState::Failed(error) => {
+                body = body.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.warning)
+                        .child(SharedString::from(error.clone())),
+                )
+            }
+            BatteryState::Empty => body = body.child(empty_state(theme, self.tr("battery.empty"))),
+            BatteryState::Ready => {
+                if let Some(report) = &self.battery.report {
+                    let capacity = &report.capacity;
+                    body = body.child(div().text_size(px(9.5)).font_family(theme.mono_font.clone()).text_color(theme.text_faint).child(SharedString::from(format!(
+                        "full {} Wh -> {} Wh · design {} Wh · observed change {} · design ratio {}",
+                        capacity.earliest_full_wh.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
+                        capacity.latest_full_wh.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
+                        capacity.design_wh.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
+                        capacity.observed_change_percent.map(|v| format!("{v:+.2}%")).unwrap_or_else(|| "-".into()),
+                        capacity.design_ratio_percent.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "-".into())
+                    ))));
+                    body = body.child(div().text_size(px(9.5)).text_color(theme.text_faint).child(SharedString::from(match &report.runtime {
+                        Ok(estimate) => format!("runtime estimate {:.0} min at {:.2} W ({} samples, variability {:.1}%)", estimate.minutes, estimate.discharge_watts, estimate.observations, estimate.variability_percent),
+                        Err(refusal) => format!("runtime estimate refused: {}", refusal.slug()),
+                    })));
+                    let points: Vec<hardwarescope::history::SeriesPoint> = capacity
+                        .points
+                        .iter()
+                        .filter_map(|point| {
+                            point
+                                .full_wh
+                                .map(|value| hardwarescope::history::SeriesPoint {
+                                    at_ms: point.at_ms,
+                                    value: Some(value),
+                                })
+                        })
+                        .collect();
+                    if !points.is_empty() {
+                        let entity = cx.entity();
+                        let on_event =
+                            move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {
+                                entity.update(cx, |app, cx| {
+                                    app.handle_chart_event("battery-analytics", event);
+                                    cx.notify();
+                                });
+                            };
+                        body = body.child(interactive_chart(
+                            theme,
+                            "battery-analytics-chart",
+                            vec![ChartSeries::new(
+                                "full-charge Wh".to_string(),
+                                points,
+                                theme.accent,
+                                Unit::Text,
+                            )],
+                            130.0,
+                            self.view.chart_state("battery-analytics"),
+                            on_event,
+                        ));
+                    }
+                }
+            }
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(header)
+            .child(body)
     }
 
     // ----------------------------------------------------------------- Network
