@@ -605,6 +605,40 @@ pub fn energy_in_window(
     integrate_power(&samples, max_gap_ms)
 }
 
+/// Efficiency of a benchmark window from persisted energy observations.
+///
+/// Operations and energy must describe the same window. When energy coverage is
+/// below 90 %, no energy number is used: the report carries the explicit
+/// `energy_coverage` prerequisite instead.
+pub fn benchmark_efficiency(
+    operations: Option<u64>,
+    measurements: &[Measurement],
+    start_ms: u64,
+    end_ms: u64,
+    max_gap_ms: u64,
+) -> crate::efficiency::EfficiencyReport {
+    let integration = energy_in_window(measurements, start_ms, end_ms, max_gap_ms);
+    let window_ms = end_ms.saturating_sub(start_ms);
+    let duration_ms = Some(window_ms);
+    // Coverage must be relative to the benchmark window, not only to the
+    // observed sample span.
+    let window_coverage = if window_ms == 0 {
+        100.0
+    } else {
+        integration.covered_ms as f64 / window_ms as f64 * 100.0
+    };
+    if window_coverage < 90.0 {
+        let mut report = crate::efficiency::efficiency(operations, None, duration_ms);
+        report.missing.push("energy_coverage".to_string());
+        report.limitations.push(format!(
+            "Energy observation coverage is only {:.1}% of the benchmark window",
+            window_coverage
+        ));
+        return report;
+    }
+    crate::efficiency::efficiency(operations, integration.energy_joules, duration_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -925,6 +959,38 @@ mod tests {
                 .limitations
                 .iter()
                 .any(|line| line.contains("No interval"))
+        );
+    }
+
+    #[test]
+    fn benchmark_efficiency_refuses_partial_energy_coverage() {
+        let domain = MeasurementDomain::cpu_package();
+        let provenance = MeasurementProvenance::new("powercap", "sysfs", None);
+        // Complete 2 s window.
+        let complete: Vec<Measurement> = [0u64, 1_000, 2_000]
+            .iter()
+            .map(|at| Measurement::power(domain.clone(), Some(10.0), *at, provenance.clone()))
+            .collect();
+        let report = benchmark_efficiency(Some(1_000), &complete, 0, 2_000, 5_000);
+        assert!(report.missing.is_empty());
+        assert!((report.average_power_watts.unwrap() - 10.0).abs() < 1e-9);
+        assert!((report.joules_per_operation.unwrap() - 0.02).abs() < 1e-12);
+        assert!(report.performance_per_watt.unwrap() > 0.0);
+
+        // Only 1 s of a 10 s window is observed: energy is refused.
+        let partial: Vec<Measurement> = [0u64, 1_000]
+            .iter()
+            .map(|at| Measurement::power(domain.clone(), Some(10.0), *at, provenance.clone()))
+            .collect();
+        let report = benchmark_efficiency(Some(1_000), &partial, 0, 10_000, 5_000);
+        assert!(report.missing.contains(&"energy_coverage".to_string()));
+        assert!(report.joules_per_operation.is_none());
+        assert!(report.performance_per_watt.is_none());
+        assert!(
+            report
+                .limitations
+                .iter()
+                .any(|line| line.contains("coverage"))
         );
     }
 }
