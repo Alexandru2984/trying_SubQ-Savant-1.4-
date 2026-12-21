@@ -552,6 +552,42 @@ async fn diagnostics_and_topology_workspaces_render_with_interactive_charts(
 }
 
 #[gpui::test]
+async fn energy_workspace_renders_with_interactive_chart(cx: &mut TestAppContext) {
+    use crate::ui::charts::{ChartEvent, TimeRange};
+    use hardwarescope::storage::EnergyObservationRow;
+
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let row = |id: i64, at_ms: u64, watts: f64| EnergyObservationRow {
+        id,
+        at_ms,
+        domain: "cpu_package".into(),
+        kind: "instantaneous_power".into(),
+        quality: "directly_observed".into(),
+        power_watts: Some(watts),
+        energy_joules: None,
+        source: "powercap".into(),
+        digest: "a".repeat(64),
+    };
+    app.update(cx, |app, _| {
+        app.energy.state = super::energy::EnergyState::Ready;
+        app.energy.rows = vec![row(1, 1_000, 10.0), row(2, 2_000, 20.0)];
+    });
+    click(cx, "nav-PWR");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Power);
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        app.handle_chart_event(
+            "energy-observations",
+            ChartEvent::ZoomIn {
+                full: TimeRange::new(1_000, 2_000),
+            },
+        );
+        assert!(app.view.chart_state("energy-observations").zoom.is_some());
+    });
+}
+
+#[gpui::test]
 async fn firmware_navigation_opens_workspace(cx: &mut TestAppContext) {
     let settings = Settings::default();
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));

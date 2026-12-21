@@ -43,7 +43,7 @@ checksummed local archive.
 Important files: `src/energy.rs`, `src/lib.rs`, `docs/energy-model.md`,
 `docs/milestone-1.2.0.md`.
 
-Full suite: `passed=974 failed=0 ignored=2`.
+Full suite: `passed=975 failed=0 ignored=2`.
 
 ## Phase C (core) — energy profiles and battery analytics
 
@@ -94,8 +94,8 @@ Full suite: `passed=974 failed=0 ignored=2`.
 - Wired into the application: requested on navigation to the Power page and
   polled by the ticker.
 - Tests: worker load/filter, missing database and empty database.
-- The GPUI Energy panel and interactive chart are the next step; the state API
-  is marked dead-code-allowed only until that panel exists.
+- The Power page now renders the Energy panel: domain filter, measurement-quality summary, bounded observation list and an interactive power chart (`energy-observations`) with hover/zoom/pan/freeze/reset.
+- GPUI test `energy_workspace_renders_with_interactive_chart` covers rendering and chart-state dispatch.
 
 ## Next actionable step
 

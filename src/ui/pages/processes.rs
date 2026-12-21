@@ -208,7 +208,200 @@ impl HardwareScopeApp {
                 }
                 charts
             })
+            .child(self.energy_panel(theme, cx))
             .child(self.cpu_thermal_panel(theme))
+    }
+
+    /// Persisted power/energy observations with domain filtering and an
+    /// interactive power chart. Data comes from the bounded EnergyUi query.
+    fn energy_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::app::energy::EnergyState;
+        use crate::ui::charts::{ChartSeries, interactive_chart};
+
+        let mut header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .child(section_title(theme, self.tr("energy.title")));
+        if self.energy.is_stale() {
+            header = header.child(tagged_chip(
+                theme,
+                self.tr("energy.stale"),
+                "energy-stale",
+                true,
+                cx.listener(|_, _, _, _| {}),
+            ));
+        }
+        header = header.child(tagged_chip(
+            theme,
+            format!(
+                "{}: {}",
+                self.tr("energy.domain"),
+                self.energy.domain.as_deref().unwrap_or("all")
+            ),
+            "energy-domain-filter",
+            self.energy.domain.is_some(),
+            cx.listener(|app, _, _, cx| {
+                let domains = app.energy.domains();
+                app.energy.domain = match &app.energy.domain {
+                    None => domains.first().cloned(),
+                    Some(current) => domains
+                        .iter()
+                        .position(|domain| domain == current)
+                        .and_then(|index| domains.get(index + 1).cloned()),
+                };
+                cx.notify();
+            }),
+        ));
+        match self.energy.state {
+            EnergyState::Loading => {
+                header = header.child(tagged_chip(
+                    theme,
+                    self.tr("energy.cancel"),
+                    "energy-cancel",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.energy.cancel();
+                        cx.notify();
+                    }),
+                ));
+            }
+            EnergyState::Idle | EnergyState::Failed(_) | EnergyState::Empty => {
+                header = header.child(tagged_chip(
+                    theme,
+                    self.tr("energy.refresh"),
+                    "energy-refresh",
+                    false,
+                    cx.listener(|app, _, _, cx| {
+                        app.energy.refresh();
+                        cx.notify();
+                    }),
+                ));
+            }
+            EnergyState::Ready => {}
+        }
+
+        let visible = self.energy.visible();
+        let mut body = div().flex().flex_col().gap_2();
+        match &self.energy.state {
+            EnergyState::Idle => {
+                body = body.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .child(self.tr("energy.idle")),
+                );
+            }
+            EnergyState::Loading => {
+                body = body.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .child(self.tr("energy.loading")),
+                );
+            }
+            EnergyState::Failed(error) => {
+                body = body.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.warning)
+                        .child(SharedString::from(error.clone())),
+                );
+            }
+            EnergyState::Empty => {
+                body = body.child(empty_state(theme, self.tr("energy.empty")));
+            }
+            EnergyState::Ready => {
+                let mut by_domain: std::collections::BTreeMap<
+                    String,
+                    Vec<hardwarescope::history::SeriesPoint>,
+                > = std::collections::BTreeMap::new();
+                for row in &visible {
+                    if let Some(power) = row.power_watts.filter(|value| value.is_finite()) {
+                        by_domain.entry(row.domain.clone()).or_default().push(
+                            hardwarescope::history::SeriesPoint {
+                                at_ms: row.at_ms,
+                                value: Some(power),
+                            },
+                        );
+                    }
+                }
+                if by_domain.is_empty() {
+                    body = body.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(self.tr("energy.no_power")),
+                    );
+                } else {
+                    let series: Vec<ChartSeries> = by_domain
+                        .into_iter()
+                        .map(|(domain, points)| {
+                            ChartSeries::new(domain, points, theme.accent, Unit::Watts)
+                        })
+                        .collect();
+                    let entity = cx.entity();
+                    let on_event = move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {
+                        entity.update(cx, |app, cx| {
+                            app.handle_chart_event("energy-observations", event);
+                            cx.notify();
+                        });
+                    };
+                    body = body.child(interactive_chart(
+                        theme,
+                        "energy-observations-chart",
+                        series,
+                        150.0,
+                        self.view.chart_state("energy-observations"),
+                        on_event,
+                    ));
+                }
+                let qualities: std::collections::BTreeSet<&str> =
+                    visible.iter().map(|row| row.quality.as_str()).collect();
+                body = body.child(
+                    div()
+                        .text_size(px(9.5))
+                        .font_family(theme.mono_font.clone())
+                        .text_color(theme.text_faint)
+                        .child(SharedString::from(format!(
+                            "{} rows · domains {} · quality {}",
+                            visible.len(),
+                            self.energy.domains().join(","),
+                            qualities.into_iter().collect::<Vec<_>>().join(",")
+                        ))),
+                );
+                for row in visible.iter().take(10) {
+                    body = body.child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(format!(
+                                "{} · {} · {} · {} · power {} · energy {}",
+                                hardwarescope::model::format_unix_ms_utc(row.at_ms),
+                                row.domain,
+                                row.kind,
+                                row.quality,
+                                row.power_watts
+                                    .map(|value| format!("{value:.3} W"))
+                                    .unwrap_or_else(|| "-".to_string()),
+                                row.energy_joules
+                                    .map(|value| format!("{value:.3} J"))
+                                    .unwrap_or_else(|| "-".to_string())
+                            ))),
+                    );
+                }
+            }
+        }
+
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(header)
+            .child(body)
     }
 
     // ----------------------------------------------------------------- Network
