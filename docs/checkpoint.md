@@ -135,6 +135,18 @@ Full suite: `passed=975 failed=0 ignored=2`.
 - Numerical evaluation is a local dataset (12/12 cases), not physical
   calibration.
 
+## Latest local gate and artifact (1.2.0)
+
+- Full gate: `cargo test --locked` -> 989 passed, 0 failed, 2 ignored;
+  Clippy and formatting clean.
+- Archive from code commit `5380dd9`:
+  `dist/hardwarescope-1.2.0-dev-linux-x86_64.tar.gz`, 25,860,565 bytes,
+  SHA-256 `e6541f836df95911d1ee0ea685a8b7cbc933db3b777ed519dddecdf6529fe9d1`;
+  extraction, version report and inner checksums verified; archive creation
+  reproducible from the same binaries (executable reproducibility not claimed).
+- CI: run `50859191541` for `5380dd9` was still in progress at the latest
+  check (conclusion not assumed); run `50855732441` for `d856beb` succeeded.
+
 ## Next actionable step
 
 Phase C: connect real read-only power/energy sources to `Measurement`
