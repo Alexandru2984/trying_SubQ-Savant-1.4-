@@ -267,6 +267,48 @@ impl HardwareScopeApp {
                     },
                     false,
                 ),
+                (
+                    "Energy capability",
+                    {
+                        let capabilities: Vec<&str> = host
+                            .host
+                            .capabilities
+                            .iter()
+                            .filter(|capability| {
+                                let capability = capability.to_ascii_lowercase();
+                                capability.contains("power")
+                                    || capability.contains("battery")
+                                    || capability.contains("energy")
+                                    || capability.contains("rapl")
+                                    || capability.contains("gpu")
+                                    || capability.contains("thermal")
+                            })
+                            .map(String::as_str)
+                            .collect();
+                        if capabilities.is_empty() {
+                            "not reported".to_string()
+                        } else {
+                            capabilities.join(", ")
+                        }
+                    },
+                    false,
+                ),
+                (
+                    "Energy freshness",
+                    {
+                        let (age, freshness) =
+                            data_freshness(now_ms, host.host.last_telemetry_ms, 60_000);
+                        format!(
+                            "{age} ({})",
+                            match freshness {
+                                DataFreshness::Fresh => "fresh",
+                                DataFreshness::Stale => "stale",
+                                DataFreshness::Never => "no telemetry",
+                            }
+                        )
+                    },
+                    false,
+                ),
                 ("Group", host.host.group.clone(), false),
                 ("Environment", host.host.environment.clone(), false),
                 ("Role", host.host.role.clone(), false),
