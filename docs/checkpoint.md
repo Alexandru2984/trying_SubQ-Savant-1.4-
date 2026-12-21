@@ -123,9 +123,9 @@ Full suite: `passed=975 failed=0 ignored=2`.
   bytes, SHA-256 `74d9a59afdd636f4535b4cb0680bd364297efab21db40c941ba796ca0cdf03cd`;
   extraction, three version reports and inner checksums verified; archive
   creation reproducible from the same binaries.
-- CI: run `50855732441` dispatched for `d856beb` (queued at checkpoint time;
-  conclusion not assumed). Earlier runs `50831557472` and `50833226128`
-  succeeded on older commits.
+- CI: run `50855732441` for `d856beb` completed with conclusion `success`.
+  Earlier runs `50831557472` and `50833226128` also succeeded. No run covers
+  the later commits (`0a31778`, `182c6ff`, `2d2a376`).
 
 ## Remaining integration gaps
 
