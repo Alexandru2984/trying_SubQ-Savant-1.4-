@@ -144,8 +144,8 @@ Full suite: `passed=975 failed=0 ignored=2`.
   SHA-256 `e6541f836df95911d1ee0ea685a8b7cbc933db3b777ed519dddecdf6529fe9d1`;
   extraction, version report and inner checksums verified; archive creation
   reproducible from the same binaries (executable reproducibility not claimed).
-- CI: run `50859191541` for `5380dd9` was still in progress at the latest
-  check (conclusion not assumed); run `50855732441` for `d856beb` succeeded.
+- CI: run `50859191541` for `5380dd9` completed with conclusion `success`.
+  Run `50855732441` for `d856beb` also succeeded.
 
 ## Next actionable step
 
