@@ -147,6 +147,11 @@ Full suite: `passed=975 failed=0 ignored=2`.
 - CI: run `50859191541` for `5380dd9` completed with conclusion `success`.
   Run `50855732441` for `d856beb` also succeeded.
 
+## CI for the 1.2.0 head
+
+- Run `50862052457` for `3610602`: completed with conclusion `success`.
+- Runs `50859191541` (`5380dd9`) and `50855732441` (`d856beb`) also succeeded.
+
 ## Next actionable step
 
 Phase C: connect real read-only power/energy sources to `Measurement`
