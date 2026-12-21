@@ -52,6 +52,7 @@ pub mod snapshot;
 pub mod storage;
 pub mod system_events;
 pub mod text;
+pub mod thermal;
 pub mod topology;
 #[cfg(feature = "desktop")]
 pub mod tray;

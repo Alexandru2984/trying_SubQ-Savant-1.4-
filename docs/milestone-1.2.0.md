@@ -10,7 +10,7 @@ Development branch: `development/1.2.0`.
 | A | Branch recovery and baseline | Done | `development/1.1.0` verified at `2f2e89c`, `main` preserved, `development/1.2.0` created, version `1.2.0-dev` |
 | B | Unified energy/power model | Implemented (core) | Units, domains, provenance, quality, counter semantics, trapezoidal integration, real powercap/battery/GPU collectors and schema v14 persistence with tests |
 | C | Energy profiles and battery analysis | Implemented (core) | CPU/GPU/battery/platform profiles, longitudinal capacity, charge/discharge windows, conditional runtime estimates |
-| D | Thermal intelligence | Pending | Heating/cooling/recovery windows, comparable-workload analysis, observed throttling indicators with confidence |
+| D | Thermal intelligence | Implemented (core) | Heating/cooling/recovery windows, comparable-workload analysis, observed throttling indicators with confidence |
 | E | Efficiency analysis | Pending | Joules/operation, performance per watt, idle baselines, repeatability, explicit missing prerequisites |
 | F | Explainable energy/thermal diagnostics | Pending | Versioned rules with evidence, contradictions, missing evidence, confidence and limitations |
 | G | Native GPUI workspaces | Pending | Energy, Thermal Intelligence, Battery Analytics and Efficiency Comparison with interactive charts and bounded background queries |

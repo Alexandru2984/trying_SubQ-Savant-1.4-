@@ -11,6 +11,7 @@ Development on `development/1.2.0`, created from the verified
 
 ### Added
 
+- Thermal intelligence (`src/thermal.rs`): robust heating/cooling/plateau trends with sustained-change detection, observed recovery windows, and evidence-qualified throttling indicators that never infer thermal throttling from frequency alone.
 - Energy-domain profiles and battery analytics (`src/energy_profile.rs`): per-domain integrated energy/mean/peak with overlap-aware partial aggregation, longitudinal battery capacity history, charge/discharge window segmentation, and conditional runtime estimates with explicit refusals.
 - Real read-only power/energy collectors: powercap/RAPL CPU domains (counter maximum preserved), battery power and remaining/full/design energy with exact watt-hour conversion, and per-device GPU power with explicit unavailable states.
 - Local history schema v14 (`energy_observations`) with canonical-digest deduplication, bounded listing, revalidated loads and pruning; additive migration from v13.

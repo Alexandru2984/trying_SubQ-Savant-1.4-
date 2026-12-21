@@ -43,7 +43,7 @@ checksummed local archive.
 Important files: `src/energy.rs`, `src/lib.rs`, `docs/energy-model.md`,
 `docs/milestone-1.2.0.md`.
 
-Full suite: `passed=962 failed=0 ignored=2`.
+Full suite: `passed=966 failed=0 ignored=2`.
 
 ## Phase C (core) — energy profiles and battery analytics
 
@@ -58,6 +58,17 @@ Full suite: `passed=962 failed=0 ignored=2`.
   contains `"charging"`, so the negative state is now checked first.
 - No migration was required: capacity and windows are derived from the v14
   energy observations.
+
+## Phase D (core) — thermal intelligence
+
+- `src/thermal.rs`: robust median-slope thermal trends (heating/cooling/plateau)
+  with sustained-change detection and gap exclusion; observed recovery windows
+  (drop, duration, settled state, ambient/fan limitations); evidence-qualified
+  throttling indicators that separate a hardware-reported counter from inferred
+  frequency behavior and never call a frequency drop alone thermal throttling.
+- Tests: spike-resistant heating/cooling/plateau, insufficient and gapped data,
+  recovery windows, counter-reported vs inferred vs insufficient throttling.
+- No migration required; the module consumes observed temperature samples.
 
 ## Next actionable step
 
