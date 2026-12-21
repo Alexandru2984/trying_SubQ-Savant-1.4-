@@ -125,6 +125,7 @@ fn test_app_with_inventory(
         profiles: super::profiles::ProfilesUi::default(),
         trends: super::trends::TrendsUi::default(),
         comparison: super::comparison::ComparisonUi::default(),
+        energy: super::energy::EnergyUi::default(),
         theme,
         system_prefers_dark: true,
         focus_handle: cx.focus_handle(),

@@ -43,7 +43,7 @@ checksummed local archive.
 Important files: `src/energy.rs`, `src/lib.rs`, `docs/energy-model.md`,
 `docs/milestone-1.2.0.md`.
 
-Full suite: `passed=972 failed=0 ignored=2`.
+Full suite: `passed=974 failed=0 ignored=2`.
 
 ## Phase C (core) — energy profiles and battery analytics
 
@@ -84,6 +84,18 @@ Full suite: `passed=972 failed=0 ignored=2`.
   rule's finding and abstention path, determinism.
 - CI: runs `50831557472` and `50833226128` succeeded; no run exists yet for the
   newest commits.
+
+## Phase G (started) — Energy workspace state
+
+- `src/app/energy.rs`: bounded background query over persisted energy
+  observations, cancellation/generation handling, explicit
+  idle/loading/ready/empty/failed states, stale detection, domain-kind and text
+  filtering, and distinct-domain listing.
+- Wired into the application: requested on navigation to the Power page and
+  polled by the ticker.
+- Tests: worker load/filter, missing database and empty database.
+- The GPUI Energy panel and interactive chart are the next step; the state API
+  is marked dead-code-allowed only until that panel exists.
 
 ## Next actionable step
 

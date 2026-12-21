@@ -3824,7 +3824,7 @@ impl Storage {
                  ON CONFLICT(digest) DO NOTHING",
                 params![
                     to_sql_timestamp(measurement.at_ms)?,
-                    format!("{:?}", measurement.domain.kind).to_ascii_lowercase(),
+                    measurement.domain.kind.slug(),
                     measurement.domain.identity,
                     format!("{:?}", measurement.kind).to_ascii_lowercase(),
                     measurement.quality.slug(),

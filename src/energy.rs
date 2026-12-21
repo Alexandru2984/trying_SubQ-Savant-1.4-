@@ -96,6 +96,21 @@ pub enum DomainKind {
     Unknown,
 }
 
+impl DomainKind {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::CpuPackage => "cpu_package",
+            Self::CpuSubdomain => "cpu_subdomain",
+            Self::Gpu => "gpu",
+            Self::Battery => "battery",
+            Self::Storage => "storage",
+            Self::Platform => "platform",
+            Self::ExternalPower => "external_power",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// One measurement boundary with an optional stable device identity.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MeasurementDomain {
