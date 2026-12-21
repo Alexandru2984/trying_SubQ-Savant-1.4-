@@ -579,6 +579,32 @@ pub fn battery_analytics(
     }
 }
 
+/// Integrate available power observations inside an inclusive window.
+///
+/// Measurements outside the window are ignored and unavailable values are
+/// skipped by the integrator. This is the numerical basis for benchmark energy
+/// windows; coverage is reported so a sparse window is not mistaken for a
+/// complete measurement.
+pub fn energy_in_window(
+    measurements: &[Measurement],
+    start_ms: u64,
+    end_ms: u64,
+    max_gap_ms: u64,
+) -> crate::energy::EnergyIntegration {
+    let mut samples: Vec<PowerSample> = measurements
+        .iter()
+        .filter(|measurement| measurement.at_ms >= start_ms && measurement.at_ms <= end_ms)
+        .filter_map(|measurement| {
+            measurement.power_watts.map(|watts| PowerSample {
+                at_ms: measurement.at_ms,
+                watts: Some(watts),
+            })
+        })
+        .collect();
+    samples.sort_by_key(|sample| sample.at_ms);
+    integrate_power(&samples, max_gap_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -876,5 +902,29 @@ mod tests {
         assert_eq!(report.generated_at_ms, 30_000);
         // Two power observations are not enough for a runtime estimate.
         assert_eq!(report.runtime, Err(RuntimeRefusal::TooFewPowerSamples));
+    }
+
+    #[test]
+    fn energy_in_window_ignores_outside_observations_and_reports_coverage() {
+        let domain = MeasurementDomain::cpu_package();
+        let provenance = MeasurementProvenance::new("powercap", "sysfs", None);
+        let measurements: Vec<Measurement> = [0u64, 1_000, 2_000, 3_000]
+            .iter()
+            .map(|at| Measurement::power(domain.clone(), Some(10.0), *at, provenance.clone()))
+            .collect();
+        let window = energy_in_window(&measurements, 1_000, 2_000, 5_000);
+        // One second at 10 W.
+        assert!((window.energy_joules.unwrap() - 10.0).abs() < 1e-9);
+        assert_eq!(window.covered_ms, 1_000);
+        assert_eq!(window.segments, 1);
+        assert_eq!(window.coverage_percent, 100.0);
+        let empty = energy_in_window(&measurements, 10_000, 20_000, 5_000);
+        assert!(empty.energy_joules.is_none());
+        assert!(
+            empty
+                .limitations
+                .iter()
+                .any(|line| line.contains("No interval"))
+        );
     }
 }
