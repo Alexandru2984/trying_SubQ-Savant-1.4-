@@ -71,6 +71,7 @@ fn test_app_with_inventory(
         investigation: InvestigationUi::new(cx.focus_handle()),
         topology,
         topology_at_ms: 0,
+        topology_history: Vec::new(),
         health_profile: None,
         health_ui: HealthUi::new(),
         timeline: hardwarescope::analytics::Timeline::new(10),
@@ -480,6 +481,72 @@ async fn profile_and_comparison_workspaces_render_with_interactive_charts(cx: &m
             },
         );
         assert!(app.view.chart_state("comparison-detail").zoom.is_some());
+    });
+}
+
+#[gpui::test]
+async fn diagnostics_and_topology_workspaces_render_with_interactive_charts(
+    cx: &mut TestAppContext,
+) {
+    use crate::ui::charts::{ChartEvent, TimeRange};
+    use hardwarescope::storage::ConfigurationSnapshotRow;
+
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    let base = hardwarescope::model::unix_millis();
+    app.update(cx, |app, _| {
+        for (index, value) in [10.0, 20.0, 30.0].into_iter().enumerate() {
+            app.push_history("cpu.usage.total", base + index as u64 * 1_000, Some(value));
+            app.push_history(
+                "memory.pressure.some",
+                base + index as u64 * 1_000,
+                Some(1.0),
+            );
+        }
+        app.topology_history = vec![
+            ConfigurationSnapshotRow {
+                id: 1,
+                observed_at_ms: base,
+                app_version: "test".into(),
+                format_version: 1,
+                digest: "a".repeat(64),
+                component_count: 10,
+            },
+            ConfigurationSnapshotRow {
+                id: 2,
+                observed_at_ms: base + 60_000,
+                app_version: "test".into(),
+                format_version: 1,
+                digest: "b".repeat(64),
+                component_count: 12,
+            },
+        ];
+    });
+
+    click(cx, "nav-DIA");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Diagnostics);
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        app.handle_chart_event(
+            "diagnostics-live",
+            ChartEvent::ZoomIn {
+                full: TimeRange::new(base, base + 60_000),
+            },
+        );
+        assert!(app.view.chart_state("diagnostics-live").zoom.is_some());
+    });
+
+    click(cx, "nav-TOP");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Topology);
+    cx.run_until_parked();
+    app.update(cx, |app, _| {
+        app.handle_chart_event(
+            "topology-history",
+            ChartEvent::ZoomIn {
+                full: TimeRange::new(base, base + 60_000),
+            },
+        );
+        assert!(app.view.chart_state("topology-history").zoom.is_some());
     });
 }
 

@@ -4,9 +4,11 @@ use std::collections::HashSet;
 
 use hardwarescope::evidence::CapabilityState;
 use hardwarescope::health::{ComponentHealth, HealthChange, HealthState};
+use hardwarescope::model::Unit;
 use hardwarescope::topology::TopologyKind;
 
 use super::*;
+use crate::ui::charts::{ChartSeries, interactive_chart};
 
 impl HardwareScopeApp {
     fn topology_filter_chips(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -660,6 +662,68 @@ impl HardwareScopeApp {
             .child(body)
     }
 
+    /// Longitudinal component-count chart over stored configuration
+    /// snapshots. Metadata-only and bounded; no database work per frame.
+    fn topology_history_chart(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.topology_history.is_empty() {
+            return panel(theme).p_3().child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("topology.history_empty")),
+            );
+        }
+        let mut rows: Vec<_> = self.topology_history.iter().collect();
+        rows.sort_by_key(|row| (row.observed_at_ms, row.id));
+        let points: Vec<hardwarescope::history::SeriesPoint> = rows
+            .iter()
+            .map(|row| hardwarescope::history::SeriesPoint {
+                at_ms: row.observed_at_ms,
+                value: Some(row.component_count as f64),
+            })
+            .collect();
+        let first = rows.first().map(|row| row.observed_at_ms).unwrap_or(0);
+        let last = rows.last().map(|row| row.observed_at_ms).unwrap_or(0);
+        let entity = cx.entity();
+        let on_event = move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {
+            entity.update(cx, |app, cx| {
+                app.handle_chart_event("topology-history", event);
+                cx.notify();
+            });
+        };
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("topology.history")))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_faint)
+                    .child(SharedString::from(format!(
+                        "{} snapshots · {} .. {}",
+                        rows.len(),
+                        hardwarescope::model::format_unix_ms_utc(first),
+                        hardwarescope::model::format_unix_ms_utc(last)
+                    ))),
+            )
+            .child(interactive_chart(
+                theme,
+                "topology-history-chart",
+                vec![ChartSeries::new(
+                    self.tr("topology.history_series").to_string(),
+                    points,
+                    theme.accent,
+                    Unit::Count,
+                )],
+                140.0,
+                self.view.chart_state("topology-history"),
+                on_event,
+            ))
+    }
+
     pub(crate) fn page_topology(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -670,6 +734,7 @@ impl HardwareScopeApp {
                 self.tr("nav.topology"),
                 self.tr("topology.subtitle"),
             ))
+            .child(self.topology_history_chart(theme, cx))
             .child(
                 div()
                     .flex()

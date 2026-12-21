@@ -1,6 +1,7 @@
 //! Hardware snapshot panel and the diagnostic center page.
 
 use super::*;
+use crate::ui::charts::{ChartSeries, interactive_chart};
 
 impl HardwareScopeApp {
     pub(crate) fn snapshot_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -259,6 +260,59 @@ impl HardwareScopeApp {
                     .child(summary),
             )
             .child(changes)
+    }
+
+    /// Live CPU/pressure context chart. Series come from the bounded in-memory
+    /// histories; nothing is queried while rendering.
+    fn live_context_chart(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut series = Vec::new();
+        for (id, label) in [
+            ("cpu.usage.total", "CPU usage"),
+            ("cpu.usage.iowait", "CPU I/O wait"),
+            ("memory.pressure.some", "Memory pressure"),
+        ] {
+            if let Some(history) = self.histories.get(id) {
+                let points: Vec<hardwarescope::history::SeriesPoint> =
+                    history.points().copied().collect();
+                if !points.is_empty() {
+                    series.push(ChartSeries::new(
+                        label.to_string(),
+                        points,
+                        theme.accent,
+                        Unit::Percent,
+                    ));
+                }
+            }
+        }
+        if series.is_empty() {
+            return panel(theme).p_3().child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("diagnostics.live_chart_empty")),
+            );
+        }
+        let entity = cx.entity();
+        let on_event = move |event, _window: &mut gpui::Window, cx: &mut gpui::App| {
+            entity.update(cx, |app, cx| {
+                app.handle_chart_event("diagnostics-live", event);
+                cx.notify();
+            });
+        };
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("diagnostics.live_chart")))
+            .child(interactive_chart(
+                theme,
+                "diagnostics-live-chart",
+                series,
+                140.0,
+                self.view.chart_state("diagnostics-live"),
+                on_event,
+            ))
     }
 
     pub(crate) fn timeline_panel(&self, theme: &Theme) -> impl IntoElement {
@@ -601,6 +655,7 @@ impl HardwareScopeApp {
                 self.tr("nav.diagnostics"),
                 self.tr("diagnostics.subtitle"),
             ))
+            .child(self.live_context_chart(theme, cx))
             .child(
                 div()
                     .flex()

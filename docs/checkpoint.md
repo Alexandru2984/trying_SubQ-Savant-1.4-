@@ -72,7 +72,7 @@ yet.
   only).
 - Health Trends workspace (`Page::Trends`, marker `TRD`) over the same bounded query with state/direction filters, an interactive median chart, revision evidence table and configuration associations.
 - Comparison workspace (`Page::Comparison`, marker `CMP`) for profile-revision, configuration-snapshot, benchmark-run and diagnostic-finding comparison with compatibility warnings, plus an evidence-based findings panel in the Diagnostics workspace.
-- Interactive baseline-vs-current charts in the Profiles and Comparison workspaces, sharing the chart-state and unit-mapping helpers with Health Trends.
+- Interactive baseline-vs-current charts in the Profiles and Comparison workspaces, a live CPU/pressure chart in Diagnostics and a component-count history chart in Hardware Topology, sharing the chart-state and unit-mapping helpers with Health Trends.
 - GPUI navigation tests plus thirteen state/filter/worker tests across the three workspaces.
 
 ## Phase F (core) — deterministic scenario evaluation
@@ -95,7 +95,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=940 failed=0 ignored=2
+  passed=941 failed=0 ignored=2
 ```
 
 ## System events and diagnostic timeline (core implemented)

@@ -439,6 +439,8 @@ pub struct HardwareScopeApp {
     pub(crate) investigation: InvestigationUi,
     pub(crate) topology: hardwarescope::topology::HardwareTopology,
     topology_at_ms: u64,
+    /// Metadata-only history of stored configuration snapshots.
+    pub(crate) topology_history: Vec<hardwarescope::storage::ConfigurationSnapshotRow>,
     pub(crate) health_profile: Option<hardwarescope::health::HealthProfile>,
     pub(crate) health_ui: HealthUi,
     pub(crate) timeline: hardwarescope::analytics::Timeline,
@@ -632,6 +634,7 @@ impl HardwareScopeApp {
             investigation: InvestigationUi::new(cx.focus_handle()),
             topology,
             topology_at_ms: 0,
+            topology_history: Vec::new(),
             health_profile: None,
             health_ui: HealthUi::new(),
             timeline: hardwarescope::analytics::Timeline::new(500),
@@ -2759,6 +2762,19 @@ impl HardwareScopeApp {
         }
     }
 
+    /// Reload the bounded configuration-snapshot metadata used by the
+    /// topology history chart. One indexed query per navigation, never per
+    /// frame.
+    pub(crate) fn reload_topology_history(&mut self) {
+        self.topology_history.clear();
+        let Some(storage) = &self.storage else {
+            return;
+        };
+        if let Ok(rows) = storage.configuration_snapshots(50) {
+            self.topology_history = rows;
+        }
+    }
+
     pub(crate) fn navigate(&mut self, page: Page) {
         self.view.page = page;
         self.view.search_focused = false;
@@ -2776,6 +2792,9 @@ impl HardwareScopeApp {
         }
         if page == Page::Comparison {
             self.comparison.request(self.database_path.clone());
+        }
+        if page == Page::Topology {
+            self.reload_topology_history();
         }
         if page == Page::Diagnostics
             && self.profiles.data.entries.is_empty()
