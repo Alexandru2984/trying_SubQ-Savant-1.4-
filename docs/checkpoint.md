@@ -93,7 +93,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=930 failed=0 ignored=2
+  passed=931 failed=0 ignored=2
 ```
 
 ## System events and diagnostic timeline (core implemented)
@@ -107,7 +107,7 @@ cargo test --locked
   revisions, configuration changes and benchmark markers with explicit
   `Observed`/`Derived`/`Associated`/`Uncertain` certainty, bounded to 8,192
   entries and an optional inclusive range.
-- Real read-only collection: boot time from `/proc/stat` `btime`.
+- Real read-only collection: boot time from `/proc/stat` `btime`, debounced hotplug batches and the existing battery/power, network, filesystem, USB and PCIe-link detectors through a tested adapter.
 - CLI `timeline [--database PATH] [--from MS] [--to MS] [--limit N] [--json]`,
   integrated with stored profiles, findings, configuration diffs and recent
   benchmark results.

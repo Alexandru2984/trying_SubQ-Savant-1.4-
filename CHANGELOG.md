@@ -11,6 +11,11 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- System-event adapters for the existing read-only detectors: battery/AC,
+  network, filesystem, USB and PCIe-link incident events are converted into
+  bounded `SystemEvent`s with preserved summary, evidence and provenance, and
+  debounced hotplug batches become device-change events with monotonic batch
+  time. No new privilege or remote data is introduced.
 - Topology edge provenance: every `TopologyEdge` now carries a certainty (`Observed`/`Inferred`/`Uncertain`), the reporting mechanism and its observation time, and configuration snapshots persist the bounded edge list as `EdgeEvidence` (older documents still parse).
 - Explicit “record findings as incident events” action in the Diagnostics evidence panel, inserting derived diagnostic events into the incident store.
 - Optional diagnostic section in evidence bundles (`DiagnosticEvidence`):

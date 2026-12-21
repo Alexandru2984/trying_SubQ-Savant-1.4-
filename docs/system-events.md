@@ -21,9 +21,18 @@ temporally aligned diagnostic timeline (`src/system_events.rs`). CLI:
 | `synthetic` | True only for scenario/test data |
 
 No source requires root. Kernel logs (`dmesg`/`/dev/kmsg`) and journal content
-are **not** read. The implemented real collector reads the boot time from
-`/proc/stat` `btime`; other event kinds are produced by existing read-only
-state-change detectors when wired to the model.
+are **not** read. The implemented real collectors are:
+
+- boot time from `/proc/stat` `btime`;
+- debounced sysfs hotplug batches (`from_hotplug_batch`, monotonic batch time
+  plus a supplied wall time);
+- the existing battery/power, network, filesystem, USB and PCIe-link
+  state-change detectors through `SystemEvent::from_incident_event`, which
+  preserves their summary, evidence and provenance and maps them to
+  power-source, network, storage, device-change or collection-gap events.
+
+The adapter is a representation change, not a new measurement source; it adds
+no privileges and no new remote data.
 
 ## Temporal alignment
 

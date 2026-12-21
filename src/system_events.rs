@@ -49,6 +49,10 @@ pub enum SystemEventKind {
     ClockDiscontinuity,
     CollectionGap,
     SensorAvailability,
+    /// A device appeared or changed state without a confirmed add/remove.
+    DeviceChange,
+    /// An application event without a more specific system-event meaning.
+    Other,
 }
 
 impl SystemEventKind {
@@ -69,6 +73,8 @@ impl SystemEventKind {
             Self::ClockDiscontinuity => "clock_discontinuity",
             Self::CollectionGap => "collection_gap",
             Self::SensorAvailability => "sensor_availability",
+            Self::DeviceChange => "device_change",
+            Self::Other => "other",
         }
     }
 }
@@ -211,6 +217,78 @@ impl SystemEvent {
     pub fn with_evidence(mut self, evidence: impl Into<String>) -> Self {
         self.evidence.push(evidence.into());
         self.with_identity()
+    }
+
+    /// Adapt an event produced by an existing read-only state-change detector
+    /// (battery/power, filesystem, network, USB, PCIe link, hotplug, ...).
+    ///
+    /// The detector's summary, evidence and provenance are preserved. This is
+    /// a representation adapter, not a new measurement source.
+    pub fn from_incident_event(event: &crate::incident::IncidentEvent) -> Self {
+        use crate::incident::{EventCategory, IncidentSeverity};
+
+        let kind = match event.category {
+            EventCategory::Thermal => SystemEventKind::ThermalEvent,
+            EventCategory::SensorAvailability => SystemEventKind::SensorAvailability,
+            EventCategory::Hotplug => SystemEventKind::DeviceChange,
+            EventCategory::Power | EventCategory::Battery | EventCategory::PowerMode => {
+                SystemEventKind::PowerSourceChange
+            }
+            EventCategory::Storage => SystemEventKind::StorageEvent,
+            EventCategory::Network => SystemEventKind::NetworkChange,
+            EventCategory::SuspendResume => SystemEventKind::Resume,
+            EventCategory::Collector => SystemEventKind::CollectionGap,
+            _ => SystemEventKind::Other,
+        };
+        let hint = format!(
+            "{} {:?} {}",
+            event.provenance.source, event.provenance.collector, event.title_key
+        )
+        .to_ascii_lowercase();
+        let source = if hint.contains("benchmark") {
+            EventSource::Benchmark
+        } else if hint.contains("battery") || hint.contains("power") {
+            EventSource::PowerSupply
+        } else if hint.contains("thermal") {
+            EventSource::Thermal
+        } else if hint.contains("usb")
+            || hint.contains("pci")
+            || hint.contains("hotplug")
+            || hint.contains("network")
+            || hint.contains("filesystem")
+            || hint.contains("hwmon")
+        {
+            EventSource::Sysfs
+        } else if hint.contains("proc") {
+            EventSource::Proc
+        } else {
+            EventSource::Application
+        };
+        let severity = match event.severity {
+            IncidentSeverity::Info => DiagnosticSeverity::Info,
+            IncidentSeverity::Warning => DiagnosticSeverity::Warning,
+            IncidentSeverity::Critical => DiagnosticSeverity::Critical,
+        };
+        let subject = event
+            .component
+            .as_deref()
+            .or(event.sensor_id.as_deref())
+            .unwrap_or("system");
+        let summary = if event.summary.is_empty() {
+            event.title_key.clone()
+        } else {
+            event.summary.clone()
+        };
+        let mut adapted = Self::observed(kind, source, event.at_ms, Some(subject), summary)
+            .with_severity(severity);
+        if let Some(monotonic) = event.monotonic_ms {
+            adapted = adapted.with_monotonic(monotonic);
+        }
+        for evidence in &event.evidence {
+            adapted = adapted.with_evidence(format!("{}: {}", evidence.source, evidence.text));
+        }
+        adapted.synthetic = event.provenance.synthetic || event.provenance.replay;
+        adapted
     }
 }
 
@@ -696,6 +774,36 @@ pub fn build_timeline(input: &TimelineInput<'_>) -> DiagnosticTimeline {
     }
 }
 
+/// Convert a debounced sysfs hotplug batch into a bounded device-change event.
+///
+/// The batch carries changed entry names and a monotonic batch time, not a
+/// wall clock, so the caller supplies the observation time.
+pub fn from_hotplug_batch(
+    batch: &crate::platform::linux::hotplug::HotplugBatch,
+    observed_at_ms: u64,
+) -> SystemEvent {
+    let mut event = SystemEvent::observed(
+        SystemEventKind::DeviceChange,
+        EventSource::Sysfs,
+        observed_at_ms,
+        Some("hotplug"),
+        format!("{} sysfs entr(y/ies) changed", batch.len()),
+    )
+    .with_monotonic(batch.at_ms);
+    if !batch.names.is_empty() {
+        event = event.with_evidence(
+            batch
+                .names
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    event
+}
+
 /// Read the boot time from `/proc/stat` as a bounded, read-only event.
 ///
 /// Returns `None` when the kernel does not expose `btime` or it is malformed.
@@ -933,6 +1041,79 @@ mod tests {
         assert_eq!(timeline.entries.len(), 5);
         assert_eq!(timeline.range_start_ms, 5_000);
         assert_eq!(timeline.range_end_ms, 9_000);
+    }
+
+    #[test]
+    fn existing_state_change_detectors_are_adapted() {
+        use crate::model::devices::UsbDevice;
+        use crate::model::snapshot::{BatterySample, NetInfo};
+
+        // Battery / AC transition.
+        let previous = vec![BatterySample {
+            name: "BAT0".into(),
+            status: "Discharging".into(),
+            ac_online: Some(false),
+            capacity_percent: Some(80.0),
+            ..Default::default()
+        }];
+        let current = vec![BatterySample {
+            name: "BAT0".into(),
+            status: "Charging".into(),
+            ac_online: Some(true),
+            capacity_percent: Some(81.0),
+            ..Default::default()
+        }];
+        let changes = crate::battery_state::diff_batteries(&previous, &current);
+        assert!(!changes.is_empty());
+        let adapted = SystemEvent::from_incident_event(&changes[0].to_incident_event(5_000));
+        assert_eq!(adapted.kind, SystemEventKind::PowerSourceChange);
+        assert_eq!(adapted.source, EventSource::PowerSupply);
+        assert_eq!(adapted.at_ms, 5_000);
+        assert!(!adapted.synthetic);
+
+        // Network link-state change.
+        let previous = vec![NetInfo {
+            name: "eth0".into(),
+            kind: "ethernet".into(),
+            virtual_interface: false,
+            operational_state: Some("up".into()),
+            speed_mbps: Some(1000),
+            mtu: Some(1500),
+        }];
+        let current = vec![NetInfo {
+            operational_state: Some("down".into()),
+            ..previous[0].clone()
+        }];
+        let changes = crate::network_state::diff_network_interfaces(&previous, &current);
+        assert!(!changes.is_empty());
+        let adapted = SystemEvent::from_incident_event(&changes[0].to_incident_event(6_000));
+        assert_eq!(adapted.kind, SystemEventKind::NetworkChange);
+        assert_eq!(adapted.source, EventSource::Sysfs);
+        assert_eq!(adapted.at_ms, 6_000);
+
+        // USB appearance.
+        let usb = UsbDevice {
+            topology: "1-1".into(),
+            product: Some("Keyboard".into()),
+            ..Default::default()
+        };
+        let changes = crate::usb_state::diff_usb_devices(&[], &[usb]);
+        assert!(!changes.is_empty());
+        let adapted = SystemEvent::from_incident_event(&changes[0].to_incident_event(7_000));
+        assert_eq!(adapted.kind, SystemEventKind::DeviceChange);
+        assert_eq!(adapted.source, EventSource::Sysfs);
+
+        // Debounced hotplug batch (monotonic batch time, supplied wall time).
+        let batch = crate::platform::linux::hotplug::HotplugBatch {
+            names: vec!["0000:01:00.0".into()],
+            at_ms: 1_234,
+        };
+        let adapted = from_hotplug_batch(&batch, 8_000);
+        assert_eq!(adapted.kind, SystemEventKind::DeviceChange);
+        assert_eq!(adapted.at_ms, 8_000);
+        assert_eq!(adapted.monotonic_ms, Some(1_234));
+        assert!(!adapted.evidence.is_empty());
+        assert!(!adapted.synthetic);
     }
 
     #[test]
