@@ -18,6 +18,15 @@ and privacy-conscious diagnostic reports.
 - Keep hardware access strictly read-only and never require root for ordinary operation.
 - Offer a coherent, modern native interface rather than a collection of demo pages.
 
+## 1.2.0-dev development
+
+Development continues on `development/1.2.0`, created from the verified
+`development/1.1.0` baseline. The first phase adds a unified power/energy
+measurement model with explicit units, domains, provenance, quality states,
+counter semantics and bounded trapezoidal integration. See
+[docs/energy-model.md](docs/energy-model.md) and
+[docs/milestone-1.2.0.md](docs/milestone-1.2.0.md).
+
 ## 1.1.0-dev development
 
 Development happens on `development/1.1.0`; `main` stays at the verified

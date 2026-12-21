@@ -4,6 +4,24 @@ All notable changes to HardwareScope are documented here. The project follows
 semantic versioning for its own application releases while the persisted
 database uses an independent schema version.
 
+## 1.2.0-dev
+
+Development on `development/1.2.0`, created from the verified
+`development/1.1.0` baseline. This is a development version, not a release.
+
+### Added
+
+- Unified power/energy measurement model (`src/energy.rs`): explicit units and
+  conversions, measurement domains with overlap-aware aggregation verdicts,
+  measurement kinds, quality states extending availability, provenance,
+  explicit uncertainty and constructors that never turn an unavailable value
+  into zero.
+- Cumulative-counter semantics distinguishing a monotonic increase, a
+  documented wrap and an ambiguous reset.
+- Bounded trapezoidal power integration with gap exclusion, duplicate handling,
+  out-of-order detection and explicit coverage/limitation reporting, validated
+  against analytic reference results.
+
 ## 1.1.0-dev
 
 Development on `development/1.1.0`; `main` remains at the verified

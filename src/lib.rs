@@ -18,6 +18,7 @@ pub mod destination;
 pub mod diagnosis;
 pub mod diagnostics;
 pub mod doctor;
+pub mod energy;
 pub mod evaluation;
 pub mod evidence;
 pub mod exchange;
