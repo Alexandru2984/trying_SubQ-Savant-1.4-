@@ -97,6 +97,14 @@ Full suite: `passed=975 failed=0 ignored=2`.
 - The Power page now renders the Energy panel: domain filter, measurement-quality summary, bounded observation list and an interactive power chart (`energy-observations`) with hover/zoom/pan/freeze/reset.
 - GPUI test `energy_workspace_renders_with_interactive_chart` covers rendering and chart-state dispatch.
 
+## Distribution artifact
+
+- `dist/hardwarescope-1.2.0-dev-linux-x86_64.tar.gz` with adjacent `.sha256`.
+- 25,721,812 bytes; SHA-256 `3951f269f2b5bc87032edbdda002345acfd48cc885af03368f4e846519891e8b`.
+- Extraction, all three `--version` reports (`1.2.0-dev`) and inner `SHA256SUMS`
+  verified. Archive creation reproducible from the same binaries (two tar runs
+  byte-identical); executable bit-for-bit reproducibility is not claimed.
+
 ## Next actionable step
 
 Phase C: connect real read-only power/energy sources to `Measurement`
