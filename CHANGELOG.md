@@ -17,6 +17,10 @@ Development on `development/1.1.0`; `main` remains at the verified
   and detection latency. Synthetic results are explicitly separate from real
   hardware validation.
 - CLI `evaluate [--json]`.
+- Native Health Trends workspace (`Page::Trends`, marker `TRD`) over the bounded
+  trend query: background loading with cancellation, state/direction filters,
+  an interactive median chart, a bounded revision evidence table and
+  configuration associations.
 - Native Behavioral Profiles workspace (`Page::Profiles`, marker `PRF`): a
   bounded background query with cancellation and stale detection, explicit
   idle/loading/ready/empty/failed states, search/lifecycle/trend filtering, and

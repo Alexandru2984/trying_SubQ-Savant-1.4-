@@ -63,11 +63,11 @@ Important files: `src/configuration.rs`, `src/profile.rs`, `src/diagnosis.rs`,
 `docs/configuration-snapshots.md`, `docs/behavioral-profiles.md`,
 `docs/diagnostic-engine.md`, `docs/longitudinal-trends.md`.
 
-Known limitations: cross-metric lag analysis and the evaluation dataset are
-pending; the remaining GPUI workspaces (Health Trends, Comparison) and the
-Diagnostics evidence view are not implemented yet.
+Known limitations: cross-metric lag analysis is pending; the remaining GPUI
+workspaces (Comparison) and the Diagnostics evidence view are not implemented
+yet.
 
-## Phase E (core) — native Behavioral Profiles workspace
+## Phase E (core) — native Behavioral Profiles and Health Trends workspaces
 
 - New `Page::Profiles` (`PRF`) with its own embedded icon and English/Romanian
   labels.
@@ -79,7 +79,8 @@ Diagnostics evidence view are not implemented yet.
   statistics, confidence reasons, drift candidate, compatibility-checked
   comparison, limitations and configuration markers (temporal association
   only).
-- GPUI navigation test plus six state/filter/worker tests.
+- Health Trends workspace (`Page::Trends`, marker `TRD`) over the same bounded query with state/direction filters, an interactive median chart, revision evidence table and configuration associations.
+- GPUI navigation tests plus nine state/filter/worker tests across both workspaces.
 
 ## Phase F (core) — deterministic scenario evaluation
 
@@ -101,13 +102,12 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=908 failed=0 ignored=1
+  passed=912 failed=0 ignored=1
 ```
 
 ## Next actionable step
 
-Remaining GPUI workspaces (Diagnostics evidence view, Health Trends,
-Comparison), integration with recording/incidents/benchmarks/evidence/fleet/
+Remaining GPUI workspaces (Diagnostics evidence view, Comparison), integration with recording/incidents/benchmarks/evidence/fleet/
 FirmwareScope, performance/endurance qualification and 1.1.0-dev packaging.
 
 ## External owner-dependent gates

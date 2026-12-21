@@ -122,6 +122,7 @@ fn test_app_with_inventory(
         fleet,
         firmware: super::firmware::FirmwareUi::default(),
         profiles: super::profiles::ProfilesUi::default(),
+        trends: super::trends::TrendsUi::default(),
         theme,
         system_prefers_dark: true,
         focus_handle: cx.focus_handle(),
@@ -307,6 +308,23 @@ async fn profiles_navigation_opens_workspace(cx: &mut TestAppContext) {
             | super::profiles::ProfilesState::Idle
             | super::profiles::ProfilesState::Failed(_)
             | super::profiles::ProfilesState::Empty
+    )));
+}
+
+#[gpui::test]
+async fn trends_navigation_opens_workspace(cx: &mut TestAppContext) {
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-TRD");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Trends);
+    // The bounded query runs on a worker thread; the page never fabricates
+    // trend data while it is pending or unavailable.
+    assert!(app.read_with(cx, |app, _| matches!(
+        app.trends.state,
+        super::trends::TrendsState::Loading
+            | super::trends::TrendsState::Idle
+            | super::trends::TrendsState::Failed(_)
+            | super::trends::TrendsState::Empty
     )));
 }
 

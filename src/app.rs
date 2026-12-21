@@ -60,11 +60,13 @@ pub(crate) mod firmware;
 pub(crate) mod fleet;
 pub(crate) mod profiles;
 mod shell;
+pub(crate) mod trends;
 
 use firmware::FirmwareUi;
 use fleet::FleetUi;
 use profiles::ProfilesUi;
 use shell::state_key;
+use trends::TrendsUi;
 
 /// Metrics retained in live history; the per-metric ring is bounded anyway.
 const MAX_TRACKED_METRICS: usize = 512;
@@ -484,6 +486,7 @@ pub struct HardwareScopeApp {
     pub(crate) fleet: FleetUi,
     pub(crate) firmware: FirmwareUi,
     pub(crate) profiles: ProfilesUi,
+    pub(crate) trends: TrendsUi,
     pub(crate) theme: Theme,
     pub(crate) system_prefers_dark: bool,
     pub(crate) focus_handle: FocusHandle,
@@ -608,6 +611,7 @@ impl HardwareScopeApp {
         );
         let firmware = FirmwareUi::default();
         let profiles = ProfilesUi::default();
+        let trends = TrendsUi::default();
         let mut app = Self {
             view: ViewState::from_settings(&settings),
             settings,
@@ -676,6 +680,7 @@ impl HardwareScopeApp {
             fleet,
             firmware,
             profiles,
+            trends,
             theme,
             system_prefers_dark,
             focus_handle: cx.focus_handle(),
@@ -1176,6 +1181,9 @@ impl HardwareScopeApp {
             changed = true;
         }
         if self.profiles.poll() {
+            changed = true;
+        }
+        if self.trends.poll() {
             changed = true;
         }
         if self.fleet.poll_management() {
@@ -2671,6 +2679,9 @@ impl HardwareScopeApp {
         }
         if page == Page::Profiles {
             self.profiles.request(self.database_path.clone());
+        }
+        if page == Page::Trends {
+            self.trends.request(self.database_path.clone());
         }
     }
 

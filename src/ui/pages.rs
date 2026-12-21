@@ -40,6 +40,7 @@ mod processes;
 mod profiles;
 mod storage_system;
 mod topology;
+mod trends;
 
 impl HardwareScopeApp {
     pub(crate) fn render_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -61,6 +62,7 @@ impl HardwareScopeApp {
             Page::Fleet => self.page_fleet(theme, cx).into_any_element(),
             Page::Firmware => self.page_firmware(theme, cx).into_any_element(),
             Page::Profiles => self.page_profiles(theme, cx).into_any_element(),
+            Page::Trends => self.page_trends(theme, cx).into_any_element(),
             Page::Investigation => self.page_investigation(theme, cx).into_any_element(),
             Page::History => self.page_history(theme, cx).into_any_element(),
             Page::Reports => self.page_reports(theme, cx).into_any_element(),

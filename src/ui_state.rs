@@ -315,6 +315,7 @@ pub enum Page {
     Fleet,
     Firmware,
     Profiles,
+    Trends,
     Investigation,
     Benchmarks,
     History,
@@ -323,7 +324,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 21] = [
+    pub const ALL: [Page; 22] = [
         Page::Overview,
         Page::Processor,
         Page::Graphics,
@@ -340,6 +341,7 @@ impl Page {
         Page::Fleet,
         Page::Firmware,
         Page::Profiles,
+        Page::Trends,
         Page::Investigation,
         Page::Benchmarks,
         Page::History,
@@ -365,6 +367,7 @@ impl Page {
             Self::Fleet => "nav.fleet",
             Self::Firmware => "nav.firmware",
             Self::Profiles => "nav.profiles",
+            Self::Trends => "nav.trends",
             Self::Investigation => "nav.investigation",
             Self::Benchmarks => "nav.benchmarks",
             Self::History => "nav.history",
@@ -393,6 +396,7 @@ impl Page {
             Self::Fleet => "icons/fleet.svg",
             Self::Firmware => "icons/firmware.svg",
             Self::Profiles => "icons/profiles.svg",
+            Self::Trends => "icons/trends.svg",
             Self::Investigation => "icons/investigation.svg",
             Self::Benchmarks => "icons/benchmarks.svg",
             Self::History => "icons/history.svg",
@@ -419,6 +423,7 @@ impl Page {
             Self::Fleet => "FLT",
             Self::Firmware => "FWM",
             Self::Profiles => "PRF",
+            Self::Trends => "TRD",
             Self::Investigation => "INV",
             Self::Benchmarks => "BEN",
             Self::History => "HIS",
@@ -1029,7 +1034,7 @@ mod tests {
     fn navigation_wraps_both_ways() {
         assert_eq!(Page::Settings.next(), Page::Overview);
         assert_eq!(Page::Overview.previous(), Page::Settings);
-        assert_eq!(Page::ALL.len(), 21);
+        assert_eq!(Page::ALL.len(), 22);
     }
 
     #[test]
