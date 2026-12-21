@@ -105,6 +105,13 @@ Full suite: `passed=975 failed=0 ignored=2`.
   verified. Archive creation reproducible from the same binaries (two tar runs
   byte-identical); executable bit-for-bit reproducibility is not claimed.
 
+## CI
+
+- Run `50831557472` (`c7e2735`): success.
+- Run `50833226128` (`3f0f47e`): success.
+- Run `50838611127` (`391f452`): dispatched, in progress at checkpoint time;
+  its conclusion must be read from GitHub and is not assumed.
+
 ## Next actionable step
 
 Phase C: connect real read-only power/energy sources to `Measurement`
