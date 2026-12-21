@@ -21,6 +21,7 @@ pub mod doctor;
 pub mod efficiency;
 pub mod energy;
 pub mod energy_diagnosis;
+pub mod energy_evaluation;
 pub mod energy_profile;
 pub mod evaluation;
 pub mod evidence;
