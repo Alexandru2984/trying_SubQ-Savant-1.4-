@@ -99,11 +99,13 @@ Full suite: `passed=975 failed=0 ignored=2`.
 
 ## Distribution artifact
 
-- `dist/hardwarescope-1.2.0-dev-linux-x86_64.tar.gz` with adjacent `.sha256`.
-- 25,721,812 bytes; SHA-256 `3951f269f2b5bc87032edbdda002345acfd48cc885af03368f4e846519891e8b`.
-- Extraction, all three `--version` reports (`1.2.0-dev`) and inner `SHA256SUMS`
-  verified. Archive creation reproducible from the same binaries (two tar runs
-  byte-identical); executable bit-for-bit reproducibility is not claimed.
+- `dist/hardwarescope-1.2.0-dev-linux-x86_64.tar.gz` with adjacent `.sha256`,
+  rebuilt from code commit `182c6ff`.
+- 25,822,811 bytes; SHA-256 `13179fd28d689bd547b3857c9d48d68b82068b26afd0e368ffe6eb6f9d6ce828`.
+- Extraction, `--version` (`1.2.0-dev`) and inner `SHA256SUMS` verified; archive
+  creation reproducible from the same binaries (two tar runs byte-identical).
+  Executable bit-for-bit reproducibility is not claimed.
+
 
 ## CI
 
