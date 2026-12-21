@@ -532,6 +532,53 @@ pub fn power_source_transitions(samples: &[(u64, BatterySample)]) -> Vec<PowerSo
     transitions
 }
 
+/// Bounded battery analytics summary for the native workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatteryAnalyticsReport {
+    pub capacity: BatteryCapacityHistory,
+    pub windows: Vec<ChargeWindow>,
+    pub runtime: Result<RuntimeEstimate, RuntimeRefusal>,
+    pub generated_at_ms: u64,
+}
+
+/// Assemble capacity history, charge windows and a conditional runtime estimate
+/// from persisted measurements and observed battery samples.
+///
+/// Every component keeps its own limitations; a refused runtime estimate is
+/// returned as an explicit reason, not a fabricated duration.
+pub fn battery_analytics(
+    measurements: &[Measurement],
+    samples: &[(u64, BatterySample)],
+    max_gap_ms: u64,
+) -> BatteryAnalyticsReport {
+    let capacity = battery_capacity_history(measurements);
+    let windows = charge_discharge_windows(samples, max_gap_ms);
+    let remaining_wh = capacity
+        .points
+        .iter()
+        .rev()
+        .find_map(|point| point.remaining_wh);
+    let discharge: Vec<f64> = measurements
+        .iter()
+        .filter(|measurement| measurement.domain.kind == crate::energy::DomainKind::Battery)
+        .filter_map(|measurement| measurement.power_watts)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .collect();
+    let runtime = runtime_estimate(remaining_wh, &discharge);
+    let generated_at_ms = measurements
+        .iter()
+        .map(|measurement| measurement.at_ms)
+        .chain(samples.iter().map(|(at, _)| *at))
+        .max()
+        .unwrap_or(0);
+    BatteryAnalyticsReport {
+        capacity,
+        windows,
+        runtime,
+        generated_at_ms,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,5 +813,68 @@ mod tests {
             (3_000, None, Some(true))
         );
         assert!(power_source_transitions(&[]).is_empty());
+    }
+
+    #[test]
+    fn battery_analytics_composes_existing_analyses() {
+        let domain = MeasurementDomain::battery("BAT0");
+        let provenance = MeasurementProvenance::new("power_supply", "sysfs", Some("BAT0"));
+        let mut measurements = Vec::new();
+        for (at, full) in [(1_000, 50.0), (2_000, 45.0)] {
+            measurements.push(
+                Measurement::energy_state(
+                    domain.clone(),
+                    Some(crate::energy::EnergyUnit::WattHours.to_joules(full)),
+                    MeasurementKind::BatteryEnergyState,
+                    at,
+                    provenance.clone(),
+                )
+                .with_note("Reported full-charge energy"),
+            );
+            measurements.push(
+                Measurement::energy_state(
+                    domain.clone(),
+                    Some(crate::energy::EnergyUnit::WattHours.to_joules(20.0)),
+                    MeasurementKind::BatteryEnergyState,
+                    at,
+                    provenance.clone(),
+                )
+                .with_note("Reported remaining energy"),
+            );
+            measurements.push(Measurement::power(
+                domain.clone(),
+                Some(10.0),
+                at,
+                provenance.clone(),
+            ));
+        }
+        let samples = vec![
+            (
+                0,
+                BatterySample {
+                    name: "BAT0".into(),
+                    status: "Discharging".into(),
+                    ac_online: Some(false),
+                    ..Default::default()
+                },
+            ),
+            (
+                30_000,
+                BatterySample {
+                    name: "BAT0".into(),
+                    status: "Discharging".into(),
+                    ac_online: Some(false),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let report = battery_analytics(&measurements, &samples, 60_000);
+        assert_eq!(report.capacity.points.len(), 2);
+        assert!((report.capacity.observed_change_percent.unwrap() + 10.0).abs() < 1e-9);
+        assert_eq!(report.windows.len(), 1);
+        assert_eq!(report.windows[0].kind, ChargeWindowKind::Discharging);
+        assert_eq!(report.generated_at_ms, 30_000);
+        // Two power observations are not enough for a runtime estimate.
+        assert_eq!(report.runtime, Err(RuntimeRefusal::TooFewPowerSamples));
     }
 }
