@@ -2457,6 +2457,33 @@ impl HardwareScopeApp {
         ))
     }
 
+    /// Merged, temporally aligned timeline for the Diagnostics workspace.
+    ///
+    /// Only data already held in memory is used: boot time, adapted incident
+    /// events, diagnostic findings and profile revisions. Configuration and
+    /// benchmark queries stay out of the render path.
+    pub(crate) fn diagnostic_timeline(&self) -> hardwarescope::system_events::DiagnosticTimeline {
+        use hardwarescope::system_events::{self, SystemEvent, TimelineInput};
+
+        let now = hardwarescope::model::unix_millis();
+        let mut events: Vec<SystemEvent> = Vec::new();
+        if let Some(boot) = system_events::collect_boot_event(now) {
+            events.push(boot);
+        }
+        for incident in self.incident_store.incidents() {
+            for event in &incident.events {
+                events.push(SystemEvent::from_incident_event(event));
+            }
+        }
+        let report = self.diagnostic_evidence_report();
+        let profiles = self.diagnostic_profiles();
+        let mut input = TimelineInput::new(now);
+        input.events = &events;
+        input.findings = &report.findings;
+        input.profiles = &profiles;
+        system_events::build_timeline(&input)
+    }
+
     /// Insert current evidence-based findings into the incident store as
     /// derived diagnostic events. Returns how many findings were recorded.
     pub(crate) fn record_diagnostic_findings(&mut self) -> usize {

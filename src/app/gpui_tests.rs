@@ -391,6 +391,19 @@ async fn diagnostic_findings_can_be_recorded_as_incident_events(cx: &mut TestApp
                     event.category == hardwarescope::incident::EventCategory::Diagnostic
                 }))
         );
+        // The merged timeline used by the Diagnostics panel contains the boot
+        // event, adapted incident events, findings and profile revisions.
+        let timeline = app.diagnostic_timeline();
+        use hardwarescope::system_events::TimelineKind;
+        assert!(timeline.count(TimelineKind::SystemEvent) >= 1);
+        assert!(timeline.count(TimelineKind::DiagnosticFinding) >= 1);
+        assert!(timeline.count(TimelineKind::ProfileRevision) >= 2);
+        assert!(
+            timeline
+                .entries
+                .windows(2)
+                .all(|pair| pair[0].at_ms <= pair[1].at_ms)
+        );
     });
 }
 

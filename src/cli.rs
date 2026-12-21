@@ -108,6 +108,11 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Build and inspect behavioral profiles from live read-only observations.
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
     /// Show longitudinal behavioral trends from stored profile revisions.
     Trend {
         #[arg(long)]
@@ -196,6 +201,33 @@ pub enum EvidenceFormat {
     Json,
     Csv,
     Html,
+}
+
+/// Behavioral profile CLI operations.
+#[derive(Debug, Subcommand)]
+pub enum ProfileCommand {
+    /// Sample live telemetry and persist bounded behavioral profiles.
+    Capture {
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        /// Number of samples (at least two; ten or more form a usable profile).
+        #[arg(long, default_value_t = 5)]
+        count: u32,
+        /// Sampling interval in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        interval: u64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List stored behavioral profile revisions.
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Configuration snapshot CLI operations.
@@ -1464,6 +1496,186 @@ fn run_evidence_verify(file: &Path, trusted_key: &str, json: bool) -> i32 {
         0
     } else {
         2
+    }
+}
+
+/// Maximum metrics persisted by one `profile capture` run.
+const MAX_CAPTURE_METRICS: usize = 128;
+
+fn run_profile(command: ProfileCommand) -> i32 {
+    use hardwarescope::model::Availability;
+    use hardwarescope::profile::{
+        BehavioralProfile, ProfileKey, ProfileObservation, classify_power, classify_workload,
+    };
+    use hardwarescope::storage::Storage;
+
+    let open = |database: Option<std::path::PathBuf>| {
+        let path = database.unwrap_or_else(hardwarescope::config::database_path);
+        Storage::open(&path)
+    };
+
+    match command {
+        ProfileCommand::Capture {
+            database,
+            count,
+            interval,
+            json,
+        } => {
+            let storage = match open(database) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("profile capture: {error}");
+                    return 1;
+                }
+            };
+            let config = SamplingConfig::validated(interval, 1, 1);
+            let mut sampler = Sampler::new();
+            let mut grouped: std::collections::BTreeMap<
+                (String, String, String),
+                Vec<ProfileObservation>,
+            > = std::collections::BTreeMap::new();
+            let mut last_snapshot = None;
+            for index in 0..count.max(2) {
+                if index > 0 {
+                    std::thread::sleep(Duration::from_millis(interval.clamp(250, 10_000)));
+                }
+                let snapshot = sampler.sample(&config);
+                for metric in flatten_snapshot(&snapshot, snapshot.sampled_at_ms) {
+                    let component = metric
+                        .device
+                        .clone()
+                        .unwrap_or_else(|| "system".to_string());
+                    let value = if metric.availability == Availability::Available {
+                        metric.value
+                    } else {
+                        None
+                    };
+                    grouped
+                        .entry((
+                            component,
+                            metric.id.clone(),
+                            metric.unit.symbol().to_string(),
+                        ))
+                        .or_default()
+                        .push(ProfileObservation::new(metric.timestamp_ms, value));
+                }
+                last_snapshot = Some(snapshot);
+            }
+            let Some(snapshot) = last_snapshot else {
+                eprintln!("profile capture: no sample was collected");
+                return 1;
+            };
+            let workload = classify_workload(&snapshot);
+            let power = classify_power(&snapshot);
+            let total = grouped.len();
+            let mut saved = 0usize;
+            let mut failed = 0usize;
+            let mut lifecycle: std::collections::BTreeMap<&str, usize> =
+                std::collections::BTreeMap::new();
+            for ((component, metric, unit), observations) in
+                grouped.into_iter().take(MAX_CAPTURE_METRICS)
+            {
+                let key = ProfileKey::new(component, metric, unit, workload, power);
+                let baseline = storage
+                    .latest_behavioral_profile(&key)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| storage.load_behavioral_profile(row.id).ok().flatten());
+                let profile = BehavioralProfile::build(key, &observations, baseline.as_ref());
+                match storage.save_behavioral_profile(&profile) {
+                    Ok(_) => {
+                        saved += 1;
+                        *lifecycle.entry(profile.lifecycle.slug()).or_default() += 1;
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        eprintln!("profile capture: {} failed: {error}", profile.key.metric_id);
+                    }
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "saved": saved,
+                        "failed": failed,
+                        "skipped": total.saturating_sub(saved + failed),
+                        "workload": workload.slug(),
+                        "power": power.slug(),
+                        "lifecycle": lifecycle,
+                    })
+                );
+            } else {
+                println!(
+                    "saved {saved} profile(s), {failed} failed, {} skipped (limit {MAX_CAPTURE_METRICS}) · workload {} · power {}",
+                    total.saturating_sub(saved + failed),
+                    workload.slug(),
+                    power.slug()
+                );
+                for (state, count) in lifecycle {
+                    println!("  {state:<28} {count}");
+                }
+            }
+            0
+        }
+        ProfileCommand::List {
+            limit,
+            database,
+            json,
+        } => {
+            let storage = match open(database) {
+                Ok(storage) => storage,
+                Err(error) => {
+                    eprintln!("profile list: {error}");
+                    return 1;
+                }
+            };
+            match storage.behavioral_profiles(limit) {
+                Ok(rows) => {
+                    if json {
+                        let values: Vec<_> = rows
+                            .iter()
+                            .map(|row| {
+                                serde_json::json!({
+                                    "id": row.id,
+                                    "key": row.key.label(),
+                                    "revision": row.revision,
+                                    "created_at_ms": row.created_at_ms,
+                                    "lifecycle": row.lifecycle,
+                                    "confidence": row.confidence,
+                                    "valid_samples": row.valid_samples,
+                                    "median": row.median,
+                                    "mad": row.mad,
+                                })
+                            })
+                            .collect();
+                        println!("{}", serde_json::Value::Array(values));
+                    } else if rows.is_empty() {
+                        println!("no behavioral profiles stored");
+                    } else {
+                        for row in rows {
+                            println!(
+                                "{:>4}  {}  r{}  {}  {}  valid {}  median {}",
+                                row.id,
+                                row.key.label(),
+                                row.revision,
+                                row.lifecycle,
+                                row.confidence,
+                                row.valid_samples,
+                                row.median
+                                    .map(|value| format!("{value:.4}"))
+                                    .unwrap_or_else(|| "-".to_string())
+                            );
+                        }
+                    }
+                    0
+                }
+                Err(error) => {
+                    eprintln!("profile list: {error}");
+                    1
+                }
+            }
+        }
     }
 }
 
@@ -2773,6 +2985,7 @@ pub fn run(command: Command) -> i32 {
             trusted_key,
             json,
         } => return run_evidence_verify(&file, &trusted_key, json),
+        Command::Profile { command } => return run_profile(command),
         Command::Trend {
             database,
             limit,

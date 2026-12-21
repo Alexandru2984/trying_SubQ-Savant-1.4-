@@ -11,6 +11,13 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Merged diagnostic timeline panel in the Diagnostics workspace: boot event,
+  adapted detector events, diagnostic findings and profile revisions rendered
+  from in-memory bounded data with certainty labels and search filtering.
+- `profile capture|list` CLI: builds and persists behavioral profiles from live
+  read-only samples (bounded to 128 metrics per run) and lists stored revisions.
+- Real local observation campaign recorded in
+  `docs/local-observation-1.1.0-dev.md`.
 - System-event adapters for the existing read-only detectors: battery/AC,
   network, filesystem, USB and PCIe-link incident events are converted into
   bounded `SystemEvent`s with preserved summary, evidence and provenance, and

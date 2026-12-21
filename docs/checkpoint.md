@@ -93,7 +93,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=931 failed=0 ignored=2
+  passed=932 failed=0 ignored=2
 ```
 
 ## System events and diagnostic timeline (core implemented)
@@ -108,6 +108,7 @@ cargo test --locked
   `Observed`/`Derived`/`Associated`/`Uncertain` certainty, bounded to 8,192
   entries and an optional inclusive range.
 - Real read-only collection: boot time from `/proc/stat` `btime`, debounced hotplug batches and the existing battery/power, network, filesystem, USB and PCIe-link detectors through a tested adapter.
+- The merged timeline is rendered in the Diagnostics workspace (bounded, in-memory, search-filtered) and covered by a GPUI test.
 - CLI `timeline [--database PATH] [--from MS] [--to MS] [--limit N] [--json]`,
   integrated with stored profiles, findings, configuration diffs and recent
   benchmark results.
@@ -153,6 +154,18 @@ cargo test --locked
   adjacent `.sha256`; extraction and all three `--version` reports verified and
   the inner `SHA256SUMS` checked. Archive creation is reproducible (two tar
   runs byte-identical); executable bit-for-bit reproducibility is not claimed.
+
+## Real local observation campaign
+
+- Recorded in `docs/local-observation-1.1.0-dev.md`: 207 live metrics from 88
+  sources (174 available, 22 unsupported, 11 temporarily unavailable), 181
+  configuration components with 71 observed edges, 128 saved behavioral
+  profiles (96 initial, 32 insufficient), 0 diagnostic findings with 3 explicit
+  abstentions, 101 timeline entries, and a 12-sample capture at 3.19 s /
+  16,568 KiB peak RSS.
+- New CLI `profile capture|list` builds profiles from live read-only samples.
+- Synthetic evaluation remains separate: precision 1.000, recall 1.000 over 12
+  labelled scenarios.
 
 ## Next actionable step
 

@@ -324,6 +324,109 @@ impl HardwareScopeApp {
             .child(rows)
     }
 
+    /// Merged system-event, finding and profile-revision timeline.
+    ///
+    /// All data comes from in-memory state; no database query runs while
+    /// rendering. Entries are bounded and filtered by the global search text.
+    pub(crate) fn merged_timeline_panel(&self, theme: &Theme) -> impl IntoElement {
+        use hardwarescope::system_events::TimelineCertainty;
+
+        let timeline = self.diagnostic_timeline();
+        let query = self.view.search.text.trim().to_ascii_lowercase();
+        let matching: Vec<_> = timeline
+            .entries
+            .iter()
+            .filter(|entry| {
+                query.is_empty()
+                    || entry.title.to_ascii_lowercase().contains(&query)
+                    || entry.detail.to_ascii_lowercase().contains(&query)
+                    || entry.source.to_ascii_lowercase().contains(&query)
+                    || entry.kind.slug().contains(&query)
+            })
+            .collect();
+        let mut rows = div().flex().flex_col();
+        if matching.is_empty() {
+            rows = rows.child(empty_state(theme, self.tr("timeline.merged_empty")));
+        }
+        for entry in matching.iter().rev().take(40) {
+            let color = match entry.certainty {
+                TimelineCertainty::Observed => theme.text_muted,
+                TimelineCertainty::Derived => theme.accent,
+                TimelineCertainty::Associated => theme.warning,
+                TimelineCertainty::Uncertain => theme.danger,
+            };
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_size(px(9.5))
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(hardwarescope::model::format_unix_ms_utc(entry.at_ms)),
+                    )
+                    .child(
+                        div()
+                            .w(px(95.0))
+                            .text_color(theme.text_faint)
+                            .child(entry.kind.slug().to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(70.0))
+                            .text_color(color)
+                            .child(entry.certainty.slug().to_string()),
+                    )
+                    .child(div().flex_1().min_w_0().text_color(theme.text_muted).child(
+                        SharedString::from(format!("{} · {}", entry.title, entry.detail)),
+                    ))
+                    .child(
+                        div()
+                            .w(px(90.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(format!(
+                                "{} · ev {}",
+                                entry.source,
+                                entry.evidence.len()
+                            ))),
+                    ),
+            );
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("timeline.merged_title")))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("timeline.merged_hint")),
+            )
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_faint)
+                    .child(SharedString::from(format!(
+                        "{} entries · {} shown · clock discontinuities {} · uncertain {}",
+                        timeline.entries.len(),
+                        matching.len().min(40),
+                        timeline.alignment.clock_discontinuities,
+                        timeline.alignment.uncertain
+                    ))),
+            )
+            .child(rows)
+    }
+
     pub(crate) fn page_diagnostics(
         &self,
         theme: &Theme,
@@ -519,6 +622,7 @@ impl HardwareScopeApp {
             )
             .child(list)
             .child(self.evidence_panel(theme, cx))
+            .child(self.merged_timeline_panel(theme))
             .child(self.timeline_panel(theme))
     }
 

@@ -39,7 +39,8 @@ markers. See
 [docs/diagnostic-engine.md](docs/diagnostic-engine.md),
 [docs/longitudinal-trends.md](docs/longitudinal-trends.md),
 [docs/diagnostic-evaluation.md](docs/diagnostic-evaluation.md),
-[docs/system-events.md](docs/system-events.md) and
+[docs/system-events.md](docs/system-events.md),
+[docs/local-observation-1.1.0-dev.md](docs/local-observation-1.1.0-dev.md) and
 [docs/milestone-1.1.0.md](docs/milestone-1.1.0.md).
 
 ## Implemented in 1.0.0-rc.1
