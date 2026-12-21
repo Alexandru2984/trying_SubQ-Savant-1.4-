@@ -419,6 +419,8 @@ pub struct DiagnosticEvidence {
     pub findings: Vec<DiagnosticFindingEvidence>,
     pub abstentions: Vec<DiagnosticAbstentionEvidence>,
     pub evaluation: Option<DiagnosticEvaluationEvidence>,
+    /// Optional energy-domain summary. Older bundles omit it.
+    pub energy: Option<crate::energy_profile::EnergyProfileSet>,
     pub limitations: Vec<String>,
 }
 
@@ -479,6 +481,7 @@ impl DiagnosticEvidence {
             findings,
             abstentions,
             evaluation: None,
+            energy: None,
             limitations: vec![
                 "A statistical finding is not a confirmed hardware failure".to_string(),
             ],
@@ -487,6 +490,12 @@ impl DiagnosticEvidence {
 
     pub fn with_evaluation(mut self, report: &crate::evaluation::EvaluationReport) -> Self {
         self.evaluation = Some(DiagnosticEvaluationEvidence::from_report(report));
+        self
+    }
+
+    /// Attach a bounded energy-domain summary.
+    pub fn with_energy(mut self, profiles: &crate::energy_profile::EnergyProfileSet) -> Self {
+        self.energy = Some(profiles.clone());
         self
     }
 
@@ -545,6 +554,13 @@ impl DiagnosticEvidence {
         }
         for limitation in &self.limitations {
             validate_text("diagnostic limitation", limitation)?;
+        }
+        if let Some(energy) = &self.energy
+            && energy.domains.len() > 64
+        {
+            return Err(EvidenceError::Invalid(
+                "too many energy domains in the diagnostic section".into(),
+            ));
         }
         Ok(())
     }
@@ -1594,6 +1610,14 @@ impl EvidenceBundle {
                     abstention.rule_id, abstention.rationale
                 );
             }
+            if let Some(energy) = &diagnostics.energy {
+                let _ = writeln!(
+                    output,
+                    "energy domains: {} · aggregation {:?}",
+                    energy.domains.len(),
+                    energy.aggregation
+                );
+            }
             if let Some(evaluation) = &diagnostics.evaluation {
                 let _ = writeln!(
                     output,
@@ -1742,6 +1766,13 @@ impl EvidenceBundle {
                     escape_html(&finding.category),
                     escape_html(&finding.confidence),
                     escape_html(&finding.candidate_summary)
+                ));
+            }
+            if let Some(energy) = &diagnostics.energy {
+                rows.push_str(&format!(
+                    "<p class=mono>energy domains: {} · aggregation {:?}</p>",
+                    energy.domains.len(),
+                    energy.aggregation
                 ));
             }
             if let Some(evaluation) = &diagnostics.evaluation {
@@ -2277,6 +2308,27 @@ mod tests {
         legacy.validate().unwrap();
     }
 
+    #[test]
+    fn diagnostic_energy_summary_is_additive_and_bounded() {
+        let profiles = crate::energy_profile::build_energy_profiles(&[], 1_000);
+        let summary = DiagnosticEvidence::from_report(&crate::diagnosis::evaluate(
+            &crate::diagnosis::EvidenceInput::new(
+                &crate::model::snapshot::Snapshot::default(),
+                &[],
+            ),
+        ))
+        .with_energy(&profiles);
+        assert!(summary.energy.is_some());
+        let json = serde_json::to_string(&summary).unwrap();
+        let parsed: DiagnosticEvidence = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, summary);
+        summary.validate().unwrap();
+        // Older documents without the energy field still parse.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("energy");
+        let legacy: DiagnosticEvidence = serde_json::from_value(value).unwrap();
+        assert!(legacy.energy.is_none());
+    }
     #[test]
     fn round_trip_is_deterministic_and_integrity_checked() {
         let bundle = bundle();
