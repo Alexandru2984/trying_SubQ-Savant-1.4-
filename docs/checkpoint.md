@@ -93,7 +93,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=926 failed=0 ignored=1
+  passed=926 failed=0 ignored=2
 ```
 
 ## System events and diagnostic timeline (core implemented)
@@ -116,7 +116,24 @@ cargo test --locked
   merged timeline counts and ordering, range filtering, and boot-event
   determinism; plus an end-to-end CLI test.
 
+## Phase G (in progress) — performance and endurance
+
+- Startup: settings 0.04 ms, cold/warm history database 1.41/0.28 ms, cold/warm
+  fleet database 1.33/0.15 ms, inventory 47.54 ms in the latest run (an earlier
+  run measured 801.92 ms; discovery is variable and is not claimed stable).
+- GPUI state load: fleet 0 ms reload / 4 ms select+investigation at 100 hosts;
+  firmware 0 ms at 50 platforms.
+- Fleet summary: 2.90 ms → 1.51 ms per run at 100 hosts with grouped queries.
+- Intelligence-layer endurance: 2,000 paced cycles, 10.33 s executed,
+  +2,064,384 bytes RSS, 2,596,864 database bytes, 1,801 findings.
+- Diagnostic evaluation: precision 1.000, recall 1.000, mean latency 24,000 ms
+  (synthetic dataset v1).
+- Details in `docs/performance-1.1.0-dev.md`.
+
 ## Next actionable step
+
+Produce the checksummed, reproducible 1.1.0-dev distribution archive and record
+the final gate results.
 
 Remaining GPUI workspaces (Diagnostics evidence view, Comparison), integration with recording/incidents/benchmarks/evidence/fleet/
 FirmwareScope, performance/endurance qualification and 1.1.0-dev packaging.

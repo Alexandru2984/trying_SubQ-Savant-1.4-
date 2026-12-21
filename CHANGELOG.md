@@ -11,6 +11,10 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Intelligence-layer endurance profile (`tests/intelligence_endurance.rs`,
+  ignored by default): 2,000 paced cycles exercising profile build and
+  persistence, diagnosis, trends and timeline assembly with measured RSS and
+  database growth.
 - Native Comparison workspace (`Page::Comparison`, marker `CMP`): profile
   revision comparison with compatibility warnings, median/relative/MAD/coverage
   deltas, an incompatible-only filter, and configuration snapshot diff
