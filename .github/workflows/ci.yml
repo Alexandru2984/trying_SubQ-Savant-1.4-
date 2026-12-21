@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Additive manual trigger so verified development branches can be qualified
+  # without opening a pull request or merging into main.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
