@@ -11,6 +11,8 @@ Development on `development/1.2.0`, created from the verified
 
 ### Added
 
+- Efficiency analysis (`src/efficiency.rs`): performance per watt, joules per operation, operations per joule and idle baselines with explicit missing prerequisites.
+- Energy/thermal evidence rules (`src/energy_diagnosis.rs`): sustained power change, battery capacity change and thermal recovery regression, each with abstention and no defect claim.
 - Thermal intelligence (`src/thermal.rs`): robust heating/cooling/plateau trends with sustained-change detection, observed recovery windows, and evidence-qualified throttling indicators that never infer thermal throttling from frequency alone.
 - Energy-domain profiles and battery analytics (`src/energy_profile.rs`): per-domain integrated energy/mean/peak with overlap-aware partial aggregation, longitudinal battery capacity history, charge/discharge window segmentation, and conditional runtime estimates with explicit refusals.
 - Real read-only power/energy collectors: powercap/RAPL CPU domains (counter maximum preserved), battery power and remaining/full/design energy with exact watt-hour conversion, and per-device GPU power with explicit unavailable states.

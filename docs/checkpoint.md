@@ -43,7 +43,7 @@ checksummed local archive.
 Important files: `src/energy.rs`, `src/lib.rs`, `docs/energy-model.md`,
 `docs/milestone-1.2.0.md`.
 
-Full suite: `passed=966 failed=0 ignored=2`.
+Full suite: `passed=972 failed=0 ignored=2`.
 
 ## Phase C (core) — energy profiles and battery analytics
 
@@ -69,6 +69,21 @@ Full suite: `passed=966 failed=0 ignored=2`.
 - Tests: spike-resistant heating/cooling/plateau, insufficient and gapped data,
   recovery windows, counter-reported vs inferred vs insufficient throttling.
 - No migration required; the module consumes observed temperature samples.
+
+## Phase E (core) — efficiency and energy/thermal rules
+
+- `src/efficiency.rs`: performance per watt, joules per operation, operations
+  per joule, throughput and mean power from one compatible window, with explicit
+  missing prerequisites; idle baseline with median/MAD/variability and
+  qualitative assessment.
+- `src/energy_diagnosis.rs`: three evidence-driven rules with abstention –
+  sustained power change, battery capacity change, thermal recovery regression.
+  Findings carry evidence, candidates, confidence and limitations; none claims a
+  hardware defect.
+- Tests: complete/incomplete efficiency windows, idle baseline states, each
+  rule's finding and abstention path, determinism.
+- CI: runs `50831557472` and `50833226128` succeeded; no run exists yet for the
+  newest commits.
 
 ## Next actionable step
 
