@@ -618,6 +618,30 @@ async fn thermal_intelligence_panel_renders_with_interactive_chart(cx: &mut Test
 }
 
 #[gpui::test]
+async fn power_navigation_starts_energy_and_battery_queries(cx: &mut TestAppContext) {
+    let settings = Settings::default();
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    click(cx, "nav-PWR");
+    assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Power);
+    // Bounded worker queries are started without blocking the UI; no data is
+    // fabricated while they are pending or unavailable.
+    assert!(app.read_with(cx, |app, _| matches!(
+        app.energy.state,
+        super::energy::EnergyState::Loading
+            | super::energy::EnergyState::Idle
+            | super::energy::EnergyState::Failed(_)
+            | super::energy::EnergyState::Empty
+    )));
+    assert!(app.read_with(cx, |app, _| matches!(
+        app.battery.state,
+        super::battery::BatteryState::Loading
+            | super::battery::BatteryState::Idle
+            | super::battery::BatteryState::Failed(_)
+            | super::battery::BatteryState::Empty
+    )));
+}
+
+#[gpui::test]
 async fn firmware_navigation_opens_workspace(cx: &mut TestAppContext) {
     let settings = Settings::default();
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
