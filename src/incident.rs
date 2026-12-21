@@ -469,6 +469,45 @@ impl IncidentEvent {
         event
     }
 
+    /// Convert a bounded energy-domain summary into a derived incident event.
+    ///
+    /// The event is informational and carries per-domain coverage/energy evidence.
+    /// It is not a hardware diagnosis and is stored only when the caller stores it.
+    pub fn from_energy_summary(summary: &crate::energy_profile::EnergyProfileSet) -> Self {
+        let at_ms = summary.generated_at_ms;
+        let total = summary
+            .partial_energy_joules
+            .map(|value| format!("{value:.3} J"))
+            .unwrap_or_else(|| "unavailable".to_string());
+        let mut event = Self::new(
+            at_ms,
+            EventCategory::Diagnostic,
+            IncidentSeverity::Info,
+            "energy.domain_summary",
+            Provenance::live("energy"),
+        )
+        .with_component("energy")
+        .with_summary(format!(
+            "{} energy domain(s); partial total {total}; aggregation {:?}",
+            summary.domains.len(),
+            summary.aggregation
+        ));
+        for domain in summary.domains.iter().take(4) {
+            event = event.with_evidence(Evidence::new(
+                EvidenceClass::MeasuredObservation,
+                at_ms,
+                "energy",
+                format!(
+                    "{} · coverage {:.1}% · energy {:?}",
+                    domain.domain.slug(),
+                    domain.coverage_percent,
+                    domain.integrated_energy_joules
+                ),
+            ));
+        }
+        event
+    }
+
     /// Identity of the condition, independent of its latest timestamp.
     pub fn fingerprint(&self) -> String {
         format!(
@@ -1184,6 +1223,35 @@ mod tests {
         assert_eq!(event.id, IncidentEvent::from_evidence_diagnosis(finding).id);
     }
 
+    #[test]
+    fn energy_summary_becomes_a_derived_incident_event() {
+        use crate::energy::{Measurement, MeasurementDomain, MeasurementProvenance};
+        use crate::energy_profile::build_energy_profiles;
+
+        let measurements = [
+            Measurement::power(
+                MeasurementDomain::cpu_package(),
+                Some(10.0),
+                0,
+                MeasurementProvenance::new("powercap", "/sys/class/powercap", None),
+            ),
+            Measurement::power(
+                MeasurementDomain::cpu_package(),
+                Some(10.0),
+                1_000,
+                MeasurementProvenance::new("powercap", "/sys/class/powercap", None),
+            ),
+        ];
+        let summary = build_energy_profiles(&measurements, 5_000);
+        let event = IncidentEvent::from_energy_summary(&summary);
+        assert_eq!(event.category, EventCategory::Diagnostic);
+        assert_eq!(event.severity, IncidentSeverity::Info);
+        assert_eq!(event.component.as_deref(), Some("energy"));
+        assert!(event.summary.contains("1 energy domain"));
+        assert!(!event.evidence.is_empty());
+        assert_eq!(event.at_ms, summary.generated_at_ms);
+        assert_eq!(event.id, IncidentEvent::from_energy_summary(&summary).id);
+    }
     #[test]
     fn repeated_events_merge_instead_of_duplicating() {
         let mut store = IncidentStore::new(8);
