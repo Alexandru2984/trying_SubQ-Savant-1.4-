@@ -351,6 +351,73 @@ pub fn attach_diagnostic_context(
     Ok(())
 }
 
+/// Optional capability advertised when energy metadata is attached.
+pub const ENERGY_CAPABILITY: &str = "hardwarescope.energy.metadata.v1";
+
+/// Attach bounded energy-domain metadata through the same optional-extension
+/// mechanism as diagnostic metadata. No mandatory field is added.
+pub fn attach_energy_context(
+    document: &mut Value,
+    profiles: &crate::energy_profile::EnergyProfileSet,
+) -> Result<(), String> {
+    use crate::energy::AggregationVerdict;
+
+    let object = document
+        .as_object_mut()
+        .ok_or("exchange document must be an object")?;
+    {
+        let payload = object
+            .get_mut("payload")
+            .and_then(Value::as_object_mut)
+            .ok_or("exchange payload object is required")?;
+        let domains: Vec<Value> = profiles
+            .domains
+            .iter()
+            .take(16)
+            .map(|profile| {
+                json!({
+                    "domain": profile.domain.slug(),
+                    "sources": profile.sources.iter().take(4).cloned().collect::<Vec<_>>(),
+                    "coveragePercent": profile.coverage_percent,
+                    "integratedEnergyJoules": profile.integrated_energy_joules,
+                    "averagePowerWatts": profile.average_power_watts,
+                    "qualities": profile.qualities.iter().map(|quality| quality.slug()).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let aggregation = match profiles.aggregation {
+            AggregationVerdict::AllowedPartial => "allowed_partial",
+            AggregationVerdict::Empty => "empty",
+            AggregationVerdict::Overlapping { .. } => "overlapping",
+            AggregationVerdict::PlatformMixed { .. } => "platform_mixed",
+        };
+        payload.insert(
+            "energyContext".into(),
+            json!({
+                "aggregation": aggregation,
+                "partialEnergyJoules": profiles.partial_energy_joules,
+                "domainCount": profiles.domains.len(),
+                "domains": domains,
+                "note": "Component measurements may be partial; they are not whole-system consumption."
+            }),
+        );
+    }
+    if let Some(capabilities) = object
+        .get_mut("capabilities")
+        .and_then(Value::as_object_mut)
+    {
+        let optional = capabilities
+            .entry("optional")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(array) = optional.as_array_mut()
+            && !array.iter().any(|value| value == ENERGY_CAPABILITY)
+        {
+            array.push(json!(ENERGY_CAPABILITY));
+        }
+    }
+    Ok(())
+}
+
 /// Exact aggregate of a telemetry series for an exchange window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TelemetryAggregate {
@@ -763,6 +830,65 @@ mod tests {
         assert!(!text.contains("commandLine"));
     }
 
+    #[test]
+    fn energy_context_is_an_optional_preserved_extension() {
+        use crate::energy::MeasurementDomain;
+        use crate::energy::{Measurement, MeasurementProvenance};
+        use crate::energy_profile::build_energy_profiles;
+
+        let measurements = [
+            Measurement::power(
+                MeasurementDomain::cpu_package(),
+                Some(10.0),
+                0,
+                MeasurementProvenance::new("powercap", "/sys/class/powercap", None),
+            ),
+            Measurement::power(
+                MeasurementDomain::cpu_package(),
+                Some(10.0),
+                1_000,
+                MeasurementProvenance::new("powercap", "/sys/class/powercap", None),
+            ),
+        ];
+        let profiles = build_energy_profiles(&measurements, 5_000);
+        let mut inventory = Inventory::default();
+        inventory.dmi.system_vendor = Some("TestVendor".into());
+        inventory.dmi.system_model = Some("TestModel".into());
+        inventory.cpu.architecture = "x86_64".into();
+        let mut document = platform_observation_with_metadata(
+            &inventory,
+            None,
+            &PlatformExportOptions::default(),
+            &super::super::firmware_metadata::FirmwareMetadata::default(),
+        )
+        .unwrap();
+        attach_energy_context(&mut document, &profiles).unwrap();
+        let outcome = validate_bytes(&serde_json::to_vec(&document).unwrap());
+        assert!(outcome.is_valid(), "{:?}", outcome.errors);
+        let validated = outcome.document.unwrap();
+        assert_eq!(validated.payload["energyContext"]["domainCount"], 1);
+        assert_eq!(
+            validated.payload["energyContext"]["aggregation"],
+            "allowed_partial"
+        );
+        assert_eq!(
+            validated.payload["energyContext"]["domains"][0]["integratedEnergyJoules"],
+            10.0
+        );
+        assert!(validated.raw["payload"]["energyContext"].is_object());
+        let capability_count = |document: &Value| {
+            document["capabilities"]["optional"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|value| *value == ENERGY_CAPABILITY)
+                .count()
+        };
+        assert_eq!(capability_count(&document), 1);
+        attach_energy_context(&mut document, &profiles).unwrap();
+        assert_eq!(capability_count(&document), 1);
+        assert!(!document.to_string().contains("/home/"));
+    }
     #[test]
     fn acpi_and_smbios_metadata_are_exported_without_raw_values() {
         use super::super::firmware_metadata::{
