@@ -18,10 +18,10 @@
 
 use crate::bench_suite::ComparableRun;
 use crate::diagnosis::{
-    BENCHMARK_RULE, BenchmarkObservation, DiagnosticReport, EvidenceInput, MEMORY_RULE,
-    STORAGE_RULE, THERMAL_RULE, evaluate,
+    BENCHMARK_RULE, BenchmarkObservation, DiagnosticReport, EvidenceInput, FREQUENCY_RULE,
+    GPU_UTILIZATION_RULE, MEMORY_RULE, POWER_RULE, STORAGE_RULE, THERMAL_RULE, evaluate,
 };
-use crate::model::snapshot::{MemorySample, Snapshot};
+use crate::model::snapshot::{GpuSample, MemorySample, Snapshot};
 use crate::profile::{
     BehavioralProfile, PowerContext, ProfileKey, ProfileObservation, WorkloadContext,
 };
@@ -276,6 +276,62 @@ pub fn dataset() -> Vec<Scenario> {
             0,
         ),
     ];
+
+    let mut frequency = profile_scenario(
+        "cpu_frequency_reduction_under_load",
+        "A sustained frequency drop while CPU utilization stays high",
+        ExpectedOutcome::Finding {
+            rule_id: FREQUENCY_RULE,
+        },
+        Some(2),
+        thermal,
+        "cpu.frequency",
+        "Hz",
+        &[
+            3_000_000_000.0,
+            3_000_000_000.0,
+            2_000_000_000.0,
+            2_000_000_000.0,
+        ],
+        0,
+    );
+    frequency.snapshot.cpu.total_usage_percent = Some(80.0);
+    scenarios.push(frequency);
+
+    let mut gpu = profile_scenario(
+        "gpu_utilization_shift",
+        "GPU utilization shifted substantially under the same context",
+        ExpectedOutcome::Finding {
+            rule_id: GPU_UTILIZATION_RULE,
+        },
+        Some(2),
+        "gpu:0000:01:00.0",
+        "gpu.utilization",
+        "percent",
+        &[20.0, 20.0, 70.0, 70.0],
+        0,
+    );
+    gpu.snapshot.gpus = vec![GpuSample {
+        id: "0000:01:00.0".into(),
+        temperature_c: Some(60.0),
+        power_watts: Some(100.0),
+        ..Default::default()
+    }];
+    scenarios.push(gpu);
+
+    scenarios.push(profile_scenario(
+        "power_consumption_increase",
+        "Observed power draw increased under the same context",
+        ExpectedOutcome::Finding {
+            rule_id: POWER_RULE,
+        },
+        Some(2),
+        thermal,
+        "cpu.power",
+        "W",
+        &[10.0, 10.0, 30.0, 30.0],
+        0,
+    ));
 
     let pressure = Scenario {
         id: "sustained_memory_pressure",
@@ -586,8 +642,16 @@ mod tests {
         for scenario in &scenarios {
             assert!(ids.insert(scenario.id), "duplicate id {}", scenario.id);
             assert!(
-                [THERMAL_RULE, STORAGE_RULE, MEMORY_RULE, BENCHMARK_RULE]
-                    .contains(&scenario.expected.rule_id()),
+                [
+                    THERMAL_RULE,
+                    STORAGE_RULE,
+                    MEMORY_RULE,
+                    BENCHMARK_RULE,
+                    FREQUENCY_RULE,
+                    GPU_UTILIZATION_RULE,
+                    POWER_RULE,
+                ]
+                .contains(&scenario.expected.rule_id()),
                 "unknown rule in {}",
                 scenario.id
             );

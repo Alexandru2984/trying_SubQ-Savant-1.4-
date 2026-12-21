@@ -228,6 +228,20 @@ pub enum Incompatibility {
 }
 
 impl Incompatibility {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::DifferentWorkload => "different_workload",
+            Self::DifferentVersion => "different_version",
+            Self::DifferentUnit => "different_unit",
+            Self::DifferentThreads => "different_threads",
+            Self::DifferentParameters => "different_parameters",
+            Self::MissingMetadata => "missing_metadata",
+            Self::DifferentAdapterClass => "different_adapter_class",
+            Self::MissingThroughput => "missing_throughput",
+            Self::ZeroBaseline => "zero_baseline",
+        }
+    }
+
     pub fn label_key(self) -> &'static str {
         match self {
             Self::DifferentWorkload => "benchmarks.incompatible.workload",

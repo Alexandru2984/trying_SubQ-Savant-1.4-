@@ -11,6 +11,8 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Three additional evidence-driven rules: CPU frequency reduction (gated on utilization and always stating that frequency alone does not prove throttling), GPU utilization shift (informational), and power consumption increase under the same context. Each declares prerequisites and abstains when they are missing.
+- Comparison workspace views for stored benchmark-run pairs (compatibility checked) and derived diagnostic findings, in addition to profile revisions and configuration snapshots.
 - Merged diagnostic timeline panel in the Diagnostics workspace: boot event,
   adapted detector events, diagnostic findings and profile revisions rendered
   from in-memory bounded data with certainty labels and search filtering.

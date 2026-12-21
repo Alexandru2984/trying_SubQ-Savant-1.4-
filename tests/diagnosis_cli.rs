@@ -168,5 +168,5 @@ fn diagnose_survives_a_missing_database() {
     assert!(stderr.contains("no profile database"));
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["engine_version"], 1);
-    assert_eq!(report["evaluated_rules"], 4);
+    assert_eq!(report["evaluated_rules"], 7);
 }

@@ -179,6 +179,12 @@ impl HardwareScopeApp {
                     ComparisonView::Configuration => {
                         content = content.child(self.comparison_configuration(theme));
                     }
+                    ComparisonView::Benchmarks => {
+                        content = content.child(self.comparison_benchmarks(theme));
+                    }
+                    ComparisonView::Findings => {
+                        content = content.child(self.comparison_findings(theme));
+                    }
                 }
             }
         }
@@ -501,5 +507,145 @@ impl HardwareScopeApp {
             );
         }
         body.into_any_element()
+    }
+
+    fn comparison_benchmarks(&self, theme: &Theme) -> impl IntoElement {
+        let visible: Vec<_> = self
+            .comparison
+            .data
+            .benchmarks
+            .iter()
+            .filter(|entry| self.comparison.filter.matches_benchmark(entry))
+            .collect();
+        let mut rows = div().flex().flex_col().gap_1();
+        if visible.is_empty() {
+            rows = rows.child(empty_state(theme, self.tr("comparison.no_benchmarks")));
+        }
+        for entry in visible {
+            let (text, color) = match &entry.comparison {
+                Ok(comparison) => (
+                    format!(
+                        "{} · {:.3} → {:.3} · {:+.2}%",
+                        entry.workload,
+                        comparison.baseline,
+                        comparison.candidate,
+                        comparison.percent
+                    ),
+                    theme.text_muted,
+                ),
+                Err(incompatibility) => (
+                    format!(
+                        "{} · {}: {}",
+                        entry.workload,
+                        self.tr("comparison.not_comparable"),
+                        incompatibility.slug()
+                    ),
+                    theme.warning,
+                ),
+            };
+            rows = rows.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .text_size(px(9.5))
+                    .child(
+                        div()
+                            .w(px(170.0))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(format!(
+                                "{} .. {}",
+                                hardwarescope::model::format_unix_ms_utc(entry.baseline_at_ms),
+                                hardwarescope::model::format_unix_ms_utc(entry.candidate_at_ms)
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(color)
+                            .child(SharedString::from(text)),
+                    ),
+            );
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(card_header(
+                theme,
+                self.tr("comparison.benchmarks"),
+                Some(format!("{}", self.comparison.data.benchmarks.len())),
+            ))
+            .child(rows)
+    }
+
+    fn comparison_findings(&self, theme: &Theme) -> impl IntoElement {
+        let mut rows = div().flex().flex_col().gap_2();
+        if self.comparison.data.findings.is_empty() {
+            rows = rows.child(empty_state(theme, self.tr("comparison.no_findings")));
+        }
+        for finding in &self.comparison.data.findings {
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(div().text_size(px(10.5)).text_color(theme.text).child(
+                        SharedString::from(format!(
+                            "{} · {} · {} · confidence {}",
+                            finding.rule_id,
+                            finding.component,
+                            finding.category.slug(),
+                            finding.confidence.level.slug()
+                        )),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(finding.candidate.summary.clone())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(format!(
+                                "{} supporting · {} contradicting · {} missing · {} alternative(s)",
+                                finding.supporting.len(),
+                                finding.contradicting.len(),
+                                finding.missing.len(),
+                                finding.candidate.alternatives.len()
+                            ))),
+                    )
+                    .children(finding.limitations.iter().take(2).map(|limitation| {
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(limitation.clone()))
+                    })),
+            );
+        }
+        panel(theme)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(card_header(
+                theme,
+                self.tr("comparison.findings"),
+                Some(format!("{}", self.comparison.data.findings.len())),
+            ))
+            .child(rows)
     }
 }

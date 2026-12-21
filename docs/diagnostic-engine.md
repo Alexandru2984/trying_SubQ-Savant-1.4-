@@ -30,10 +30,15 @@ and a rationale. It never emits a finding from insufficient data.
 | `storage.latency_increase.v1` | Baseline/current pair for a storage latency metric in ms, ≥ 10 valid observations each | Current median ≥ 1.5 × baseline, or ≥ 3 robust sigma | Increased storage response latency; alternatives include I/O congestion, filesystem activity, device health and access pattern |
 | `memory.sustained_pressure.v1` | Kernel `memory some avg10` | Pressure ≥ 10 % | Sustained memory pressure; alternatives include a memory-intensive workload and cache reclaim |
 | `benchmark.throughput_regression.v1` | A benchmark pair that `compare_runs` accepts as compatible | Throughput ≤ −10 % | Benchmark throughput below the compatible baseline; alternatives include background load, thermal/power state, power source and run variability |
+| `cpu.frequency_reduction.v1` | Frequency profile pair (Hz), ≥ 10 valid each, CPU utilization available | Utilization ≥ 20 % and median frequency ≤ 90 % of baseline | Observed frequency below the comparable baseline; alternatives include thermal throttling, power/thermal limits, governor policy, idle/C-states and reported-vs-effective frequency |
+| `gpu.utilization_shift.v1` | GPU utilization profile pair, ≥ 10 valid each | ≥ 15 percentage-point shift or ≥ 3 robust sigma | GPU utilization shifted; alternatives include workload, power state, driver and thermal state. Always `Info`, never a defect |
+| `power.consumption_increase.v1` | Power profile pair (W), ≥ 10 valid each | ≥ 1.25× baseline and ≥ 3 robust sigma | Observed power draw increased under the same context; alternatives include workload, GPU/storage activity, charging, ambient temperature and measurement source |
 
 The memory rule adds the derived used-memory percentage as supporting evidence
 when available. The benchmark rule abstains with the exact incompatibility
-(e.g. `different_threads`) instead of comparing unlike runs.
+(e.g. `different_threads`) instead of comparing unlike runs. The frequency rule
+requires utilization so an idle frequency drop is not mistaken for throttling,
+and records missing throttle-counter/temperature evidence explicitly.
 
 ## Confidence
 

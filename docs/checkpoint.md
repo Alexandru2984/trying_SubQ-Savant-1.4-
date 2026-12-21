@@ -31,7 +31,8 @@ HardwareScope **1.1.0-dev** on branch `development/1.1.0` (from the verified
 ## Phase C — explainable diagnostics (core implemented)
 
 - `src/diagnosis.rs`: deterministic evidence-driven rules (thermal deviation,
-  storage latency increase, memory pressure, benchmark throughput regression)
+  storage latency increase, memory pressure, benchmark throughput regression,
+  CPU frequency reduction, GPU utilization shift, power consumption increase)
   with declared prerequisites, supporting/contradicting/missing evidence,
   abstention, candidate explanations with alternatives, qualitative confidence
   and limitations. Never labels a statistical deviation a hardware failure.
@@ -93,7 +94,7 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=932 failed=0 ignored=2
+  passed=936 failed=0 ignored=2
 ```
 
 ## System events and diagnostic timeline (core implemented)

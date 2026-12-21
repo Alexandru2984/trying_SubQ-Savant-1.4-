@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
+use hardwarescope::bench_suite::{Incompatibility, RunComparison, compare_runs};
 use hardwarescope::configuration::ConfigurationDiff;
+use hardwarescope::diagnosis::{self, EvidenceDiagnosis, EvidenceInput};
+use hardwarescope::model::snapshot::Snapshot;
 use hardwarescope::model::unix_millis as now_ms;
 use hardwarescope::profile::{BehavioralProfile, ProfileComparison, ProfileKey};
 use hardwarescope::storage::{ConfigurationSnapshotRow, Storage};
@@ -48,11 +51,22 @@ pub struct ConfigurationComparison {
     pub diff: ConfigurationDiff,
 }
 
+/// Two stored benchmark runs of the same workload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BenchmarkComparisonEntry {
+    pub workload: String,
+    pub baseline_at_ms: u64,
+    pub candidate_at_ms: u64,
+    pub comparison: Result<RunComparison, Incompatibility>,
+}
+
 /// Completed query data.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ComparisonData {
     pub profiles: Vec<ComparisonEntry>,
     pub configuration: Option<ConfigurationComparison>,
+    pub benchmarks: Vec<BenchmarkComparisonEntry>,
+    pub findings: Vec<EvidenceDiagnosis>,
     pub generated_at_ms: u64,
 }
 
@@ -62,6 +76,8 @@ pub enum ComparisonView {
     #[default]
     Profiles,
     Configuration,
+    Benchmarks,
+    Findings,
 }
 
 impl ComparisonView {
@@ -69,13 +85,17 @@ impl ComparisonView {
         match self {
             Self::Profiles => "profiles",
             Self::Configuration => "configuration",
+            Self::Benchmarks => "benchmarks",
+            Self::Findings => "findings",
         }
     }
 
     pub fn next(self) -> Self {
         match self {
             Self::Profiles => Self::Configuration,
-            Self::Configuration => Self::Profiles,
+            Self::Configuration => Self::Benchmarks,
+            Self::Benchmarks => Self::Findings,
+            Self::Findings => Self::Profiles,
         }
     }
 }
@@ -90,6 +110,10 @@ pub struct ComparisonFilter {
 impl ComparisonFilter {
     pub fn matches(&self, entry: &ComparisonEntry) -> bool {
         !self.incompatible_only || !entry.comparison.compatible
+    }
+
+    pub fn matches_benchmark(&self, entry: &BenchmarkComparisonEntry) -> bool {
+        !self.incompatible_only || entry.comparison.is_err()
     }
 }
 
@@ -239,6 +263,7 @@ pub fn load(database_path: &Path, cancel: &AtomicBool) -> Result<ComparisonData,
         .behavioral_profile_keys(MAX_ENTRIES)
         .map_err(|error| error.to_string())?;
     let mut profiles = Vec::new();
+    let mut profile_documents = Vec::new();
     for key in keys {
         if cancel.load(Ordering::SeqCst) {
             return Err("cancelled".into());
@@ -258,6 +283,8 @@ pub fn load(database_path: &Path, cancel: &AtomicBool) -> Result<ComparisonData,
         let (Some(candidate), Some(baseline)) = (loaded.first(), loaded.get(1)) else {
             continue;
         };
+        profile_documents.push(baseline.clone());
+        profile_documents.push(candidate.clone());
         profiles.push(ComparisonEntry {
             key,
             baseline: baseline.clone(),
@@ -282,11 +309,58 @@ pub fn load(database_path: &Path, cancel: &AtomicBool) -> Result<ComparisonData,
             None
         }
     };
+    let findings = diagnosis::evaluate(&EvidenceInput::new(
+        &Snapshot::default(),
+        &profile_documents,
+    ))
+    .findings;
+    let benchmarks = benchmark_comparisons(&storage);
     Ok(ComparisonData {
         profiles,
         configuration,
+        benchmarks,
+        findings,
         generated_at_ms: now_ms(),
     })
+}
+
+/// Newest compatible-or-not pair per workload from stored benchmark results.
+fn benchmark_comparisons(storage: &Storage) -> Vec<BenchmarkComparisonEntry> {
+    use std::collections::BTreeMap;
+
+    use hardwarescope::bench_suite::ComparableRun;
+    use hardwarescope::benchmark::BenchmarkResult;
+
+    let mut by_workload: BTreeMap<String, Vec<(u64, ComparableRun)>> = BTreeMap::new();
+    for row in storage.recent_benchmarks(100).unwrap_or_default() {
+        let Ok(result) = serde_json::from_str::<BenchmarkResult>(&row.result_json) else {
+            continue;
+        };
+        let Some(run) = crate::ui::page_helpers::comparable_run(&result) else {
+            continue;
+        };
+        by_workload
+            .entry(run.workload.to_string())
+            .or_default()
+            .push((row.created_at_ms, run));
+    }
+    let mut entries = Vec::new();
+    for (workload, mut runs) in by_workload {
+        runs.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        if runs.len() < 2 {
+            continue;
+        }
+        let (candidate_at, candidate) = runs[0].clone();
+        let (baseline_at, baseline) = runs[1].clone();
+        entries.push(BenchmarkComparisonEntry {
+            workload,
+            baseline_at_ms: baseline_at,
+            candidate_at_ms: candidate_at,
+            comparison: compare_runs(&baseline, &candidate),
+        });
+    }
+    entries.truncate(50);
+    entries
 }
 
 #[cfg(test)]
@@ -381,6 +455,53 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(matches!(missing.state, ComparisonState::Failed(_)));
+    }
+
+    #[test]
+    fn load_includes_benchmark_pairs_and_diagnostic_findings() {
+        use hardwarescope::benchmark::{BenchmarkResult, Workload};
+
+        let directory = TempDir::new().unwrap();
+        let path = saved(&directory);
+        {
+            let storage = Storage::open(&path).unwrap();
+            for (index, throughput) in [100.0, 80.0].iter().enumerate() {
+                let result: BenchmarkResult = serde_json::from_value(serde_json::json!({
+                    "workload": serde_json::to_value(Workload::CpuInteger).unwrap(),
+                    "started_at_ms": 1_000,
+                    "duration_ms": 100,
+                    "threads": 1,
+                    "operations": 100,
+                    "operation_unit": "ops/s",
+                    "throughput_ops_per_sec": throughput,
+                    "workload_parameters": "{}",
+                    "adapter_class": "cpu",
+                    "cancelled": false,
+                    "error": null,
+                    "notes": [],
+                    "cpu_model": null,
+                    "app_version": "test",
+                }))
+                .unwrap();
+                let json = serde_json::to_string(&result).unwrap();
+                storage
+                    .save_benchmark(1_000 + index as u64, "cpu_integer", "{}", &json)
+                    .unwrap();
+            }
+        }
+        let data = load(&path, &AtomicBool::new(false)).unwrap();
+        assert_eq!(data.benchmarks.len(), 1);
+        let comparison = data.benchmarks[0].comparison.as_ref().unwrap();
+        assert!(comparison.percent < 0.0);
+        assert!(
+            !data.findings.is_empty(),
+            "temperature drift yields a diagnostic finding"
+        );
+        assert!(
+            data.findings
+                .iter()
+                .all(|finding| !finding.candidate.confirmed)
+        );
     }
 
     #[test]

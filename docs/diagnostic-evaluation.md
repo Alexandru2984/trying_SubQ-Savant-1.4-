@@ -9,7 +9,7 @@ determinism; they are not evidence of real-hardware diagnostic accuracy.
 
 ## Dataset
 
-Twelve deterministic scenarios, each labelled for one rule:
+Fifteen deterministic scenarios, each labelled for one rule:
 
 | Scenario | Expected |
 | --- | --- |
@@ -25,6 +25,9 @@ Twelve deterministic scenarios, each labelled for one rule:
 | `memory_pressure_below_threshold` | No memory finding |
 | `benchmark_throughput_regression` | Benchmark finding |
 | `benchmark_incompatible_runs` | Benchmark abstention |
+| `cpu_frequency_reduction_under_load` | Frequency finding (utilization ≥ 20 %) |
+| `gpu_utilization_shift` | GPU utilization finding |
+| `power_consumption_increase` | Power finding |
 
 Profiles use advancing 60-second windows with 60 observations each, so
 detection latency is meaningful. No random input is used. Negative scenarios
@@ -52,7 +55,7 @@ This is event-level evaluation, separate from individual-sample evaluation.
 ## Measured result (dataset v1)
 
 ```text
-scenarios=12 tp=6 fp=0 tn=4 fn=0 abstentions=2 precision=1.000 recall=1.000 mean_latency_ms=24000 max_latency_ms=120000
+scenarios=15 tp=9 fp=0 tn=4 fn=0 abstentions=2 precision=1.000 recall=1.000 mean_latency_ms=15000 max_latency_ms=120000
 ```
 
 The gradual-drift scenario has a 120-second latency because each single step

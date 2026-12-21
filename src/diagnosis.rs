@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::bench_suite::{ComparableRun, Incompatibility, compare_runs};
+use crate::bench_suite::{ComparableRun, compare_runs};
 use crate::diagnostics::{DiagnosticCategory, DiagnosticSeverity};
 use crate::model::availability::Availability;
 use crate::model::snapshot::Snapshot;
@@ -43,6 +43,18 @@ pub const THERMAL_RULE: &str = "thermal.sustained_deviation.v1";
 pub const STORAGE_RULE: &str = "storage.latency_increase.v1";
 pub const MEMORY_RULE: &str = "memory.sustained_pressure.v1";
 pub const BENCHMARK_RULE: &str = "benchmark.throughput_regression.v1";
+pub const FREQUENCY_RULE: &str = "cpu.frequency_reduction.v1";
+pub const GPU_UTILIZATION_RULE: &str = "gpu.utilization_shift.v1";
+pub const POWER_RULE: &str = "power.consumption_increase.v1";
+
+/// Minimum relative frequency drop before the rule considers a finding.
+pub const FREQUENCY_DROP_RATIO: f64 = 0.10;
+/// Utilization below which a frequency drop is attributed to idling.
+pub const FREQUENCY_IDLE_UTILIZATION: f64 = 20.0;
+/// GPU utilization shift in percentage points.
+pub const GPU_UTILIZATION_DELTA: f64 = 15.0;
+/// Relative power increase.
+pub const POWER_INCREASE_RATIO: f64 = 1.25;
 
 /// Role of one evidence item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,11 +197,14 @@ pub fn evaluate(input: &EvidenceInput<'_>) -> DiagnosticReport {
     let pairs = profile_pairs(input.profiles);
     let mut findings = Vec::new();
     let mut abstentions = Vec::new();
-    let rules: [(&str, RuleOutcome); 4] = [
+    let rules: [(&str, RuleOutcome); 7] = [
         (THERMAL_RULE, thermal_rule(&pairs)),
         (STORAGE_RULE, storage_rule(&pairs)),
         (MEMORY_RULE, memory_rule(input)),
         (BENCHMARK_RULE, benchmark_rule(input)),
+        (FREQUENCY_RULE, frequency_rule(&pairs, input)),
+        (GPU_UTILIZATION_RULE, gpu_utilization_rule(&pairs, input)),
+        (POWER_RULE, power_rule(&pairs)),
     ];
     for (rule, outcome) in rules {
         match outcome {
@@ -217,7 +232,7 @@ pub fn evaluate(input: &EvidenceInput<'_>) -> DiagnosticReport {
     abstentions.sort_by(|left, right| left.rule_id.cmp(&right.rule_id));
     DiagnosticReport {
         engine_version: ENGINE_VERSION,
-        evaluated_rules: 4,
+        evaluated_rules: 7,
         findings,
         abstentions,
     }
@@ -683,10 +698,7 @@ fn benchmark_rule(input: &EvidenceInput<'_>) -> RuleOutcome {
                         None,
                         EvidencePolarity::Missing,
                         Availability::Unsupported,
-                        format!(
-                            "runs are not comparable: {}",
-                            incompatibility_slug(incompatibility)
-                        ),
+                        format!("runs are not comparable: {}", incompatibility.slug()),
                     )],
                     rationale: "Benchmark runs are not comparable".to_string(),
                 });
@@ -769,18 +781,416 @@ fn benchmark_rule(input: &EvidenceInput<'_>) -> RuleOutcome {
     RuleOutcome::NoFinding
 }
 
-fn incompatibility_slug(incompatibility: Incompatibility) -> &'static str {
-    match incompatibility {
-        Incompatibility::DifferentWorkload => "different_workload",
-        Incompatibility::DifferentVersion => "different_version",
-        Incompatibility::DifferentUnit => "different_unit",
-        Incompatibility::DifferentThreads => "different_threads",
-        Incompatibility::DifferentParameters => "different_parameters",
-        Incompatibility::MissingMetadata => "missing_metadata",
-        Incompatibility::DifferentAdapterClass => "different_adapter_class",
-        Incompatibility::MissingThroughput => "missing_throughput",
-        Incompatibility::ZeroBaseline => "zero_baseline",
+fn is_frequency(key: &ProfileKey) -> bool {
+    let metric = key.metric_id.to_ascii_lowercase();
+    (metric.contains("frequency") || metric.contains("freq"))
+        && key.unit.to_ascii_lowercase().contains("hz")
+}
+
+fn is_gpu_utilization(key: &ProfileKey) -> bool {
+    key.component_id.starts_with("gpu:")
+        && key.metric_id.to_ascii_lowercase().contains("utilization")
+}
+
+fn is_power(key: &ProfileKey) -> bool {
+    let metric = key.metric_id.to_ascii_lowercase();
+    metric.contains("power") && (key.unit == "W" || key.unit.to_ascii_lowercase().contains("watt"))
+}
+
+/// Matched (baseline, current) thermal evidence pairs with enough samples.
+fn usable_pair<'a>(
+    pairs: &'a [(&'a BehavioralProfile, &'a BehavioralProfile)],
+    predicate: impl Fn(&ProfileKey) -> bool,
+) -> Vec<(&'a BehavioralProfile, &'a BehavioralProfile)> {
+    pairs
+        .iter()
+        .filter(|(baseline, current)| {
+            predicate(&baseline.key)
+                && baseline.key == current.key
+                && baseline.summary.valid >= MIN_EVIDENCE_SAMPLES
+                && current.summary.valid >= MIN_EVIDENCE_SAMPLES
+        })
+        .copied()
+        .collect()
+}
+
+fn no_pair_abstention(rule: &str, reference: &str, note: &str) -> RuleOutcome {
+    RuleOutcome::Abstained(Abstention {
+        rule_id: rule.to_string(),
+        rule_version: ENGINE_VERSION,
+        missing: vec![evidence(
+            reference,
+            "behavioral profiles",
+            None,
+            EvidencePolarity::Missing,
+            Availability::NotSampled,
+            note,
+        )],
+        rationale: "No comparable baseline/current profile pair is available".to_string(),
+    })
+}
+
+fn frequency_rule(
+    pairs: &[(&BehavioralProfile, &BehavioralProfile)],
+    input: &EvidenceInput<'_>,
+) -> RuleOutcome {
+    let relevant = usable_pair(pairs, is_frequency);
+    if relevant.is_empty() {
+        return no_pair_abstention(
+            FREQUENCY_RULE,
+            "profile:cpu_frequency",
+            "no frequency profile pair with enough valid observations",
+        );
     }
+    let Some(utilization) = input
+        .snapshot
+        .cpu
+        .total_usage_percent
+        .filter(|value| value.is_finite())
+    else {
+        return RuleOutcome::Abstained(Abstention {
+            rule_id: FREQUENCY_RULE.to_string(),
+            rule_version: ENGINE_VERSION,
+            missing: vec![evidence(
+                "cpu.usage.total",
+                "/proc/stat",
+                None,
+                EvidencePolarity::Missing,
+                Availability::Unsupported,
+                "utilization is a prerequisite so an idle frequency drop is not mistaken for throttling",
+            )],
+            rationale: "CPU utilization is unavailable".to_string(),
+        });
+    };
+    let temperature_available = input
+        .snapshot
+        .sensors
+        .iter()
+        .any(|sensor| sensor.unit == crate::model::Unit::Celsius && sensor.value.is_some());
+    let throttle_available = matches!(
+        input.snapshot.throttling.availability,
+        Availability::Available
+    );
+    for (baseline, current) in relevant {
+        let (Some(baseline_hz), Some(current_hz)) =
+            (baseline.summary.median, current.summary.median)
+        else {
+            continue;
+        };
+        if baseline_hz <= 0.0 || utilization < FREQUENCY_IDLE_UTILIZATION {
+            continue;
+        }
+        let ratio = current_hz / baseline_hz;
+        if ratio > 1.0 - FREQUENCY_DROP_RATIO {
+            continue;
+        }
+        let drop_percent = (1.0 - ratio) * 100.0;
+        let mut missing = Vec::new();
+        if !throttle_available {
+            missing.push(evidence(
+                "cpu.throttle.counters",
+                "sysfs/thermal",
+                None,
+                EvidencePolarity::Missing,
+                Availability::Unsupported,
+                "thermal-throttle counters are unavailable",
+            ));
+        }
+        if !temperature_available {
+            missing.push(evidence(
+                "cpu.temperature",
+                "hwmon/thermal",
+                None,
+                EvidencePolarity::Missing,
+                Availability::Unsupported,
+                "no CPU temperature reading is available",
+            ));
+        }
+        let confidence = if throttle_available && temperature_available {
+            ConfidenceLevel::Medium
+        } else {
+            ConfidenceLevel::Low
+        };
+        return RuleOutcome::Finding(Box::new(EvidenceDiagnosis {
+            rule_id: FREQUENCY_RULE.to_string(),
+            rule_version: ENGINE_VERSION,
+            component: baseline.key.component_id.clone(),
+            interval_start_ms: current.period_start_ms,
+            interval_end_ms: current.period_end_ms,
+            category: DiagnosticCategory::Processor,
+            severity: DiagnosticSeverity::Warning,
+            supporting: vec![
+                evidence(
+                    baseline.key.label(),
+                    "profile baseline",
+                    Some(format!("{baseline_hz:.0} Hz")),
+                    EvidencePolarity::Supporting,
+                    Availability::Available,
+                    format!("revision {} median", baseline.revision),
+                ),
+                evidence(
+                    current.key.label(),
+                    "profile current",
+                    Some(format!("{current_hz:.0} Hz ({ratio:.3}x)")),
+                    EvidencePolarity::Supporting,
+                    Availability::Available,
+                    format!("revision {} median", current.revision),
+                ),
+                evidence(
+                    "cpu.usage.total",
+                    "/proc/stat",
+                    Some(format!("{utilization:.1}%")),
+                    EvidencePolarity::Supporting,
+                    Availability::Available,
+                    format!("above the {FREQUENCY_IDLE_UTILIZATION}% idle gate"),
+                ),
+            ],
+            contradicting: Vec::new(),
+            missing,
+            candidate: CandidateExplanation {
+                summary: format!(
+                    "Observed CPU frequency {drop_percent:.1}% below the comparable baseline at {utilization:.0}% utilization"
+                ),
+                alternatives: vec![
+                    "Thermal throttling (needs throttle-counter evidence)".to_string(),
+                    "Power or thermal limit".to_string(),
+                    "CPU governor or policy change".to_string(),
+                    "Idle/C-state residency or workload mix".to_string(),
+                    "Reported frequency differs from effective frequency".to_string(),
+                ],
+                confirmed: false,
+            },
+            confidence: ConfidenceRationale {
+                level: confidence,
+                reasons: vec![
+                    "statistical_only".to_string(),
+                    "frequency_is_reported_not_effective".to_string(),
+                ],
+            },
+            limitations: vec![
+                "A frequency reduction alone does not prove thermal throttling".to_string(),
+                "The reported frequency is OS-provided, not an effective clock measurement"
+                    .to_string(),
+                "Workload context is classified from coarse measurements".to_string(),
+            ],
+            suggested_observations: vec![
+                "Compare thermal-throttle counters before and during the workload".to_string(),
+                "Inspect the CPU governor and energy-performance preference".to_string(),
+                "Repeat a fixed bounded benchmark while recording temperature and power"
+                    .to_string(),
+            ],
+        }));
+    }
+    RuleOutcome::NoFinding
+}
+
+fn gpu_utilization_rule(
+    pairs: &[(&BehavioralProfile, &BehavioralProfile)],
+    input: &EvidenceInput<'_>,
+) -> RuleOutcome {
+    let relevant = usable_pair(pairs, is_gpu_utilization);
+    if relevant.is_empty() {
+        return no_pair_abstention(
+            GPU_UTILIZATION_RULE,
+            "profile:gpu_utilization",
+            "no GPU utilization profile pair with enough valid observations",
+        );
+    }
+    for (baseline, current) in relevant {
+        let (Some(baseline_percent), Some(current_percent)) =
+            (baseline.summary.median, current.summary.median)
+        else {
+            continue;
+        };
+        let delta = current_percent - baseline_percent;
+        let scale = baseline.summary.effective_scale.unwrap_or(0.0);
+        let significant = delta.abs() >= GPU_UTILIZATION_DELTA
+            || (scale > 0.0 && delta.abs() / scale >= DRIFT_SIGMA);
+        if !significant {
+            continue;
+        }
+        let adapter_id = baseline
+            .key
+            .component_id
+            .strip_prefix("gpu:")
+            .unwrap_or(&baseline.key.component_id);
+        let gpu = input.snapshot.gpus.iter().find(|gpu| gpu.id == adapter_id);
+        let mut supporting = vec![
+            evidence(
+                baseline.key.label(),
+                "profile baseline",
+                Some(format!("{baseline_percent:.2}%")),
+                EvidencePolarity::Supporting,
+                Availability::Available,
+                format!("revision {} median", baseline.revision),
+            ),
+            evidence(
+                current.key.label(),
+                "profile current",
+                Some(format!("{current_percent:.2}% ({delta:+.2} pp)")),
+                EvidencePolarity::Supporting,
+                Availability::Available,
+                format!("revision {} median", current.revision),
+            ),
+        ];
+        let mut missing = Vec::new();
+        if let Some(gpu) = gpu {
+            if let Some(temperature) = gpu.temperature_c {
+                supporting.push(evidence(
+                    "gpu.temperature",
+                    "driver",
+                    Some(format!("{temperature:.1} °C")),
+                    EvidencePolarity::Supporting,
+                    Availability::Available,
+                    "current snapshot",
+                ));
+            } else {
+                missing.push(evidence(
+                    "gpu.temperature",
+                    "driver",
+                    None,
+                    EvidencePolarity::Missing,
+                    Availability::Unsupported,
+                    "no GPU temperature is reported",
+                ));
+            }
+            if let Some(power) = gpu.power_watts {
+                supporting.push(evidence(
+                    "gpu.power",
+                    "driver",
+                    Some(format!("{power:.2} W")),
+                    EvidencePolarity::Supporting,
+                    Availability::Available,
+                    "current snapshot",
+                ));
+            }
+        }
+        return RuleOutcome::Finding(Box::new(EvidenceDiagnosis {
+            rule_id: GPU_UTILIZATION_RULE.to_string(),
+            rule_version: ENGINE_VERSION,
+            component: baseline.key.component_id.clone(),
+            interval_start_ms: current.period_start_ms,
+            interval_end_ms: current.period_end_ms,
+            category: DiagnosticCategory::Graphics,
+            severity: DiagnosticSeverity::Info,
+            supporting,
+            contradicting: Vec::new(),
+            missing,
+            candidate: CandidateExplanation {
+                summary: format!("GPU utilization shifted {delta:+.1} percentage points"),
+                alternatives: vec![
+                    "Different workload or rendering activity".to_string(),
+                    "Power state or clock change".to_string(),
+                    "Driver or firmware behavior".to_string(),
+                    "Thermal state".to_string(),
+                ],
+                confirmed: false,
+            },
+            confidence: ConfidenceRationale {
+                level: ConfidenceLevel::Medium,
+                reasons: vec![
+                    "statistical_only".to_string(),
+                    "utilization_is_not_a_defect".to_string(),
+                ],
+            },
+            limitations: vec![
+                "Utilization is vendor-reported and not comparable across unrelated engines"
+                    .to_string(),
+                "A utilization shift is not a hardware failure".to_string(),
+            ],
+            suggested_observations: vec![
+                "Repeat the same workload and compare clocks, temperature and power".to_string(),
+                "Check the performance state reported by the driver".to_string(),
+            ],
+        }));
+    }
+    RuleOutcome::NoFinding
+}
+
+fn power_rule(pairs: &[(&BehavioralProfile, &BehavioralProfile)]) -> RuleOutcome {
+    let relevant = usable_pair(pairs, is_power);
+    if relevant.is_empty() {
+        return no_pair_abstention(
+            POWER_RULE,
+            "profile:power",
+            "no power profile pair with enough valid observations",
+        );
+    }
+    for (baseline, current) in relevant {
+        let (Some(baseline_w), Some(current_w)) = (baseline.summary.median, current.summary.median)
+        else {
+            continue;
+        };
+        if baseline_w <= 0.0 {
+            continue;
+        }
+        let ratio = current_w / baseline_w;
+        let scale = baseline.summary.effective_scale.unwrap_or(0.0);
+        let significant = ratio >= POWER_INCREASE_RATIO
+            && (scale <= 0.0 || (current_w - baseline_w) / scale >= DRIFT_SIGMA);
+        if !significant {
+            continue;
+        }
+        return RuleOutcome::Finding(Box::new(EvidenceDiagnosis {
+            rule_id: POWER_RULE.to_string(),
+            rule_version: ENGINE_VERSION,
+            component: baseline.key.component_id.clone(),
+            interval_start_ms: current.period_start_ms,
+            interval_end_ms: current.period_end_ms,
+            category: DiagnosticCategory::Power,
+            severity: DiagnosticSeverity::Warning,
+            supporting: vec![
+                evidence(
+                    baseline.key.label(),
+                    "profile baseline",
+                    Some(format!("{baseline_w:.3} W")),
+                    EvidencePolarity::Supporting,
+                    Availability::Available,
+                    format!("revision {} median", baseline.revision),
+                ),
+                evidence(
+                    current.key.label(),
+                    "profile current",
+                    Some(format!("{current_w:.3} W ({ratio:.2}x)")),
+                    EvidencePolarity::Supporting,
+                    Availability::Available,
+                    format!("revision {} median", current.revision),
+                ),
+            ],
+            contradicting: Vec::new(),
+            missing: Vec::new(),
+            candidate: CandidateExplanation {
+                summary: format!(
+                    "Observed power draw increased {:.1}% under the same context",
+                    (ratio - 1.0) * 100.0
+                ),
+                alternatives: vec![
+                    "Higher workload intensity".to_string(),
+                    "GPU or storage activity".to_string(),
+                    "Battery charging".to_string(),
+                    "Higher ambient temperature".to_string(),
+                    "Different power measurement source".to_string(),
+                ],
+                confirmed: false,
+            },
+            confidence: ConfidenceRationale {
+                level: ConfidenceLevel::Medium,
+                reasons: vec![
+                    "statistical_only".to_string(),
+                    "power_is_not_a_defect".to_string(),
+                ],
+            },
+            limitations: vec![
+                "Power domains and sources can differ between windows".to_string(),
+                "Increased power is not evidence of a hardware defect".to_string(),
+            ],
+            suggested_observations: vec![
+                "Compare the same workload with utilization and temperature".to_string(),
+                "Check whether the battery was charging".to_string(),
+            ],
+        }));
+    }
+    RuleOutcome::NoFinding
 }
 
 #[cfg(test)]
@@ -1027,6 +1437,133 @@ mod tests {
     }
 
     #[test]
+    fn frequency_reduction_requires_utilization_and_evidence() {
+        use crate::model::snapshot::CpuSample;
+
+        let baseline = profile(
+            key("cpu.frequency", "Hz"),
+            &varied(3_000_000_000.0, 60),
+            None,
+        );
+        let current = profile(
+            key("cpu.frequency", "Hz"),
+            &varied(2_000_000_000.0, 60),
+            Some(&baseline),
+        );
+        let profiles = vec![baseline, current];
+        let busy = Snapshot {
+            sampled_at_ms: 100_000,
+            cpu: CpuSample {
+                total_usage_percent: Some(80.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = evaluate(&EvidenceInput::new(&busy, &profiles));
+        let finding = report
+            .findings
+            .iter()
+            .find(|finding| finding.rule_id == FREQUENCY_RULE)
+            .expect("frequency finding");
+        assert_eq!(finding.category, DiagnosticCategory::Processor);
+        assert_eq!(finding.severity, DiagnosticSeverity::Warning);
+        assert!(!finding.candidate.confirmed);
+        assert!(
+            finding
+                .limitations
+                .iter()
+                .any(|line| line.contains("does not prove thermal throttling"))
+        );
+        // Throttle counters and temperature are unavailable here, so they are
+        // recorded as missing and the confidence is capped.
+        assert!(finding.missing.len() >= 2);
+        assert_eq!(finding.confidence.level, ConfidenceLevel::Low);
+
+        let idle = Snapshot {
+            cpu: CpuSample {
+                total_usage_percent: Some(2.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = evaluate(&EvidenceInput::new(&idle, &profiles));
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| finding.rule_id != FREQUENCY_RULE)
+        );
+
+        let unknown = Snapshot::default();
+        let report = evaluate(&EvidenceInput::new(&unknown, &profiles));
+        assert!(report.abstentions.iter().any(|abstention| {
+            abstention.rule_id == FREQUENCY_RULE && !abstention.missing.is_empty()
+        }));
+    }
+
+    #[test]
+    fn gpu_utilization_shift_is_informational() {
+        use crate::model::snapshot::GpuSample;
+
+        let gpu_key = ProfileKey::new(
+            "gpu:0000:01:00.0",
+            "gpu.utilization",
+            "percent",
+            WorkloadContext::GpuHeavy,
+            PowerContext::Ac,
+        );
+        let baseline = profile(gpu_key.clone(), &varied(20.0, 60), None);
+        let current = profile(gpu_key, &varied(70.0, 60), Some(&baseline));
+        let profiles = vec![baseline, current];
+        let snapshot = Snapshot {
+            gpus: vec![GpuSample {
+                id: "0000:01:00.0".into(),
+                temperature_c: Some(60.0),
+                power_watts: Some(100.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let report = evaluate(&EvidenceInput::new(&snapshot, &profiles));
+        let finding = report
+            .findings
+            .iter()
+            .find(|finding| finding.rule_id == GPU_UTILIZATION_RULE)
+            .expect("gpu utilization finding");
+        assert_eq!(finding.category, DiagnosticCategory::Graphics);
+        assert_eq!(finding.severity, DiagnosticSeverity::Info);
+        assert!(!finding.candidate.confirmed);
+        assert!(
+            finding
+                .supporting
+                .iter()
+                .any(|item| item.reference == "gpu.temperature")
+        );
+    }
+
+    #[test]
+    fn power_increase_is_a_candidate_not_a_defect() {
+        let baseline = profile(key("cpu.power", "W"), &varied(10.0, 60), None);
+        let current = profile(key("cpu.power", "W"), &varied(30.0, 60), Some(&baseline));
+        let snapshot = empty_snapshot();
+        let report = evaluate(&EvidenceInput::new(&snapshot, &[baseline, current]));
+        let finding = report
+            .findings
+            .iter()
+            .find(|finding| finding.rule_id == POWER_RULE)
+            .expect("power finding");
+        assert_eq!(finding.category, DiagnosticCategory::Power);
+        assert!(!finding.candidate.confirmed);
+        assert!(finding.candidate.alternatives.len() >= 3);
+        assert!(
+            finding
+                .limitations
+                .iter()
+                .any(|line| line.contains("not evidence of a hardware defect"))
+        );
+    }
+
+    #[test]
     fn report_is_deterministic_and_rule_counted() {
         let baseline = profile(key("cpu.temperature", "celsius"), &varied(50.0, 60), None);
         let current = profile(
@@ -1040,7 +1577,7 @@ mod tests {
         let second = evaluate(&EvidenceInput::new(&snapshot, &profiles));
         assert_eq!(first, second);
         assert_eq!(first.engine_version, ENGINE_VERSION);
-        assert_eq!(first.evaluated_rules, 4);
+        assert_eq!(first.evaluated_rules, 7);
         assert!(first.findings.len() <= MAX_FINDINGS);
     }
 }
