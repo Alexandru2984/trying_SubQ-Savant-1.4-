@@ -12,7 +12,7 @@ Development branch: `development/1.1.0`. `main` is preserved.
 | C | Explainable diagnostic engine | Implemented (core) | Deterministic rules with prerequisites, evidence/contradiction/missing evidence, abstention, confidence rationale; CLI integration |
 | D | Longitudinal trends and comparison | Implemented (core) | Trend states, persistence detection, configuration association, benchmark repeatability and bounded queries |
 | E | Native GPUI workspaces | In progress | Profile workspace implemented with background query, filtering, evidence inspection and unavailable-data states; Diagnostics evidence view, Health Trends and Comparison remain |
-| F | Integration and evaluation | Pending | Recording/incident/benchmark/evidence/fleet/firmware integration; versioned synthetic dataset with precision/recall/latency |
+| F | Integration and evaluation | In progress | Versioned synthetic dataset with event-level precision/recall/abstention/latency implemented; recording/incident/benchmark/evidence/fleet/firmware integration remains |
 | G | Performance, qualification and packaging | Pending | Startup/sampling/query/profile/evaluation latency, endurance and fault tests, full gate, reproducible local 1.1.0-dev artifact |
 
 ## Phase A evidence (current)
@@ -70,6 +70,20 @@ Development branch: `development/1.1.0`. `main` is preserved.
 - Tests: stable/temporary/persistent chains, insufficient revisions,
   zero-variance reference, association labelling, bounded/deduplicated points,
   repeatability stable/noisy/insufficient, outlier indices, and two CLI tests.
+
+## Phase F evidence (current)
+
+- `src/evaluation.rs`: versioned dataset v1 with 12 labelled scenarios
+  (positive, negative and abstention), incremental prefix replay, event-level
+  TP/FP/TN/FN/abstention and detection latency.
+- CLI `evaluate [--json]`.
+- Measured: `scenarios=12 tp=6 fp=0 tn=4 fn=0 abstentions=2 precision=1.000
+  recall=1.000 mean_latency_ms=24000 max_latency_ms=120000`.
+- Tests: dataset versioning/uniqueness/labels, measured metrics, determinism,
+  and a deliberately wrong label reported as a missed event.
+- Engine fix: drift is now evaluated against the oldest established baseline
+  (or the latest confirmed change), so sustained and gradual drift are not
+  hidden by adjacent-revision comparison.
 
 ## External owner-dependent gates (non-blocking)
 

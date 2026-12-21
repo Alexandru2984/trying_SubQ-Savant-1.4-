@@ -36,6 +36,25 @@ fn observations(base: f64) -> Vec<ProfileObservation> {
 }
 
 #[test]
+fn evaluate_reports_measured_metrics() {
+    let (ok, stdout, stderr) = run(&["evaluate", "--json"]);
+    assert!(ok, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report["dataset_version"], 1);
+    assert_eq!(report["engine_version"], 1);
+    assert_eq!(report["false_positives"], 0);
+    assert_eq!(report["false_negatives"], 0);
+    assert_eq!(report["precision"], 1.0);
+    assert_eq!(report["recall"], 1.0);
+    assert!(report["abstentions"].as_u64().unwrap() >= 2);
+    assert!(report["mean_detection_latency_ms"].as_u64().unwrap() > 0);
+    assert_eq!(
+        report["results"].as_array().unwrap().len(),
+        report["scenarios"].as_u64().unwrap() as usize
+    );
+}
+
+#[test]
 fn diagnose_reports_a_thermal_finding_from_stored_profiles() {
     let directory = TempDir::new().unwrap();
     let database = directory.path().join("history.sqlite3");

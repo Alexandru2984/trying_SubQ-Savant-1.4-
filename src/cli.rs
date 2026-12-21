@@ -117,6 +117,12 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Replay the built-in labelled synthetic scenarios and report measured
+    /// diagnostic precision, recall, abstention and detection latency.
+    Evaluate {
+        #[arg(long)]
+        json: bool,
+    },
     /// Evaluate evidence-driven diagnostic rules over stored behavioral
     /// profiles and live read-only observations.
     Diagnose {
@@ -1527,6 +1533,22 @@ fn run_trend(database: Option<std::path::PathBuf>, limit: u32, json: bool) -> i3
     0
 }
 
+fn run_evaluate(json: bool) -> i32 {
+    let report = hardwarescope::evaluation::evaluate_dataset();
+    if json {
+        match serde_json::to_string_pretty(&report) {
+            Ok(rendered) => println!("{rendered}"),
+            Err(error) => {
+                eprintln!("evaluate: could not render report: {error}");
+                return 1;
+            }
+        }
+    } else {
+        print!("{}", hardwarescope::evaluation::render_text(&report));
+    }
+    0
+}
+
 fn run_diagnose(database: Option<std::path::PathBuf>, json: bool) -> i32 {
     use hardwarescope::diagnosis::{self, EvidenceInput};
     use hardwarescope::profile::BehavioralProfile;
@@ -2624,6 +2646,7 @@ pub fn run(command: Command) -> i32 {
             limit,
             json,
         } => return run_trend(database, limit, json),
+        Command::Evaluate { json } => return run_evaluate(json),
         Command::Diagnose { database, json } => return run_diagnose(database, json),
         Command::Configuration { command } => return run_configuration(command),
         Command::Backup { command } => return run_backup(command),

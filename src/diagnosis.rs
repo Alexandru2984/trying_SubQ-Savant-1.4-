@@ -223,7 +223,13 @@ pub fn evaluate(input: &EvidenceInput<'_>) -> DiagnosticReport {
     }
 }
 
-/// Latest two non-terminal revisions per context-aware key.
+/// Reference/current pairs per context-aware key.
+///
+/// The reference is the most recent explicitly confirmed change, else the
+/// oldest usable baseline. Using the oldest established baseline (instead of
+/// always the immediately previous revision) means a sustained shift is still
+/// evaluated after it first appears, and a gradual drift accumulates instead of
+/// hiding below the threshold at every single step.
 fn profile_pairs(profiles: &[BehavioralProfile]) -> Vec<(&BehavioralProfile, &BehavioralProfile)> {
     let mut by_key: std::collections::BTreeMap<&ProfileKey, Vec<&BehavioralProfile>> =
         std::collections::BTreeMap::new();
@@ -236,10 +242,22 @@ fn profile_pairs(profiles: &[BehavioralProfile]) -> Vec<(&BehavioralProfile, &Be
     let mut pairs = Vec::new();
     for (_, mut revisions) in by_key {
         revisions.sort_by_key(|profile| (profile.revision, profile.created_at_ms));
-        if revisions.len() >= 2 {
-            let current = revisions.pop().expect("len >= 2");
-            let baseline = revisions.pop().expect("len >= 2");
-            pairs.push((baseline, current));
+        revisions.dedup_by_key(|profile| profile.revision);
+        let reference = revisions
+            .iter()
+            .rev()
+            .copied()
+            .find(|profile| profile.lifecycle == crate::profile::ProfileLifecycle::ConfirmedChange)
+            .or_else(|| {
+                revisions.iter().copied().find(|profile| {
+                    profile.is_usable_baseline() && profile.summary.median.is_some()
+                })
+            });
+        let current = revisions.last().copied();
+        if let (Some(reference), Some(current)) = (reference, current)
+            && reference.revision != current.revision
+        {
+            pairs.push((reference, current));
         }
     }
     pairs

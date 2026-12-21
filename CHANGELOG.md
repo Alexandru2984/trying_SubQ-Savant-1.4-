@@ -11,6 +11,12 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Deterministic diagnostic scenario evaluation (`src/evaluation.rs`, dataset
+  v1): 12 labelled synthetic scenarios with incremental prefix replay and
+  event-level precision, recall, true/false positives and negatives, abstention
+  and detection latency. Synthetic results are explicitly separate from real
+  hardware validation.
+- CLI `evaluate [--json]`.
 - Native Behavioral Profiles workspace (`Page::Profiles`, marker `PRF`): a
   bounded background query with cancellation and stale detection, explicit
   idle/loading/ready/empty/failed states, search/lifecycle/trend filtering, and
@@ -56,6 +62,13 @@ Development on `development/1.1.0`; `main` remains at the verified
   deduplication, bounded listing, revalidated loads, diff lookup and pruning;
   additive transactional migration from v11.
 - CLI `configuration capture|list|show|diff` with text and JSON output.
+
+### Fixed
+
+- Diagnostic drift evaluation compared only the immediately previous revision,
+  so a sustained shift stopped being reported after one revision and gradual
+  drift could hide below the threshold at every step. The reference is now the
+  oldest established baseline (or the latest explicitly confirmed change).
 
 ## 1.0.0-rc.1
 

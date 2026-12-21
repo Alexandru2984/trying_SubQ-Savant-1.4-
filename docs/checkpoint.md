@@ -81,18 +81,34 @@ Diagnostics evidence view are not implemented yet.
   only).
 - GPUI navigation test plus six state/filter/worker tests.
 
+## Phase F (core) — deterministic scenario evaluation
+
+- `src/evaluation.rs`: versioned dataset v1 with 12 labelled scenarios covering
+  stable behavior, normal transitions, harmless spikes, sustained and gradual
+  thermal drift, low-coverage contradiction, insufficient evidence, storage
+  congestion, memory pressure (above/below), benchmark regression and
+  incompatible benchmark runs.
+- Incremental prefix replay measures event-level detection latency from the
+  labelled onset.
+- Measured: 6 TP, 0 FP, 4 TN, 0 FN, 2 abstentions, precision 1.000, recall
+  1.000, mean latency 24,000 ms, max 120,000 ms. Synthetic only; no real-hardware
+  accuracy is claimed.
+- CLI `evaluate [--json]`.
+- Engine fix: reference baseline is now the oldest established profile (or the
+  latest confirmed change), so sustained and gradual drift are visible.
+
 Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=903 failed=0 ignored=1
+  passed=908 failed=0 ignored=1
 ```
 
 ## Next actionable step
 
-Phase F: deterministic scenario replay and evaluation with measured
-precision/recall/detection latency, then the remaining GPUI workspaces
-(Diagnostics evidence view, Health Trends, Comparison) and 1.1.0-dev packaging.
+Remaining GPUI workspaces (Diagnostics evidence view, Health Trends,
+Comparison), integration with recording/incidents/benchmarks/evidence/fleet/
+FirmwareScope, performance/endurance qualification and 1.1.0-dev packaging.
 
 ## External owner-dependent gates
 
