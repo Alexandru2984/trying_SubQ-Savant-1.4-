@@ -15,7 +15,7 @@ binary contains the GPUI workspace and the CLI dispatch.
 | Retention & analysis | `history.rs`, `metrics.rs`, `analytics.rs`, `alerts.rs` | Ring buffers, statistics, downsampling, flattening, thresholds |
 | Investigation | `anomaly.rs`, `baseline.rs`, `incident.rs`, `investigation.rs`, `evidence.rs`, `replay.rs`, `assistant.rs` | Robust anomaly detection, operating contexts, unified evidence timeline, correlation/diagnosis, portable bundles, deterministic replay and grounded-assistant validation |
 | Hardware analysis | `topology.rs`, `health.rs`, `perf.rs` | Unified topology/capability graph, evidence-based longitudinal health profiles and comparative benchmark/telemetry reports |
-| Persistence | `storage.rs` | Versioned SQLite schema (v13), batched recordings, incidents/evidence, health profiles, benchmark telemetry links, firmware intelligence, campaigns, hypotheses, configuration snapshots, behavioral profile revisions and continuously maintained plus explicitly rebuilt multi-resolution aggregates |
+| Persistence | `storage.rs` | Versioned SQLite schema (v14), batched recordings, incidents/evidence, health profiles, benchmark telemetry links, firmware intelligence, campaigns, hypotheses, configuration snapshots, behavioral profile revisions, energy observations and continuously maintained plus explicitly rebuilt multi-resolution aggregates |
 | Output | `report.rs`, `benchmark.rs`, `cli.rs` | Sanitized reports, bounded workloads, headless commands including replay/evidence inspection |
 | Presentation | `app.rs`, `ui/*`, `ui_state.rs` | GPUI state and rendering; `ui/cpu_views.rs` and `ui/device_tree.rs` keep independent views out of the main page module; pure interface state |
 

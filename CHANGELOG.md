@@ -11,6 +11,8 @@ Development on `development/1.2.0`, created from the verified
 
 ### Added
 
+- Real read-only power/energy collectors: powercap/RAPL CPU domains (counter maximum preserved), battery power and remaining/full/design energy with exact watt-hour conversion, and per-device GPU power with explicit unavailable states.
+- Local history schema v14 (`energy_observations`) with canonical-digest deduplication, bounded listing, revalidated loads and pruning; additive migration from v13.
 - Unified power/energy measurement model (`src/energy.rs`): explicit units and
   conversions, measurement domains with overlap-aware aggregation verdicts,
   measurement kinds, quality states extending availability, provenance,

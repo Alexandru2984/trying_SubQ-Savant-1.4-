@@ -30,6 +30,11 @@ checksummed local archive.
   and ambiguous reset; bounded trapezoidal integration that skips unobserved
   gaps, deduplicates timestamps, sorts out-of-order input and reports coverage,
   segments, gaps, skipped intervals, method and limitations.
+- Real read-only collectors: powercap/RAPL domains (counter maximum preserved,
+  unreadable domains explicit), battery power and remaining/full/design energy
+  (exact Wh-to-J), GPU power per device with explicit unavailable states.
+- Local history schema v14 (`energy_observations`) with digest deduplication,
+  bounded listing, revalidated loads and pruning; additive migration from v13.
 - Tests: exact unit conversions, constant-power analytic energy, linear ramp,
   gap exclusion and coverage, duplicates/invalid values/order, no-integration
   case, counter semantics, aggregation refusal, unavailable-to-zero prevention,
@@ -37,6 +42,8 @@ checksummed local archive.
 
 Important files: `src/energy.rs`, `src/lib.rs`, `docs/energy-model.md`,
 `docs/milestone-1.2.0.md`.
+
+Full suite: `passed=957 failed=0 ignored=2`.
 
 ## Next actionable step
 

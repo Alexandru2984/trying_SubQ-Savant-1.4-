@@ -6,6 +6,7 @@
 //! documented counter range.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::model::availability::Availability;
 
@@ -313,6 +314,9 @@ pub struct Measurement {
     pub interval_ms: Option<u64>,
     pub provenance: MeasurementProvenance,
     pub uncertainty: Uncertainty,
+    /// Documented counter maximum, when the source exposes it. Required to
+    /// distinguish a wrap from a reset.
+    pub counter_max_joules: Option<f64>,
     pub note: Option<String>,
 }
 
@@ -334,6 +338,7 @@ impl Measurement {
             interval_ms: None,
             provenance,
             uncertainty: Uncertainty::Unknown,
+            counter_max_joules: None,
             note: None,
         }
     }
@@ -366,12 +371,12 @@ impl Measurement {
     pub fn average_power(
         domain: MeasurementDomain,
         watts: Option<f64>,
-        interval_ms: u64,
+        interval_ms: Option<u64>,
         at_ms: u64,
         provenance: MeasurementProvenance,
     ) -> Self {
         Self {
-            interval_ms: Some(interval_ms),
+            interval_ms,
             ..Self::power(domain, watts, at_ms, provenance)
         }
         .with_kind(MeasurementKind::AveragePower)
@@ -420,6 +425,52 @@ impl Measurement {
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
         self
+    }
+
+    pub fn with_counter_max(mut self, joules: Option<f64>) -> Self {
+        self.counter_max_joules = joules.filter(|value| value.is_finite() && *value > 0.0);
+        self
+    }
+
+    /// Energy state (for example a battery's remaining energy) rather than a
+    /// cumulative counter.
+    pub fn energy_state(
+        domain: MeasurementDomain,
+        joules: Option<f64>,
+        kind: MeasurementKind,
+        at_ms: u64,
+        provenance: MeasurementProvenance,
+    ) -> Self {
+        Self {
+            kind,
+            ..Self::energy_counter(domain, joules, at_ms, provenance)
+        }
+    }
+
+    pub fn canonical_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+
+    pub fn digest(&self) -> Result<String, serde_json::Error> {
+        let canonical = self.canonical_json()?;
+        let mut hasher = Sha256::new();
+        hasher.update(canonical.as_bytes());
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        let measurement: Self = serde_json::from_str(json)?;
+        if measurement.format_version > FORMAT_VERSION {
+            return Err(serde::de::Error::custom(format!(
+                "unsupported energy measurement version {}",
+                measurement.format_version
+            )));
+        }
+        Ok(measurement)
     }
 
     /// True only when a usable numeric value exists.
@@ -622,6 +673,154 @@ pub fn integrate_power(samples: &[PowerSample], max_gap_ms: u64) -> EnergyIntegr
         },
         limitations,
     }
+}
+
+// ---------------------------------------------------------------- collectors
+
+/// Map a powercap/RAPL domain to its measurement boundary.
+fn powercap_domain(domain: &crate::model::snapshot::PowerDomainSample) -> MeasurementDomain {
+    let hint = format!("{} {}", domain.id, domain.name).to_ascii_lowercase();
+    if hint.contains("psys") {
+        MeasurementDomain::platform()
+    } else if hint.contains("package") {
+        MeasurementDomain::cpu_package()
+    } else if hint.contains("core") {
+        MeasurementDomain::cpu_subdomain("core")
+    } else if hint.contains("dram") {
+        MeasurementDomain::cpu_subdomain("dram")
+    } else if hint.contains("uncore") {
+        MeasurementDomain::cpu_subdomain("uncore")
+    } else {
+        MeasurementDomain::cpu_subdomain(domain.id.clone())
+    }
+}
+
+/// Real read-only CPU power/energy measurements from powercap (RAPL).
+///
+/// Cumulative counters keep the documented maximum so a wrap can be
+/// distinguished from a reset. An unreadable domain produces an explicit
+/// unavailable measurement, never zero.
+pub fn cpu_power_measurements(
+    domains: &[crate::model::snapshot::PowerDomainSample],
+    at_ms: u64,
+) -> Vec<Measurement> {
+    let mut measurements = Vec::new();
+    for domain in domains {
+        let boundary = powercap_domain(domain);
+        let provenance =
+            MeasurementProvenance::new("powercap", "/sys/class/powercap", Some(domain.id.as_str()));
+        if domain.availability != Availability::Available {
+            measurements.push(
+                Measurement::power(boundary, None, at_ms, provenance)
+                    .with_quality(MeasurementQuality::from_availability(domain.availability))
+                    .with_note("Powercap domain is not readable; no value is substituted"),
+            );
+            continue;
+        }
+        if let Some(energy) = domain.energy_joules_total {
+            measurements.push(
+                Measurement::energy_counter(
+                    boundary.clone(),
+                    Some(energy),
+                    at_ms,
+                    provenance.clone(),
+                )
+                .with_counter_max(domain.max_energy_range_j),
+            );
+        }
+        if let Some(power) = domain.average_power_w {
+            measurements.push(
+                Measurement::average_power(boundary, Some(power), None, at_ms, provenance)
+                    .with_note("Average power derived by the collector from counter deltas"),
+            );
+        }
+    }
+    measurements
+}
+
+/// Real read-only battery power and energy-state measurements.
+///
+/// Remaining, full-charge and design energy are separate measurements on the
+/// same domain, distinguished by their note; they must not be aggregated.
+pub fn battery_measurements(
+    batteries: &[crate::model::snapshot::BatterySample],
+    at_ms: u64,
+) -> Vec<Measurement> {
+    let mut measurements = Vec::new();
+    for battery in batteries {
+        let domain = MeasurementDomain::battery(battery.name.clone());
+        let provenance = MeasurementProvenance::new(
+            "power_supply",
+            "/sys/class/power_supply",
+            Some(battery.name.as_str()),
+        );
+        measurements.push(match battery.power_w {
+            Some(power) => {
+                Measurement::power(domain.clone(), Some(power), at_ms, provenance.clone())
+            }
+            None => Measurement::power(domain.clone(), None, at_ms, provenance.clone())
+                .with_note("Battery power is not reported"),
+        });
+        for (value, note) in [
+            (battery.energy_now_wh, "Reported remaining energy"),
+            (battery.energy_full_wh, "Reported full-charge energy"),
+            (battery.design_wh, "Design energy"),
+        ] {
+            if let Some(watt_hours) = value {
+                measurements.push(
+                    Measurement::energy_state(
+                        domain.clone(),
+                        Some(EnergyUnit::WattHours.to_joules(watt_hours)),
+                        MeasurementKind::BatteryEnergyState,
+                        at_ms,
+                        provenance.clone(),
+                    )
+                    .with_note(note),
+                );
+            }
+        }
+    }
+    measurements
+}
+
+/// Real read-only GPU power measurements, one domain per device.
+///
+/// A device that reports no power yields an unavailable measurement whose
+/// quality reflects the driver status when known.
+pub fn gpu_power_measurements(
+    gpus: &[crate::model::snapshot::GpuSample],
+    nvml_status: Option<&str>,
+    at_ms: u64,
+) -> Vec<Measurement> {
+    gpus.iter()
+        .map(|gpu| {
+            let domain = MeasurementDomain::gpu(gpu.id.clone());
+            let provenance = MeasurementProvenance::new(
+                "gpu_driver",
+                "driver power attribute",
+                Some(gpu.id.as_str()),
+            );
+            match gpu
+                .power_watts
+                .filter(|value| value.is_finite() && *value >= 0.0)
+            {
+                Some(power) => Measurement::power(domain, Some(power), at_ms, provenance),
+                None => {
+                    let unsupported = nvml_status.is_some_and(|status| {
+                        status.to_ascii_lowercase().contains("unsupported")
+                            || status.to_ascii_lowercase().contains("unavailable")
+                    });
+                    Measurement::power(domain, None, at_ms, provenance)
+                        .with_quality(if unsupported {
+                            MeasurementQuality::Unsupported
+                        } else {
+                            MeasurementQuality::TemporarilyUnavailable
+                        })
+                        .with_note("GPU power was not reported; no value is substituted")
+                }
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -868,6 +1067,129 @@ mod tests {
         assert_eq!(
             MeasurementQuality::from_availability(Availability::NotSampled),
             MeasurementQuality::InsufficientCoverage
+        );
+    }
+
+    #[test]
+    fn cpu_powercap_measurements_keep_ranges_and_unavailable_states() {
+        use crate::model::snapshot::PowerDomainSample;
+
+        let domains = [
+            PowerDomainSample {
+                id: "intel-rapl:0".into(),
+                name: "package-0".into(),
+                availability: Availability::Available,
+                energy_joules_total: Some(1_000.0),
+                average_power_w: Some(12.5),
+                max_energy_range_j: Some(262_143.0),
+            },
+            PowerDomainSample {
+                id: "intel-rapl:0:1".into(),
+                name: "core".into(),
+                availability: Availability::PermissionRestricted,
+                energy_joules_total: None,
+                average_power_w: None,
+                max_energy_range_j: None,
+            },
+        ];
+        let measurements = cpu_power_measurements(&domains, 5_000);
+        assert_eq!(measurements.len(), 3);
+        let counter = measurements
+            .iter()
+            .find(|measurement| measurement.kind == MeasurementKind::CumulativeEnergyCounter)
+            .unwrap();
+        assert_eq!(counter.domain, MeasurementDomain::cpu_package());
+        assert_eq!(counter.counter_max_joules, Some(262_143.0));
+        assert_eq!(counter.at_ms, 5_000);
+        let average = measurements
+            .iter()
+            .find(|measurement| measurement.kind == MeasurementKind::AveragePower)
+            .unwrap();
+        assert_eq!(average.power_watts, Some(12.5));
+        assert_eq!(average.interval_ms, None);
+        let restricted = measurements
+            .iter()
+            .find(|measurement| measurement.domain == MeasurementDomain::cpu_subdomain("core"))
+            .unwrap();
+        assert_eq!(restricted.quality, MeasurementQuality::PermissionRestricted);
+        assert_eq!(restricted.power_watts, None);
+        // Package and its subdomain are never aggregated.
+        assert!(matches!(
+            aggregation_verdict(&[
+                MeasurementDomain::cpu_package(),
+                MeasurementDomain::cpu_subdomain("core")
+            ]),
+            AggregationVerdict::Overlapping { .. }
+        ));
+    }
+
+    #[test]
+    fn battery_measurements_use_exact_watt_hour_conversion() {
+        use crate::model::snapshot::BatterySample;
+
+        let batteries = [BatterySample {
+            name: "BAT0".into(),
+            power_w: Some(5.0),
+            energy_now_wh: Some(10.0),
+            energy_full_wh: Some(50.0),
+            design_wh: Some(60.0),
+            ..Default::default()
+        }];
+        let measurements = battery_measurements(&batteries, 1_000);
+        assert_eq!(measurements.len(), 4);
+        assert_eq!(measurements[0].power_watts, Some(5.0));
+        let energies: Vec<Option<f64>> = measurements
+            .iter()
+            .filter(|measurement| measurement.kind == MeasurementKind::BatteryEnergyState)
+            .map(|measurement| measurement.energy_joules)
+            .collect();
+        assert_eq!(
+            energies,
+            vec![Some(36_000.0), Some(180_000.0), Some(216_000.0)]
+        );
+        assert!(
+            measurements
+                .iter()
+                .all(|measurement| measurement.domain == MeasurementDomain::battery("BAT0"))
+        );
+    }
+
+    #[test]
+    fn gpu_power_is_per_device_and_explicitly_unavailable() {
+        use crate::model::snapshot::GpuSample;
+
+        let gpus = [
+            GpuSample {
+                id: "0000:01:00.0".into(),
+                power_watts: Some(50.0),
+                ..Default::default()
+            },
+            GpuSample {
+                id: "0000:02:00.0".into(),
+                power_watts: None,
+                ..Default::default()
+            },
+        ];
+        let measurements = gpu_power_measurements(&gpus, Some("unsupported"), 2_000);
+        assert_eq!(measurements.len(), 2);
+        assert_eq!(
+            measurements[0].domain,
+            MeasurementDomain::gpu("0000:01:00.0")
+        );
+        assert_eq!(measurements[0].power_watts, Some(50.0));
+        assert_eq!(
+            measurements[1].domain,
+            MeasurementDomain::gpu("0000:02:00.0")
+        );
+        assert_eq!(measurements[1].quality, MeasurementQuality::Unsupported);
+        assert_eq!(measurements[1].power_watts, None);
+        // Two distinct GPUs may be aggregated (still a partial total).
+        assert_eq!(
+            aggregation_verdict(&[
+                measurements[0].domain.clone(),
+                measurements[1].domain.clone()
+            ]),
+            AggregationVerdict::AllowedPartial
         );
     }
 }

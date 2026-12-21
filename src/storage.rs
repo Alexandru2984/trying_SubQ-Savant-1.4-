@@ -26,7 +26,7 @@ use crate::model::snapshot::Snapshot;
 use crate::model::unix_millis;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 /// Resolution maintained continuously by database triggers while recording.
 /// Exact p95 is available after an explicit rebuild because a percentile cannot
@@ -95,6 +95,8 @@ pub enum StorageError {
     InvalidFraction(f64),
     #[error("invalid behavioral profile: {0}")]
     InvalidProfile(String),
+    #[error("invalid energy measurement: {0}")]
+    InvalidEnergy(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +176,20 @@ pub struct ConfigurationSnapshotRow {
     pub format_version: u32,
     pub digest: String,
     pub component_count: u32,
+}
+
+/// One persisted power/energy observation (metadata only).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnergyObservationRow {
+    pub id: i64,
+    pub at_ms: u64,
+    pub domain: String,
+    pub kind: String,
+    pub quality: String,
+    pub power_watts: Option<f64>,
+    pub energy_joules: Option<f64>,
+    pub source: String,
+    pub digest: String,
 }
 
 /// One persisted behavioral profile revision (metadata only).
@@ -883,6 +899,37 @@ impl Storage {
                  CREATE INDEX IF NOT EXISTS behavioral_profiles_time
                      ON behavioral_profiles (created_at_ms DESC, id DESC);
                  PRAGMA user_version = 13;",
+            )?;
+            transaction.commit()?;
+        }
+        if version < 14 {
+            // Bounded power/energy observations. Derived summaries stay
+            // rebuildable; this table is the persisted evidence.
+            let transaction = self.connection.transaction()?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS energy_observations (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     at_ms INTEGER NOT NULL,
+                     domain_kind TEXT NOT NULL,
+                     domain_identity TEXT,
+                     measurement_kind TEXT NOT NULL,
+                     quality TEXT NOT NULL,
+                     power_watts REAL,
+                     energy_joules REAL,
+                     interval_ms INTEGER,
+                     source TEXT NOT NULL,
+                     interface TEXT NOT NULL,
+                     hardware_identity TEXT,
+                     counter_max_joules REAL,
+                     note TEXT,
+                     digest TEXT NOT NULL UNIQUE,
+                     payload_json TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS energy_observations_time
+                     ON energy_observations (at_ms DESC, id DESC);
+                 CREATE INDEX IF NOT EXISTS energy_observations_domain
+                     ON energy_observations (domain_kind, domain_identity, at_ms DESC);
+                 PRAGMA user_version = 14;",
             )?;
             transaction.commit()?;
         }
@@ -3754,6 +3801,112 @@ impl Storage {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Persist energy measurements, deduplicated by canonical digest.
+    /// Returns how many new rows were inserted.
+    pub fn save_energy_measurements(
+        &self,
+        measurements: &[crate::energy::Measurement],
+    ) -> Result<usize, StorageError> {
+        let mut inserted = 0;
+        for measurement in measurements.iter().take(10_000) {
+            let payload = measurement
+                .canonical_json()
+                .map_err(|error| StorageError::InvalidEnergy(error.to_string()))?;
+            let digest = measurement
+                .digest()
+                .map_err(|error| StorageError::InvalidEnergy(error.to_string()))?;
+            inserted += self.connection.execute(
+                "INSERT INTO energy_observations (
+                     at_ms, domain_kind, domain_identity, measurement_kind, quality,
+                     power_watts, energy_joules, interval_ms, source, interface,
+                     hardware_identity, counter_max_joules, note, digest, payload_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                 ON CONFLICT(digest) DO NOTHING",
+                params![
+                    to_sql_timestamp(measurement.at_ms)?,
+                    format!("{:?}", measurement.domain.kind).to_ascii_lowercase(),
+                    measurement.domain.identity,
+                    format!("{:?}", measurement.kind).to_ascii_lowercase(),
+                    measurement.quality.slug(),
+                    measurement.power_watts,
+                    measurement.energy_joules,
+                    measurement.interval_ms.map(|value| value as i64),
+                    measurement.provenance.source,
+                    measurement.provenance.interface,
+                    measurement.provenance.hardware_identity,
+                    measurement.counter_max_joules,
+                    measurement.note,
+                    digest,
+                    payload
+                ],
+            )?;
+        }
+        Ok(inserted)
+    }
+
+    /// Bounded listing, newest first.
+    pub fn energy_observations(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<EnergyObservationRow>, StorageError> {
+        let limit = limit.clamp(1, 1_000);
+        let mut statement = self.connection.prepare(
+            "SELECT id, at_ms, domain_kind, domain_identity, measurement_kind,
+                    quality, power_watts, energy_joules, source, digest
+             FROM energy_observations ORDER BY at_ms DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            let kind: String = row.get(2)?;
+            let identity: Option<String> = row.get(3)?;
+            Ok(EnergyObservationRow {
+                id: row.get(0)?,
+                at_ms: row.get::<_, i64>(1)? as u64,
+                domain: identity
+                    .map(|identity| format!("{kind}:{identity}"))
+                    .unwrap_or(kind),
+                kind: row.get(4)?,
+                quality: row.get(5)?,
+                power_watts: row.get(6)?,
+                energy_joules: row.get(7)?,
+                source: row.get(8)?,
+                digest: row.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Load and revalidate one stored measurement.
+    pub fn load_energy_measurement(
+        &self,
+        id: i64,
+    ) -> Result<Option<crate::energy::Measurement>, StorageError> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload_json FROM energy_observations WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match payload {
+            Some(json) => crate::energy::Measurement::from_json(&json)
+                .map(Some)
+                .map_err(|error| StorageError::InvalidEnergy(error.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    /// Keep only the newest `keep` energy observations.
+    pub fn prune_energy_observations(&self, keep: u32) -> Result<usize, StorageError> {
+        let keep = keep.clamp(1, 10_000);
+        Ok(self.connection.execute(
+            "DELETE FROM energy_observations WHERE id NOT IN (
+                 SELECT id FROM energy_observations ORDER BY at_ms DESC, id DESC LIMIT ?1
+             )",
+            [keep],
+        )?)
+    }
+
     /// Keep at most `keep_per_key` revisions of every profile key. Returns the
     /// number of removed rows.
     pub fn prune_behavioral_profile_revisions(
@@ -5342,6 +5495,86 @@ mod tests {
         assert!(matches!(
             storage.load_behavioral_profile(id),
             Err(StorageError::InvalidProfile(_))
+        ));
+    }
+
+    #[test]
+    fn energy_observations_persist_deduplicate_and_prune() {
+        use crate::model::snapshot::PowerDomainSample;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("energy.sqlite3")).unwrap();
+        let domains = [PowerDomainSample {
+            id: "intel-rapl:0".into(),
+            name: "package-0".into(),
+            availability: crate::model::availability::Availability::Available,
+            energy_joules_total: Some(100.0),
+            average_power_w: Some(10.0),
+            max_energy_range_j: Some(1_000.0),
+        }];
+        let measurements = crate::energy::cpu_power_measurements(&domains, 5_000);
+        assert_eq!(measurements.len(), 2);
+        assert_eq!(storage.save_energy_measurements(&measurements).unwrap(), 2);
+        // Identical documents are deduplicated.
+        assert_eq!(storage.save_energy_measurements(&measurements).unwrap(), 0);
+        let rows = storage.energy_observations(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.at_ms == 5_000));
+        let loaded = storage
+            .load_energy_measurement(rows[0].id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.at_ms, 5_000);
+        assert!(loaded.has_value());
+        assert_eq!(storage.prune_energy_observations(1).unwrap(), 1);
+        assert_eq!(storage.energy_observations(10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn version_13_database_migrates_energy_schema_without_data_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v13.sqlite3");
+        {
+            let mut storage = Storage::open(&path).unwrap();
+            let id = storage.start_session("kept", 1_000, 1_000).unwrap();
+            storage
+                .insert_samples(id, &[sample("m", 1, Some(1.0))])
+                .unwrap();
+            storage
+                .finish_session(id, SessionStatus::Completed, 2_000)
+                .unwrap();
+            storage
+                .connection
+                .execute_batch("DROP TABLE energy_observations; PRAGMA user_version = 13;")
+                .unwrap();
+        }
+        let storage = Storage::open(&path).unwrap();
+        assert_eq!(storage.schema_version().unwrap(), SCHEMA_VERSION);
+        let sessions = storage.sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].sample_count, 1);
+        assert!(storage.energy_observations(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn corrupt_energy_payload_is_reported_not_panicked() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("corrupt-energy.sqlite3")).unwrap();
+        storage
+            .connection
+            .execute(
+                "INSERT INTO energy_observations (
+                     at_ms, domain_kind, measurement_kind, quality, source,
+                     interface, digest, payload_json
+                 ) VALUES (1, 'cpu_package', 'instantaneous_power', 'invalid',
+                           'test', 'test', 'digest', '{not json')",
+                [],
+            )
+            .unwrap();
+        let id = storage.energy_observations(1).unwrap()[0].id;
+        assert!(matches!(
+            storage.load_energy_measurement(id),
+            Err(StorageError::InvalidEnergy(_))
         ));
     }
 
