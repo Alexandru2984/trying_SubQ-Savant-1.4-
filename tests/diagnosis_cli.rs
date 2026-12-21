@@ -55,6 +55,47 @@ fn evaluate_reports_measured_metrics() {
 }
 
 #[test]
+fn timeline_merges_stored_evidence_into_aligned_entries() {
+    let directory = TempDir::new().unwrap();
+    let database = directory.path().join("history.sqlite3");
+    let key = thermal_key();
+    let mut profiles = Vec::new();
+    for base in [50.0, 50.0, 80.0, 80.0] {
+        let profile = BehavioralProfile::build(key.clone(), &observations(base), profiles.last());
+        profiles.push(profile);
+    }
+    {
+        let storage = Storage::open(&database).unwrap();
+        for profile in &profiles {
+            storage.save_behavioral_profile(profile).unwrap();
+        }
+        storage
+            .save_benchmark(1_234, "cpu_integer", "{}", "{\"throughput\":1.0}")
+            .unwrap();
+    }
+    let (ok, stdout, stderr) = run(&[
+        "timeline",
+        "--database",
+        database.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(ok, "{stderr}");
+    let timeline: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(timeline["alignment"]["clock_discontinuities"], 0);
+    let entries = timeline["entries"].as_array().unwrap();
+    let has = |kind: &str| entries.iter().any(|entry| entry["kind"] == kind);
+    assert!(has("system_event"), "boot event is collected read-only");
+    assert!(has("diagnostic_finding"));
+    assert!(has("profile_revision"));
+    assert!(has("benchmark_marker"));
+    let times: Vec<u64> = entries
+        .iter()
+        .map(|entry| entry["at_ms"].as_u64().unwrap())
+        .collect();
+    assert!(times.windows(2).all(|pair| pair[0] <= pair[1]));
+}
+
+#[test]
 fn diagnose_reports_a_thermal_finding_from_stored_profiles() {
     let directory = TempDir::new().unwrap();
     let database = directory.path().join("history.sqlite3");

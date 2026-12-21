@@ -117,6 +117,22 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show the temporally aligned diagnostic timeline.
+    Timeline {
+        #[arg(long)]
+        database: Option<std::path::PathBuf>,
+        /// Inclusive start of the display range, in Unix milliseconds.
+        #[arg(long)]
+        from: Option<u64>,
+        /// Inclusive end of the display range, in Unix milliseconds.
+        #[arg(long)]
+        to: Option<u64>,
+        /// Maximum entries printed in text mode (newest first).
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// Replay the built-in labelled synthetic scenarios and report measured
     /// diagnostic precision, recall, abstention and detection latency.
     Evaluate {
@@ -1533,6 +1549,122 @@ fn run_trend(database: Option<std::path::PathBuf>, limit: u32, json: bool) -> i3
     0
 }
 
+fn load_profiles_for_cli(
+    storage: &hardwarescope::storage::Storage,
+    per_key: u32,
+) -> Vec<hardwarescope::profile::BehavioralProfile> {
+    let mut profiles = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for row in storage.behavioral_profiles(100).unwrap_or_default() {
+        if !seen.insert(row.key.clone()) {
+            continue;
+        }
+        for revision in storage
+            .behavioral_profile_revisions(&row.key, per_key)
+            .unwrap_or_default()
+        {
+            if let Ok(Some(profile)) = storage.load_behavioral_profile(revision.id) {
+                profiles.push(profile);
+            }
+        }
+    }
+    profiles
+}
+
+fn run_timeline(
+    database: Option<std::path::PathBuf>,
+    from: Option<u64>,
+    to: Option<u64>,
+    limit: u32,
+    json: bool,
+) -> i32 {
+    use hardwarescope::diagnosis::{self, EvidenceInput};
+    use hardwarescope::storage::Storage;
+    use hardwarescope::system_events::{self, BenchmarkMarker, TimelineInput};
+
+    let now = hardwarescope::model::unix_millis();
+    let mut profiles = Vec::new();
+    let mut configuration = None;
+    let mut benchmarks = Vec::new();
+    let path = database.unwrap_or_else(hardwarescope::config::database_path);
+    if path.exists() {
+        match Storage::open_read_only(&path) {
+            Ok(storage) => {
+                profiles = load_profiles_for_cli(&storage, 50);
+                let rows = storage.configuration_snapshots(2).unwrap_or_default();
+                if rows.len() == 2 {
+                    configuration = storage
+                        .configuration_diff(rows[1].id, rows[0].id)
+                        .unwrap_or(None);
+                }
+                for row in storage.recent_benchmarks(100).unwrap_or_default() {
+                    benchmarks.push(BenchmarkMarker {
+                        at_ms: row.created_at_ms,
+                        workload: row.workload.clone(),
+                        summary: format!("stored benchmark result {}", row.id),
+                        result_id: Some(row.id),
+                    });
+                }
+            }
+            Err(error) => eprintln!("timeline: profile database unavailable: {error}"),
+        }
+    } else {
+        eprintln!("timeline: no profile database at the configured location");
+    }
+
+    let snapshot = take_snapshot(1000, 1);
+    let findings = diagnosis::evaluate(&EvidenceInput::new(&snapshot, &profiles)).findings;
+    let events: Vec<_> = system_events::collect_boot_event(now).into_iter().collect();
+    let mut input = TimelineInput::new(now);
+    input.events = &events;
+    input.findings = &findings;
+    input.profiles = &profiles;
+    input.configuration = configuration.as_ref();
+    input.benchmarks = &benchmarks;
+    input.range = match (from, to) {
+        (Some(start), Some(end)) => Some((start.min(end), start.max(end))),
+        _ => None,
+    };
+    let timeline = system_events::build_timeline(&input);
+
+    if json {
+        match serde_json::to_string_pretty(&timeline) {
+            Ok(rendered) => println!("{rendered}"),
+            Err(error) => {
+                eprintln!("timeline: could not render timeline: {error}");
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    println!(
+        "Diagnostic timeline: {} entries ({} .. {})",
+        timeline.entries.len(),
+        hardwarescope::model::format_unix_ms_utc(timeline.range_start_ms),
+        hardwarescope::model::format_unix_ms_utc(timeline.range_end_ms)
+    );
+    let start = timeline
+        .entries
+        .len()
+        .saturating_sub(limit.clamp(1, 1_000) as usize);
+    for entry in &timeline.entries[start..] {
+        println!(
+            "  {} [{} · {} · {}] {} · {}",
+            hardwarescope::model::format_unix_ms_utc(entry.at_ms),
+            entry.kind.slug(),
+            entry.certainty.slug(),
+            entry.severity.label_key(),
+            entry.title,
+            entry.detail
+        );
+    }
+    for note in &timeline.notes {
+        println!("  note: {note}");
+    }
+    0
+}
+
 fn run_evaluate(json: bool) -> i32 {
     let report = hardwarescope::evaluation::evaluate_dataset();
     if json {
@@ -2646,6 +2778,13 @@ pub fn run(command: Command) -> i32 {
             limit,
             json,
         } => return run_trend(database, limit, json),
+        Command::Timeline {
+            database,
+            from,
+            to,
+            limit,
+            json,
+        } => return run_timeline(database, from, to, limit, json),
         Command::Evaluate { json } => return run_evaluate(json),
         Command::Diagnose { database, json } => return run_diagnose(database, json),
         Command::Configuration { command } => return run_configuration(command),

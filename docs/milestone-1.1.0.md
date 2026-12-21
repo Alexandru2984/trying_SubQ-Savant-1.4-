@@ -12,7 +12,7 @@ Development branch: `development/1.1.0`. `main` is preserved.
 | C | Explainable diagnostic engine | Implemented (core) | Deterministic rules with prerequisites, evidence/contradiction/missing evidence, abstention, confidence rationale; CLI integration |
 | D | Longitudinal trends and comparison | Implemented (core) | Trend states, persistence detection, configuration association, benchmark repeatability and bounded queries |
 | E | Native GPUI workspaces | In progress | Behavioral Profiles and Health Trends workspaces implemented with background queries, filtering, evidence inspection and unavailable-data states; Diagnostics evidence view and Comparison remain |
-| F | Integration and evaluation | In progress | Versioned synthetic dataset with event-level precision/recall/abstention/latency implemented; recording/incident/benchmark/evidence/fleet/firmware integration remains |
+| F | Integration and evaluation | In progress | Versioned synthetic dataset with event-level precision/recall/abstention/latency and a bounded aligned diagnostic timeline implemented; recording/incident/evidence/fleet/firmware integration remains |
 | G | Performance, qualification and packaging | Pending | Startup/sampling/query/profile/evaluation latency, endurance and fault tests, full gate, reproducible local 1.1.0-dev artifact |
 
 ## Phase A evidence (current)

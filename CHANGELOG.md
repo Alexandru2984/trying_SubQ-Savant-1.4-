@@ -11,6 +11,13 @@ Development on `development/1.1.0`; `main` remains at the verified
 
 ### Added
 
+- Bounded read-only system-event model and temporally aligned diagnostic
+  timeline (`src/system_events.rs`): deterministic event ids, explicit source
+  and synthetic flag, wall-clock rollback compensation with recorded offsets,
+  future/missing/monotonic-contradiction marking, and a merged timeline of
+  events, findings, profile revisions, configuration changes and benchmark
+  markers with explicit `Observed`/`Derived`/`Associated`/`Uncertain` certainty.
+- CLI `timeline [--database PATH] [--from MS] [--to MS] [--limit N] [--json]`.
 - Deterministic diagnostic scenario evaluation (`src/evaluation.rs`, dataset
   v1): 12 labelled synthetic scenarios with incremental prefix replay and
   event-level precision, recall, true/false positives and negatives, abstention

@@ -48,6 +48,7 @@ pub mod report;
 pub mod sampling;
 pub mod snapshot;
 pub mod storage;
+pub mod system_events;
 pub mod text;
 pub mod topology;
 #[cfg(feature = "desktop")]

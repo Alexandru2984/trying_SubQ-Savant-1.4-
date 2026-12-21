@@ -28,16 +28,6 @@ HardwareScope **1.1.0-dev** on branch `development/1.1.0` (from the verified
 - Local history schema v13 with per-revision rows, digest dedupe, key+revision
   uniqueness, bounded queries and pruning; additive migration from v12.
 
-## Phase B — behavioral profiles (core implemented)
-
-- `src/profile.rs`: context-aware keys, measurement-based workload/power
-  classification, robust summary (median, MAD, IQR, p05/p95, EWMA, coverage,
-  zero variance, effective scale), qualitative confidence with reasons,
-  lifecycle states, explicit drift candidates and compatibility-checked
-  comparison.
-- Local history schema v13 with per-revision rows, digest dedupe, key+revision
-  uniqueness, bounded queries and pruning; additive migration from v12.
-
 ## Phase C — explainable diagnostics (core implemented)
 
 - `src/diagnosis.rs`: deterministic evidence-driven rules (thermal deviation,
@@ -102,8 +92,28 @@ Tests executed (full suite):
 
 ```text
 cargo test --locked
-  passed=912 failed=0 ignored=1
+  passed=921 failed=0 ignored=1
 ```
+
+## System events and diagnostic timeline (core implemented)
+
+- `src/system_events.rs`: bounded `SystemEvent` model with deterministic ids,
+  explicit source and synthetic flag, and `align()` that preserves order across
+  wall-clock rollbacks (recorded offset, `Clamped`), clamps future timestamps,
+  marks zero/contradictory timestamps `Uncertain`, removes duplicates and uses
+  monotonic time only as corroboration.
+- `build_timeline()` merges aligned events, diagnostic findings, profile
+  revisions, configuration changes and benchmark markers with explicit
+  `Observed`/`Derived`/`Associated`/`Uncertain` certainty, bounded to 8,192
+  entries and an optional inclusive range.
+- Real read-only collection: boot time from `/proc/stat` `btime`.
+- CLI `timeline [--database PATH] [--from MS] [--to MS] [--limit N] [--json]`,
+  integrated with stored profiles, findings, configuration diffs and recent
+  benchmark results.
+- Tests: rollback compensation, within-tolerance jitter, future/missing
+  timestamps, deterministic ids and duplicate removal, monotonic contradiction,
+  merged timeline counts and ordering, range filtering, and boot-event
+  determinism; plus an end-to-end CLI test.
 
 ## Next actionable step
 

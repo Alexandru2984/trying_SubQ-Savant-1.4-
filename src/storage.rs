@@ -1206,6 +1206,25 @@ impl Storage {
         Ok(self.connection.last_insert_rowid())
     }
 
+    /// Bounded newest benchmark results, for timelines and recent views.
+    pub fn recent_benchmarks(&self, limit: u32) -> Result<Vec<BenchmarkRow>, StorageError> {
+        let limit = limit.clamp(1, 500);
+        let mut statement = self.connection.prepare(
+            "SELECT id, created_at_ms, workload, parameters_json, result_json
+             FROM benchmark_results ORDER BY created_at_ms DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok(BenchmarkRow {
+                id: row.get(0)?,
+                created_at_ms: row.get::<_, i64>(1)? as u64,
+                workload: row.get(2)?,
+                parameters_json: row.get(3)?,
+                result_json: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn benchmarks(&self) -> Result<Vec<BenchmarkRow>, StorageError> {
         let mut statement = self.connection.prepare(
             "SELECT id, created_at_ms, workload, parameters_json, result_json
