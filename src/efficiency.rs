@@ -190,6 +190,69 @@ pub fn idle_baseline(samples: &[PowerSample], max_gap_ms: u64) -> IdleBaseline {
     }
 }
 
+/// Side-by-side efficiency difference.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EfficiencyComparison {
+    /// Both reports have all prerequisites.
+    pub compatible: bool,
+    pub performance_per_watt_delta: Option<f64>,
+    pub performance_per_watt_percent: Option<f64>,
+    pub joules_per_operation_delta: Option<f64>,
+    pub joules_per_operation_percent: Option<f64>,
+    pub missing: Vec<String>,
+    pub limitations: Vec<String>,
+}
+
+/// Compare two efficiency windows of the same workload.
+///
+/// A delta is only produced when both sides have the corresponding value. The
+/// result never claims that a difference is statistically significant.
+pub fn compare_efficiency(
+    baseline: &EfficiencyReport,
+    candidate: &EfficiencyReport,
+) -> EfficiencyComparison {
+    let mut missing: Vec<String> = baseline
+        .missing
+        .iter()
+        .chain(candidate.missing.iter())
+        .cloned()
+        .collect();
+    missing.sort();
+    missing.dedup();
+    let relative = |baseline: Option<f64>, candidate: Option<f64>| match (baseline, candidate) {
+        (Some(baseline), Some(candidate)) if baseline != 0.0 => {
+            Some((candidate - baseline) / baseline * 100.0)
+        }
+        _ => None,
+    };
+    let performance_per_watt_delta = baseline
+        .performance_per_watt
+        .zip(candidate.performance_per_watt)
+        .map(|(baseline, candidate)| candidate - baseline);
+    let joules_per_operation_delta = baseline
+        .joules_per_operation
+        .zip(candidate.joules_per_operation)
+        .map(|(baseline, candidate)| candidate - baseline);
+    EfficiencyComparison {
+        compatible: missing.is_empty(),
+        performance_per_watt_delta,
+        performance_per_watt_percent: relative(
+            baseline.performance_per_watt,
+            candidate.performance_per_watt,
+        ),
+        joules_per_operation_delta,
+        joules_per_operation_percent: relative(
+            baseline.joules_per_operation,
+            candidate.joules_per_operation,
+        ),
+        missing,
+        limitations: vec![
+            "Only the same workload and configuration are comparable".to_string(),
+            "A difference is not a statistically significant change".to_string(),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,5 +319,28 @@ mod tests {
             5_000,
         );
         assert_eq!(sparse.assessment, IdleAssessment::Insufficient);
+    }
+
+    #[test]
+    fn efficiency_comparison_reports_deltas_only_when_complete() {
+        let baseline = efficiency(Some(1_000), Some(10.0), Some(2_000));
+        let candidate = efficiency(Some(1_000), Some(8.0), Some(2_000));
+        let comparison = compare_efficiency(&baseline, &candidate);
+        assert!(comparison.compatible);
+        assert!((comparison.performance_per_watt_delta.unwrap() - 25.0).abs() < 1e-9);
+        assert!((comparison.performance_per_watt_percent.unwrap() - 25.0).abs() < 1e-9);
+        assert!(comparison.joules_per_operation_delta.unwrap() < 0.0);
+
+        let incomplete = efficiency(Some(1_000), None, Some(2_000));
+        let comparison = compare_efficiency(&baseline, &incomplete);
+        assert!(!comparison.compatible);
+        assert!(comparison.performance_per_watt_delta.is_none());
+        assert_eq!(comparison.missing, vec!["energy".to_string()]);
+        assert!(
+            comparison
+                .limitations
+                .iter()
+                .any(|line| line.contains("not a statistically"))
+        );
     }
 }
