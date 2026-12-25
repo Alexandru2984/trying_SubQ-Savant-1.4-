@@ -313,7 +313,10 @@ incident events with kernel-reported provenance. No event claims a cause.
 | Interfaces | `/sys/class/power_supply/*`, `/sys/class/powercap/*` |
 | Permissions | Energy counters are commonly root-only; reported as `permission_restricted` |
 
-Energy is read from `energy_*` (µWh) or derived as `charge (µAh) × voltage (µV) / 10¹²` Wh.
+Energy is read from `energy_*` (µWh) or derived as `charge (µAh) × voltage (µV) / 10¹²` Wh,
+using `voltage_min_design` when reported and `voltage_now` otherwise. Supplies with scope `Device`
+(mice, headsets, connected phones) do not power the computer and are not listed. AC power is
+online when any adapter or USB port reports it.
 Power is `power_now` (µW) or `current × voltage`. Health is
 `energy_full / energy_full_design × 100`, explicitly an estimate. Remaining time requires a
 positive power value and is an estimate, never a guarantee. `technology` is preserved verbatim

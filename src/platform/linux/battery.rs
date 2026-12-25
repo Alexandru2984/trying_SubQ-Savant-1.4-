@@ -8,33 +8,37 @@ use std::path::Path;
 use crate::model::snapshot::BatterySample;
 use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse};
 
+/// Charge (microampere-hours) times voltage (microvolts) in watt-hours. The
+/// design voltage is preferred: the present voltage follows the charge level
+/// and would make a constant capacity appear to change.
+fn charge_wh(dir: &Path, name: &str) -> Option<f64> {
+    let charge = read_parse::<f64>(dir.join(name))?;
+    let voltage = read_parse::<f64>(dir.join("voltage_min_design"))
+        .filter(|voltage| *voltage > 0.0)
+        .or_else(|| read_parse::<f64>(dir.join("voltage_now")))?;
+    Some(charge * voltage / 1.0e12)
+}
+
 fn energy_wh(dir: &Path) -> Option<f64> {
     // energy_* is in microwatt-hours.
     if let Some(micro) = read_parse::<f64>(dir.join("energy_now")) {
         return Some(micro / 1_000_000.0);
     }
-    // charge (microampere-hours) * voltage (microvolts) -> watt-hours.
-    let charge = read_parse::<f64>(dir.join("charge_now"))?;
-    let voltage = read_parse::<f64>(dir.join("voltage_now"))?;
-    Some(charge * voltage / 1.0e12)
+    charge_wh(dir, "charge_now")
 }
 
 fn energy_full_wh(dir: &Path) -> Option<f64> {
     if let Some(micro) = read_parse::<f64>(dir.join("energy_full")) {
         return Some(micro / 1_000_000.0);
     }
-    let charge = read_parse::<f64>(dir.join("charge_full"))?;
-    let voltage = read_parse::<f64>(dir.join("voltage_now"))?;
-    Some(charge * voltage / 1.0e12)
+    charge_wh(dir, "charge_full")
 }
 
 fn design_wh(dir: &Path) -> Option<f64> {
     if let Some(micro) = read_parse::<f64>(dir.join("energy_full_design")) {
         return Some(micro / 1_000_000.0);
     }
-    let charge = read_parse::<f64>(dir.join("charge_full_design"))?;
-    let voltage = read_parse::<f64>(dir.join("voltage_now"))?;
-    Some(charge * voltage / 1.0e12)
+    charge_wh(dir, "charge_full_design")
 }
 
 fn power_w(dir: &Path) -> Option<f64> {
@@ -73,22 +77,39 @@ fn battery_chemistry(dir: &Path) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Read all batteries and the AC-adapter state.
+/// Whether a supply belongs to a peripheral (a mouse, a headset, a connected
+/// phone) instead of powering this computer.
+fn is_peripheral(dir: &Path) -> bool {
+    read_attr(dir.join("scope")).ok().flatten().as_deref() == Some("Device")
+}
+
+/// Read the batteries and the AC-adapter state of this computer.
 pub fn collect_batteries() -> Vec<BatterySample> {
-    let supplies = list_dir("/sys/class/power_supply");
-    let ac_online = supplies.iter().find_map(|name| {
-        let dir = Path::new("/sys/class/power_supply").join(name);
-        let kind = read_attr(dir.join("type")).ok().flatten()?;
-        if kind == "Mains" || kind == "USB" || kind == "AC" {
-            read_parse::<u64>(dir.join("online")).map(|value| value != 0)
-        } else {
-            None
-        }
-    });
+    collect_batteries_from(Path::new("/sys/class/power_supply"))
+}
+
+fn collect_batteries_from(root: &Path) -> Vec<BatterySample> {
+    let supplies: Vec<String> = list_dir(root)
+        .into_iter()
+        .filter(|name| !is_peripheral(&root.join(name)))
+        .collect();
+    // One connected adapter is enough; a laptop may have a barrel connector
+    // and several USB-C ports.
+    let ac_online = supplies
+        .iter()
+        .filter_map(|name| {
+            let dir = root.join(name);
+            let kind = read_attr(dir.join("type")).ok().flatten()?;
+            matches!(kind.as_str(), "Mains" | "USB" | "AC")
+                .then(|| read_parse::<u64>(dir.join("online")))
+                .flatten()
+        })
+        .map(|online| online != 0)
+        .reduce(|left, right| left || right);
 
     let mut batteries = Vec::new();
     for name in supplies {
-        let dir = Path::new("/sys/class/power_supply").join(&name);
+        let dir = root.join(&name);
         let kind = read_attr(dir.join("type"))
             .ok()
             .flatten()
@@ -155,6 +176,49 @@ mod tests {
         assert_eq!(battery_chemistry(dir.path()), Some("Li-ion".to_string()));
         let empty = fixture(&[]);
         assert_eq!(battery_chemistry(empty.path()), None);
+    }
+
+    fn supply(root: &Path, name: &str, files: &[(&str, &str)]) {
+        fs::create_dir(root.join(name)).unwrap();
+        for (file, contents) in files {
+            fs::write(root.join(name).join(file), contents).unwrap();
+        }
+    }
+
+    #[test]
+    fn peripherals_and_idle_ports_do_not_change_the_power_source() {
+        let root = tempfile::tempdir().unwrap();
+        supply(root.path(), "AC", &[("type", "Mains"), ("online", "0")]);
+        supply(root.path(), "usbc1", &[("type", "USB"), ("online", "1")]);
+        supply(root.path(), "usbc2", &[("type", "USB"), ("online", "0")]);
+        supply(
+            root.path(),
+            "BAT0",
+            &[("type", "Battery"), ("status", "Charging")],
+        );
+        supply(
+            root.path(),
+            "hidpp_battery_0",
+            &[
+                ("type", "Battery"),
+                ("scope", "Device"),
+                ("status", "Discharging"),
+            ],
+        );
+        let batteries = collect_batteries_from(root.path());
+        assert_eq!(batteries.len(), 1);
+        assert_eq!(batteries[0].name, "BAT0");
+        assert_eq!(batteries[0].ac_online, Some(true));
+    }
+
+    #[test]
+    fn full_capacity_does_not_follow_the_present_voltage() {
+        let dir = fixture(&[
+            ("charge_full", "4000000\n"),
+            ("voltage_min_design", "12000000\n"),
+            ("voltage_now", "13000000\n"),
+        ]);
+        assert_eq!(energy_full_wh(dir.path()), Some(48.0));
     }
 
     #[test]
