@@ -51,7 +51,8 @@ pub fn boot_mode() -> Option<String> {
     if std::path::Path::new("/sys/firmware/efi").exists() {
         Some("UEFI".to_string())
     } else {
-        Some("Legacy BIOS".to_string())
+        // Other architectures without UEFI have no BIOS at all.
+        cfg!(any(target_arch = "x86", target_arch = "x86_64")).then(|| "Legacy BIOS".to_string())
     }
 }
 

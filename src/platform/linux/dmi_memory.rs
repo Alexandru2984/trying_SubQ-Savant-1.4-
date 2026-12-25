@@ -120,13 +120,13 @@ pub fn parse_memory_device(raw: &[u8]) -> Result<MemoryDevice, DmiMemoryError> {
     if formatted_length < 0x15 || formatted_length > raw.len() {
         return Err(DmiMemoryError::Truncated);
     }
-    let strings = string_table(&raw[formatted_length..]);
-    let string_at = |index: u8| -> Option<String> {
-        if index == 0 {
-            None
-        } else {
-            strings.get(index as usize - 1).cloned()
-        }
+    // Older SMBIOS versions have shorter structures. Fields past the declared
+    // length are absent; the bytes there belong to the string table.
+    let (raw, table) = raw.split_at(formatted_length);
+    let strings = string_table(table);
+    let string_at = |offset: usize| -> Option<String> {
+        let index = (*raw.get(offset)? as usize).checked_sub(1)?;
+        strings.get(index).cloned()
     };
 
     let size_field = u16_at(raw, 0x0C).unwrap_or(0xFFFF);
@@ -142,7 +142,7 @@ pub fn parse_memory_device(raw: &[u8]) -> Result<MemoryDevice, DmiMemoryError> {
     };
 
     Ok(MemoryDevice {
-        slot: string_at(raw[0x10]),
+        slot: string_at(0x10),
         size_bytes,
         form_factor: raw.get(0x0E).map(|code| form_factor_name(*code)),
         memory_type: raw.get(0x12).map(|code| memory_type_name(*code)),
@@ -152,9 +152,9 @@ pub fn parse_memory_device(raw: &[u8]) -> Result<MemoryDevice, DmiMemoryError> {
         configured_speed_mt_s: u16_at(raw, 0x20)
             .filter(|value| *value != 0 && *value != 0xFFFF)
             .map(u32::from),
-        manufacturer: string_at(raw[0x17]),
-        bank_locator: string_at(raw[0x11]),
-        part_number: string_at(raw[0x1A]),
+        manufacturer: string_at(0x17),
+        bank_locator: string_at(0x11),
+        part_number: string_at(0x1A),
         availability: Availability::Available,
     })
 }
@@ -237,6 +237,20 @@ mod tests {
             b"DIMM_A1\0ExampleVendor\0SECRET-SERIAL\0SECRET-ASSET\0M471A2K43DB1-CWE\0BANK0\0\0",
         );
         raw
+    }
+
+    #[test]
+    fn a_short_structure_from_an_old_smbios_version_is_parsed() {
+        let mut raw = device_structure();
+        raw.truncate(0x15);
+        raw[1] = 0x15;
+        raw.extend_from_slice(b"D\0\0");
+        let device = parse_memory_device(&raw).unwrap();
+        assert_eq!(device.slot.as_deref(), Some("D"));
+        assert_eq!(device.size_bytes, Some(16 * 1024 * 1024 * 1024));
+        assert_eq!(device.manufacturer, None);
+        assert_eq!(device.part_number, None);
+        assert_eq!(device.speed_mt_s, None);
     }
 
     #[test]
