@@ -528,7 +528,7 @@ fn paint_chart(
     };
     let single = series.len() == 1;
 
-    for (index, (points, color)) in series.iter().enumerate() {
+    for (points, color) in series.iter() {
         if points.is_empty() {
             continue;
         }
@@ -599,7 +599,6 @@ fn paint_chart(
             let background: Background = (*color).into();
             window.paint_path(path, background);
         }
-        let _ = index;
     }
 }
 

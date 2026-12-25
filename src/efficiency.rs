@@ -146,20 +146,11 @@ pub fn idle_baseline(samples: &[PowerSample], max_gap_ms: u64) -> IdleBaseline {
             / (powers.len() - 1) as f64;
         variance.sqrt() / mean * 100.0
     });
-    let duration_ms = match (samples.first(), samples.last()) {
-        (Some(first), Some(last)) => {
-            let mut used = 0u64;
-            for pair in samples.windows(2) {
-                let gap = pair[1].at_ms.saturating_sub(pair[0].at_ms);
-                if gap <= max_gap_ms {
-                    used += gap;
-                }
-            }
-            let _ = (first, last);
-            used
-        }
-        _ => 0,
-    };
+    let duration_ms: u64 = samples
+        .windows(2)
+        .map(|pair| pair[1].at_ms.saturating_sub(pair[0].at_ms))
+        .filter(|gap| *gap <= max_gap_ms)
+        .sum();
     let assessment = if powers.len() < MIN_IDLE_SAMPLES {
         IdleAssessment::Insufficient
     } else if variability_percent.is_some_and(|value| value <= IDLE_VARIABLE_CV * 100.0) {

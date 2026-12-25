@@ -624,7 +624,11 @@ impl Agent {
             started_at_ms,
         };
         let marker_path = super::benchmark_auth::in_flight_path(&self.config.spool_dir);
-        let _ = super::benchmark_auth::write_in_flight(&marker_path, &marker);
+        if let Err(error) = super::benchmark_auth::write_in_flight(&marker_path, &marker) {
+            eprintln!(
+                "hardwarescope-agent: a crash during this benchmark will not be reported: {error}"
+            );
+        }
         let running = BenchmarkReport {
             request_id: job.request_id.clone(),
             host_id: self.identity.host_id.clone(),

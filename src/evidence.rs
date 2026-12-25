@@ -1034,7 +1034,6 @@ impl EvidencePayload {
         {
             return Err(EvidenceError::Invalid("invalid time range".to_string()));
         }
-        let _ = point_count;
         Ok(())
     }
 }

@@ -53,13 +53,12 @@ pub fn collect_storage_controllers_from(
     let mut controllers = Vec::new();
 
     for entry in list_dir(nvme_root) {
-        let Some(index) = entry
+        let is_controller = entry
             .strip_prefix("nvme")
-            .and_then(|id| id.parse::<u32>().ok())
-        else {
+            .is_some_and(|id| id.parse::<u32>().is_ok());
+        if !is_controller {
             continue;
-        };
-        let _ = index;
+        }
         let directory = nvme_root.join(&entry);
         let mut denied = false;
         let controller = StorageController {

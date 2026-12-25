@@ -527,7 +527,6 @@ fn run_cpu(
     cancel: &Arc<AtomicBool>,
     progress: &Arc<AtomicU8>,
 ) -> BenchmarkResult {
-    let deadline = Instant::now() + config.duration;
     let started = Instant::now();
     let mut handles = Vec::new();
     for thread_index in 0..config.threads {
@@ -573,7 +572,6 @@ fn run_cpu(
         "Synthetic workload; results are only comparable within the same build and parameters."
             .to_string(),
     );
-    let _ = deadline;
     result
 }
 

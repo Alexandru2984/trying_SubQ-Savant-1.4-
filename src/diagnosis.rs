@@ -193,24 +193,22 @@ pub fn evaluate(input: &EvidenceInput<'_>) -> DiagnosticReport {
     let pairs = profile_pairs(input.profiles);
     let mut findings = Vec::new();
     let mut abstentions = Vec::new();
-    let rules: [(&str, RuleOutcome); 7] = [
-        (THERMAL_RULE, thermal_rule(&pairs)),
-        (STORAGE_RULE, storage_rule(&pairs)),
-        (MEMORY_RULE, memory_rule(input)),
-        (BENCHMARK_RULE, benchmark_rule(input)),
-        (FREQUENCY_RULE, frequency_rule(&pairs, input)),
-        (GPU_UTILIZATION_RULE, gpu_utilization_rule(&pairs, input)),
-        (POWER_RULE, power_rule(&pairs)),
+    let outcomes: [RuleOutcome; 7] = [
+        thermal_rule(&pairs),
+        storage_rule(&pairs),
+        memory_rule(input),
+        benchmark_rule(input),
+        frequency_rule(&pairs, input),
+        gpu_utilization_rule(&pairs, input),
+        power_rule(&pairs),
     ];
-    for (rule, outcome) in rules {
+    for outcome in outcomes {
         match outcome {
             RuleOutcome::Finding(finding) if findings.len() < MAX_FINDINGS => {
                 findings.push(*finding);
             }
             RuleOutcome::Abstained(abstention) => abstentions.push(abstention),
-            _ => {
-                let _ = rule;
-            }
+            _ => {}
         }
     }
     findings.sort_by(|left, right| {
