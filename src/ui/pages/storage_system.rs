@@ -286,7 +286,8 @@ impl HardwareScopeApp {
                             .text_size(px(9.0))
                             .text_color(theme.text_faint)
                             .child(format!(
-                                "{age}s ago · {} · {}",
+                                "{age}{} · {} · {}",
+                                self.tr("word.seconds_ago"),
                                 self.tr("smart.last_query"),
                                 data.source
                             )),

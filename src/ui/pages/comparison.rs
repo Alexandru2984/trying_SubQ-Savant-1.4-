@@ -246,12 +246,13 @@ impl HardwareScopeApp {
                                 theme.warning
                             })
                             .child(SharedString::from(format!(
-                                "{} · delta {} ({}) · mad {}",
+                                "{} · {} {} ({}) · mad {}",
                                 if entry.comparison.compatible {
                                     self.tr("comparison.compatible")
                                 } else {
                                     self.tr("comparison.incompatible")
                                 },
+                                self.tr("word.delta"),
                                 entry
                                     .comparison
                                     .median_delta
@@ -279,8 +280,9 @@ impl HardwareScopeApp {
                     (
                         self.tr("comparison.baseline").to_string(),
                         format!(
-                            "r{} · median {} · MAD {} · coverage {:.1}% · {}",
+                            "r{} · {} {} · MAD {} · {} {:.1}% · {}",
                             entry.baseline.revision,
+                            self.tr("word.median"),
                             entry
                                 .baseline
                                 .summary
@@ -293,6 +295,7 @@ impl HardwareScopeApp {
                                 .mad
                                 .map(|value| format!("{value:.4}"))
                                 .unwrap_or_else(|| "-".to_string()),
+                            self.tr("word.coverage"),
                             entry.baseline.summary.coverage_percent,
                             entry.baseline.lifecycle.slug()
                         ),
@@ -300,8 +303,9 @@ impl HardwareScopeApp {
                     (
                         self.tr("comparison.candidate").to_string(),
                         format!(
-                            "r{} · median {} · MAD {} · coverage {:.1}% · {}",
+                            "r{} · {} {} · MAD {} · {} {:.1}% · {}",
                             entry.candidate.revision,
+                            self.tr("word.median"),
                             entry
                                 .candidate
                                 .summary
@@ -314,6 +318,7 @@ impl HardwareScopeApp {
                                 .mad
                                 .map(|value| format!("{value:.4}"))
                                 .unwrap_or_else(|| "-".to_string()),
+                            self.tr("word.coverage"),
                             entry.candidate.summary.coverage_percent,
                             entry.candidate.lifecycle.slug()
                         ),
@@ -644,10 +649,11 @@ impl HardwareScopeApp {
                     .border_color(theme.border)
                     .child(div().text_size(px(10.5)).text_color(theme.text).child(
                         SharedString::from(format!(
-                            "{} · {} · {} · confidence {}",
+                            "{} · {} · {} · {} {}",
                             finding.rule_id,
                             finding.component,
                             finding.category.slug(),
+                            self.tr("word.confidence"),
                             finding.confidence.level.slug()
                         )),
                     ))
@@ -663,11 +669,15 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_color(theme.text_faint)
                             .child(SharedString::from(format!(
-                                "{} supporting · {} contradicting · {} missing · {} alternative(s)",
+                                "{} {} · {} {} · {} {} · {} {}",
                                 finding.supporting.len(),
+                                self.tr("word.supporting"),
                                 finding.contradicting.len(),
+                                self.tr("word.contradicting"),
                                 finding.missing.len(),
-                                finding.candidate.alternatives.len()
+                                self.tr("word.missing"),
+                                finding.candidate.alternatives.len(),
+                                self.tr("word.alternatives")
                             ))),
                     )
                     .children(finding.limitations.iter().take(2).map(|limitation| {

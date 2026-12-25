@@ -51,8 +51,10 @@ impl HardwareScopeApp {
             (
                 "memory.swap_activity",
                 format!(
-                    "in {} · out {}",
+                    "{} {} · {} {}",
+                    self.tr("word.in"),
                     rate_text(theme, memory.swap_in_bytes_per_sec),
+                    self.tr("word.out"),
                     rate_text(theme, memory.swap_out_bytes_per_sec)
                 ),
                 true,
@@ -82,7 +84,7 @@ impl HardwareScopeApp {
             (
                 "memory.hugepages",
                 format!(
-                    "{} / {} free · {}",
+                    "{} / {} {} · {}",
                     memory
                         .hugepages_total
                         .map(|v| v.to_string())
@@ -91,6 +93,7 @@ impl HardwareScopeApp {
                         .hugepages_free
                         .map(|v| v.to_string())
                         .unwrap_or_else(|| self.tr("value.unavailable").into()),
+                    self.tr("word.free"),
                     bytes_text(theme, memory.hugepage_size_bytes)
                 ),
                 true,
@@ -197,7 +200,8 @@ impl HardwareScopeApp {
                                     .text_size(px(10.0))
                                     .text_color(theme.text_muted)
                                     .child(format!(
-                                        "disk {}",
+                                        "{} {}",
+                                        self.tr("word.disk"),
                                         bytes_text(theme, device.disksize_bytes)
                                     )),
                             )
@@ -207,7 +211,8 @@ impl HardwareScopeApp {
                                     .text_size(px(10.0))
                                     .text_color(theme.text_muted)
                                     .child(format!(
-                                        "orig {}",
+                                        "{} {}",
+                                        self.tr("word.orig"),
                                         bytes_text(theme, device.original_bytes)
                                     )),
                             )
@@ -217,7 +222,8 @@ impl HardwareScopeApp {
                                     .text_size(px(10.0))
                                     .text_color(theme.text_muted)
                                     .child(format!(
-                                        "compr {}",
+                                        "{} {}",
+                                        self.tr("word.compr"),
                                         bytes_text(theme, device.compressed_bytes)
                                     )),
                             )
@@ -226,7 +232,8 @@ impl HardwareScopeApp {
                                     .text_size(px(10.0))
                                     .text_color(theme.text_faint)
                                     .child(format!(
-                                        "mem {}",
+                                        "{} {}",
+                                        self.tr("word.mem"),
                                         bytes_text(theme, device.memory_used_bytes)
                                     )),
                             ),
@@ -258,15 +265,20 @@ impl HardwareScopeApp {
                                         .child(format!("node{}", node.node)),
                                 )
                                 .child(div().text_size(px(10.5)).text_color(theme.text).child(
-                                    format!("{} total", bytes_text(theme, Some(node.total_bytes))),
+                                    format!(
+                                        "{} {}",
+                                        bytes_text(theme, Some(node.total_bytes)),
+                                        self.tr("word.total")
+                                    ),
                                 ))
                                 .child(
                                     div()
                                         .text_size(px(10.5))
                                         .text_color(theme.text_muted)
                                         .child(format!(
-                                            "{} free",
-                                            bytes_text(theme, Some(node.free_bytes))
+                                            "{} {}",
+                                            bytes_text(theme, Some(node.free_bytes)),
+                                            self.tr("word.free")
                                         )),
                                 ),
                         );
@@ -821,10 +833,12 @@ impl HardwareScopeApp {
                 (
                     "storage.block_size",
                     format!(
-                        "logical {} · physical {}",
+                        "{} {} · {} {}",
+                        self.tr("word.logical"),
                         disk.logical_block_size
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "?".into()),
+                        self.tr("word.physical"),
                         disk.physical_block_size
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "?".into())
@@ -1441,7 +1455,7 @@ impl HardwareScopeApp {
                     .child(kv(
                         theme,
                         self.tr("sensors.last_update"),
-                        format!("{age}s ago"),
+                        format!("{age}{}", self.tr("word.seconds_ago")),
                         true,
                     )),
             )

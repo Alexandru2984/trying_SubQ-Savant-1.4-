@@ -81,7 +81,7 @@ impl HardwareScopeApp {
                                     div()
                                         .text_size(px(10.0))
                                         .text_color(theme.text_muted)
-                                        .child(format!("core {}", core.id)),
+                                        .child(format!("{} {}", self.tr("word.core"), core.id)),
                                 )
                                 .when_some(core.core_class.clone(), |this, class| {
                                     this.child(badge(theme, class, theme.accent))
@@ -115,12 +115,9 @@ impl HardwareScopeApp {
                                     .text_color(theme.text)
                                     .child(format!("{} {}", self.tr("cpu.package"), package.id)),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(9.5))
-                                    .text_color(theme.text_faint)
-                                    .child(format!("{} cores", package.cores.len())),
-                            ),
+                            .child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                                format!("{} {}", package.cores.len(), self.tr("word.cores")),
+                            )),
                     )
                     .child(cores),
             );

@@ -254,11 +254,14 @@ impl HardwareScopeApp {
                                     .font_family(theme.mono_font.clone())
                                     .text_color(theme.text_faint)
                                     .child(SharedString::from(format!(
-                                        "{} · {} · shifts {} · {} revisions · median {}",
+                                        "{} · {} · {} {} · {} {} · {} {}",
                                         entry.trend.state.slug(),
                                         entry.trend.direction.slug(),
+                                        self.tr("word.shifts"),
                                         entry.trend.consecutive_shift,
                                         entry.trend.points.len(),
+                                        self.tr("word.revisions"),
+                                        self.tr("word.median"),
                                         entry
                                             .latest
                                             .summary
@@ -318,17 +321,20 @@ impl HardwareScopeApp {
                                     .font_family(theme.mono_font.clone())
                                     .text_color(theme.text_muted)
                                     .child(SharedString::from(format!(
-                                        "reference {} · latest {} · change {}",
+                                        "{} {} · {} {} · {} {}",
+                                        self.tr("word.reference"),
                                         entry
                                             .trend
                                             .reference_median
                                             .map(|value| format!("{value:.3}"))
                                             .unwrap_or_else(|| "-".to_string()),
+                                        self.tr("word.latest"),
                                         entry
                                             .trend
                                             .latest_median
                                             .map(|value| format!("{value:.3}"))
                                             .unwrap_or_else(|| "-".to_string()),
+                                        self.tr("word.change"),
                                         entry
                                             .trend
                                             .relative_change_percent

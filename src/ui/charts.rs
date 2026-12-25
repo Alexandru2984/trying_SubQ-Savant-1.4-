@@ -282,9 +282,13 @@ pub fn interactive_chart(
                         .unwrap_or_default(),
                 )
                 .child(if view.frozen {
-                    format!("frozen · {} s", range.span_ms() / 1000)
+                    format!(
+                        "{} · {} s",
+                        theme.tr("chart.frozen"),
+                        range.span_ms() / 1000
+                    )
                 } else {
-                    format!("live · {} s", range.span_ms() / 1000)
+                    format!("{} · {} s", theme.tr("status.live"), range.span_ms() / 1000)
                 }),
         )
         .child(

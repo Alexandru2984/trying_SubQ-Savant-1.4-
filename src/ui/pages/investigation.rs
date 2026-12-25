@@ -102,7 +102,11 @@ impl HardwareScopeApp {
                                     .font_family(theme.mono_font.clone())
                                     .text_size(px(9.0))
                                     .text_color(theme.text_faint)
-                                    .child(format!("{} events", incident.events.len())),
+                                    .child(format!(
+                                        "{} {}",
+                                        incident.events.len(),
+                                        self.tr("word.events")
+                                    )),
                             ),
                     )
                     .child(
@@ -463,8 +467,10 @@ impl HardwareScopeApp {
                             .text_size(px(8.5))
                             .text_color(theme.text_faint)
                             .child(format!(
-                                "during {} .. {}",
-                                window.during.start_ms, window.during.end_ms
+                                "{} {} .. {}",
+                                self.tr("word.during"),
+                                window.during.start_ms,
+                                window.during.end_ms
                             )),
                     ),
             )
@@ -740,10 +746,11 @@ impl HardwareScopeApp {
                 .current()
                 .map(|frame| {
                     format!(
-                        "{} · {:.0}% · {} values",
+                        "{} · {:.0}% · {} {}",
                         hardwarescope::model::format_unix_ms_utc(frame.at_ms),
                         replay.progress() * 100.0,
-                        frame.values.len()
+                        frame.values.len(),
+                        self.tr("word.values")
                     )
                 })
                 .unwrap_or_default();
@@ -1033,10 +1040,11 @@ impl HardwareScopeApp {
                             )
                             .child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
                                 SharedString::from(format!(
-                                    "support={} contradict={} context={} · derived {}",
+                                    "support={} contradict={} context={} · {} {}",
                                     counts.supporting,
                                     counts.contradicting,
                                     counts.contextual,
+                                    self.tr("word.derived"),
                                     hypothesis.derived_status().as_str()
                                 )),
                             )),

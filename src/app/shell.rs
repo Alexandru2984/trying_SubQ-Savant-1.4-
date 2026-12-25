@@ -306,16 +306,17 @@ impl HardwareScopeApp {
                 if self.view.paused {
                     self.tr("status.paused")
                 } else {
-                    "live"
+                    self.tr("status.live")
                 }
             ))
             .child(format!(
-                "interval {} ms",
+                "{} {} ms",
+                self.tr("status.interval"),
                 self.settings.sampling_interval_ms
             ))
-            .child(format!("dropped {dropped}"))
-            .child(format!("errors {errors}"))
-            .child(format!("alerts {alerts}"))
+            .child(format!("{} {dropped}", self.tr("status.dropped")))
+            .child(format!("{} {errors}", self.tr("status.errors")))
+            .child(format!("{} {alerts}", self.tr("status.alerts")))
             .when(!self.status_message.is_empty(), |this| {
                 this.child(
                     div()

@@ -405,7 +405,11 @@ impl HardwareScopeApp {
                 div()
                     .text_size(px(9.0))
                     .text_color(theme.text_muted)
-                    .child(format!("{} evidence", component.evidence.len())),
+                    .child(format!(
+                        "{} {}",
+                        component.evidence.len(),
+                        self.tr("word.evidence")
+                    )),
             )
             .when(!component.missing.is_empty(), |this| {
                 this.child(
@@ -437,9 +441,10 @@ impl HardwareScopeApp {
                             .text_size(px(9.0))
                             .text_color(theme.text_faint)
                             .child(format!(
-                                "{} · {} components",
+                                "{} · {} {}",
                                 hardwarescope::model::format_unix_ms_utc(profile.created_at_ms),
-                                profile.components.len()
+                                profile.components.len(),
+                                self.tr("word.components")
                             )),
                     ),
             );
@@ -501,7 +506,11 @@ impl HardwareScopeApp {
                             .w(px(90.0))
                             .text_size(px(8.5))
                             .text_color(theme.text_faint)
-                            .child(format!("{} components", saved.component_count)),
+                            .child(format!(
+                                "{} {}",
+                                saved.component_count,
+                                self.tr("word.components")
+                            )),
                     )
                     .child(
                         div()
@@ -703,8 +712,9 @@ impl HardwareScopeApp {
                     .font_family(theme.mono_font.clone())
                     .text_color(theme.text_faint)
                     .child(SharedString::from(format!(
-                        "{} snapshots · {} .. {}",
+                        "{} {} · {} .. {}",
                         rows.len(),
+                        self.tr("word.snapshots"),
                         hardwarescope::model::format_unix_ms_utc(first),
                         hardwarescope::model::format_unix_ms_utc(last)
                     ))),

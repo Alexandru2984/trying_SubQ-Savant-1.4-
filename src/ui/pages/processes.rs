@@ -87,9 +87,10 @@ impl HardwareScopeApp {
                 (
                     "power.energy",
                     format!(
-                        "{:.2} Wh / {:.2} Wh (design {:.2} Wh)",
+                        "{:.2} Wh / {:.2} Wh ({} {:.2} Wh)",
                         battery.energy_now_wh.unwrap_or(0.0),
                         battery.energy_full_wh.unwrap_or(0.0),
+                        self.tr("word.design"),
                         battery.design_wh.unwrap_or(0.0)
                     ),
                     false,
@@ -369,9 +370,12 @@ impl HardwareScopeApp {
                         .font_family(theme.mono_font.clone())
                         .text_color(theme.text_faint)
                         .child(SharedString::from(format!(
-                            "{} rows · domains {} · quality {}",
+                            "{} {} · {} {} · {} {}",
                             visible.len(),
+                            self.tr("word.rows"),
+                            self.tr("word.domains"),
                             self.energy.domains().join(","),
+                            self.tr("word.quality"),
                             qualities.into_iter().collect::<Vec<_>>().join(",")
                         ))),
                 );
@@ -382,14 +386,16 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_color(theme.text_faint)
                             .child(SharedString::from(format!(
-                                "{} · {} · {} · {} · power {} · energy {}",
+                                "{} · {} · {} · {} · {} {} · {} {}",
                                 hardwarescope::model::format_unix_ms_utc(row.at_ms),
                                 row.domain,
                                 row.kind,
                                 row.quality,
+                                self.tr("word.power"),
                                 row.power_watts
                                     .map(|value| format!("{value:.3} W"))
                                     .unwrap_or_else(|| "-".to_string()),
+                                self.tr("word.energy"),
                                 row.energy_joules
                                     .map(|value| format!("{value:.3} J"))
                                     .unwrap_or_else(|| "-".to_string())
@@ -497,14 +503,19 @@ impl HardwareScopeApp {
                     .font_family(theme.mono_font.clone())
                     .text_color(theme.text_faint)
                     .child(SharedString::from(format!(
-                        "{id} · trend {} · slope {} °C/min · sustained {} · recoveries {} · throttle {} ({})",
+                        "{id} · {} {} · {} {} °C/min · {} {} · {} {} · {} {} ({})",
+                        self.tr("word.trend"),
                         trend.phase.slug(),
+                        self.tr("word.slope"),
                         trend
                             .slope_c_per_min
                             .map(|value| format!("{value:+.2}"))
                             .unwrap_or_else(|| "-".to_string()),
+                        self.tr("word.sustained"),
                         trend.sustained,
+                        self.tr("word.recoveries"),
                         recoveries.len(),
+                        self.tr("word.throttle"),
                         throttle.confidence.slug(),
                         throttle.explanation
                     ))),
@@ -521,7 +532,11 @@ impl HardwareScopeApp {
                             self.tr("thermal.recovery.drop"),
                             window.drop_c,
                             self.tr("thermal.recovery.settled"),
-                            self.tr(if window.settled { "common.yes" } else { "common.no" })
+                            self.tr(if window.settled {
+                                "common.yes"
+                            } else {
+                                "common.no"
+                            })
                         ),
                         None => self.tr("thermal.no_recovery").to_string(),
                     })),
@@ -830,8 +845,10 @@ impl HardwareScopeApp {
                             .text_size(px(9.5))
                             .text_color(theme.text_faint)
                             .child(format!(
-                                "err {} / drop {}",
+                                "{} {} / {} {}",
+                                self.tr("word.err"),
                                 sample.rx_errors.unwrap_or(0) + sample.tx_errors.unwrap_or(0),
+                                self.tr("word.drop"),
                                 sample.rx_dropped.unwrap_or(0) + sample.tx_dropped.unwrap_or(0)
                             )),
                     ),

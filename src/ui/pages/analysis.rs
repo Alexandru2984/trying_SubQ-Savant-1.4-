@@ -343,10 +343,15 @@ impl HardwareScopeApp {
                             )
                             .child(format!("min {}", value(entry.stats.min)))
                             .child(format!("max {}", value(entry.stats.max)))
-                            .child(format!("mean {}", value(entry.stats.mean)))
+                            .child(format!(
+                                "{} {}",
+                                self.tr("word.mean"),
+                                value(entry.stats.mean)
+                            ))
                             .child(format!("p95 {}", value(entry.stats.p95)))
                             .child(format!(
-                                "Δmean {}",
+                                "{} {}",
+                                self.tr("word.delta_mean"),
                                 difference
                                     .mean_percent
                                     .map(|v| format!("{v:+.1} %"))

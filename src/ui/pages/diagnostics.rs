@@ -131,10 +131,13 @@ impl HardwareScopeApp {
             .as_ref()
             .map(|(_, _, comparison)| {
                 format!(
-                    "{} added · {} removed · {} changed",
+                    "{} {} · {} {} · {} {}",
                     comparison.added.len(),
+                    self.tr("word.added"),
                     comparison.removed.len(),
-                    comparison.changed.len()
+                    self.tr("word.removed"),
+                    comparison.changed.len(),
+                    self.tr("word.changed")
                 )
             })
             .unwrap_or_else(|| self.tr("snapshot.select_two").to_string());
@@ -736,9 +739,10 @@ impl HardwareScopeApp {
                     .border_color(theme.border)
                     .child(div().text_size(px(10.5)).text_color(theme.text).child(
                         SharedString::from(format!(
-                            "{} · {} · confidence {}",
+                            "{} · {} · {} {}",
                             finding.rule_id,
                             finding.component,
+                            self.tr("word.confidence"),
                             finding.confidence.level.slug()
                         )),
                     ))
@@ -754,10 +758,13 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_color(theme.text_faint)
                             .child(SharedString::from(format!(
-                                "{} supporting · {} contradicting · {} missing",
+                                "{} {} · {} {} · {} {}",
                                 finding.supporting.len(),
+                                self.tr("word.supporting"),
                                 finding.contradicting.len(),
-                                finding.missing.len()
+                                self.tr("word.contradicting"),
+                                finding.missing.len(),
+                                self.tr("word.missing")
                             ))),
                     )
                     .children(finding.limitations.iter().take(2).map(|limitation| {

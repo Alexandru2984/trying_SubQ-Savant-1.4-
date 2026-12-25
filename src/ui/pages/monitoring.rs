@@ -565,16 +565,21 @@ impl HardwareScopeApp {
                     .clone()
                     .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                 format!(
-                    "{} cores · {} threads",
-                    cpu.physical_cores, cpu.logical_processors
+                    "{} {} · {} {}",
+                    cpu.physical_cores,
+                    self.tr("word.cores"),
+                    cpu.logical_processors,
+                    self.tr("word.threads")
                 ),
             ),
             (
                 self.tr("nav.memory"),
                 self.size_text(self.inventory.total_memory_bytes),
                 format!(
-                    "{} available · swap {}",
+                    "{} {} · {} {}",
                     self.size_text(self.snapshot.memory.available_bytes.unwrap_or(0)),
+                    self.tr("word.available"),
+                    self.tr("word.swap"),
                     self.size_text(self.snapshot.memory.swap_total_bytes)
                 ),
             ),
@@ -582,11 +587,12 @@ impl HardwareScopeApp {
                 self.tr("nav.graphics"),
                 gpu_names,
                 if drivers.is_empty() {
-                    format!("{} adapters", self.inventory.gpus.len())
+                    format!("{} {}", self.inventory.gpus.len(), self.tr("word.adapters"))
                 } else {
                     format!(
-                        "{} adapters · {}",
+                        "{} {} · {}",
                         self.inventory.gpus.len(),
+                        self.tr("word.adapters"),
                         drivers.join(", ")
                     )
                 },
@@ -829,7 +835,8 @@ impl HardwareScopeApp {
                                 .text_size(px(10.0))
                                 .text_color(theme.text_faint)
                                 .child(format!(
-                                    "shared: {}",
+                                    "{}: {}",
+                                    self.tr("word.shared"),
                                     cache
                                         .shared_cpu_list
                                         .clone()
@@ -891,14 +898,15 @@ impl HardwareScopeApp {
             self.tr("value.unavailable").to_string()
         } else {
             format!(
-                "{} ({} total)",
+                "{} ({} {})",
                 cpu.flags
                     .iter()
                     .take(48)
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(" · "),
-                cpu.flags.len()
+                cpu.flags.len(),
+                self.tr("word.total")
             )
         };
         let load = &self.snapshot.cpu.load_average;
@@ -924,7 +932,8 @@ impl HardwareScopeApp {
                 theme,
                 "cpu.per_core",
                 Some(format!(
-                    "avg {}",
+                    "{} {}",
+                    self.tr("word.avg"),
                     percent_text(theme, self.snapshot.cpu.total_usage_percent)
                 )),
                 cores,

@@ -241,10 +241,11 @@ impl HardwareScopeApp {
                                     .font_family(theme.mono_font.clone())
                                     .text_color(theme.text_faint)
                                     .child(SharedString::from(format!(
-                                        "{} · {} · {} · median {}",
+                                        "{} · {} · {} · {} {}",
                                         entry.latest.lifecycle.slug(),
                                         entry.latest.confidence.level.slug(),
                                         entry.trend.state.slug(),
+                                        self.tr("word.median"),
                                         entry
                                             .latest
                                             .summary
@@ -490,7 +491,8 @@ impl HardwareScopeApp {
                         details = details.child(
                             div().text_size(px(10.0)).text_color(theme.warning).child(
                                 SharedString::from(format!(
-                                    "Incomparable: {}",
+                                    "{}: {}",
+                                    self.tr("word.incomparable"),
                                     comparison
                                         .incompatibilities
                                         .iter()

@@ -63,7 +63,11 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_size(px(10.0))
                             .text_color(theme.text_muted)
-                            .child(format!("{} samples", session.sample_count)),
+                            .child(format!(
+                                "{} {}",
+                                session.sample_count,
+                                self.tr("word.samples")
+                            )),
                     )
                     .child(div().w(px(80.0)).child(availability_badge(
                         theme,
@@ -265,7 +269,11 @@ impl HardwareScopeApp {
                             .child(kv_value(
                                 theme,
                                 self.tr("history.retention"),
-                                format!("{} days", self.settings.recording_retention_days),
+                                format!(
+                                    "{} {}",
+                                    self.settings.recording_retention_days,
+                                    self.tr("word.days")
+                                ),
                             ))
                             .child(tagged_chip(
                                 theme,
@@ -398,8 +406,10 @@ impl HardwareScopeApp {
                     theme,
                     "history.sessions",
                     Some(format!(
-                        "{} total · page {}/{}",
+                        "{} {} · {} {}/{}",
                         self.sessions.len(),
+                        self.tr("word.total"),
+                        self.tr("word.page"),
                         page + 1,
                         pages
                     )),
@@ -680,7 +690,11 @@ impl HardwareScopeApp {
             let display = match index {
                 2 => format!("{} ms", self.settings.sampling_interval_ms),
                 6 => self.settings.history_window_points.to_string(),
-                7 => format!("{} days", self.settings.recording_retention_days),
+                7 => format!(
+                    "{} {}",
+                    self.settings.recording_retention_days,
+                    self.tr("word.days")
+                ),
                 _ => value.to_string(),
             };
             rows = rows.child(

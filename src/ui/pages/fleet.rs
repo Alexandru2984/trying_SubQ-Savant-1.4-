@@ -179,7 +179,9 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_color(theme.text_muted)
                             .child(SharedString::from(format!(
-                                "{samples} samples · {alerts} alerts"
+                                "{samples} {} · {alerts} {}",
+                                self.tr("word.samples"),
+                                self.tr("word.alerts")
                             ))),
                     )
                     .when(conflict, |this| {
@@ -507,8 +509,11 @@ impl HardwareScopeApp {
                         .child(badge(theme, self.tr(grant_key), grant_color))
                         .child(div().text_size(px(10.5)).text_color(theme.text).child(
                             SharedString::from(format!(
-                                "{} · {} ms · {} thread(s)",
-                                row.workload, row.duration_ms, row.threads
+                                "{} · {} ms · {} {}",
+                                row.workload,
+                                row.duration_ms,
+                                row.threads,
+                                self.tr("word.thread_or_threads")
                             )),
                         ))
                         .child(
@@ -517,8 +522,9 @@ impl HardwareScopeApp {
                                 .font_family(theme.mono_font.clone())
                                 .text_color(theme.text_faint)
                                 .child(SharedString::from(format!(
-                                    "{} · expires {}{}",
+                                    "{} · {} {}{}",
                                     row.request_id,
+                                    self.tr("word.expires"),
                                     row.expires_at_ms,
                                     row.started_at_ms
                                         .map(|started| format!(" · started {started}"))

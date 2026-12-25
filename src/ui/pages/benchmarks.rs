@@ -172,7 +172,11 @@ impl HardwareScopeApp {
                     div()
                         .text_size(px(10.0))
                         .text_color(theme.text_faint)
-                        .child(format!("{} saved", self.benchmark.results.len())),
+                        .child(format!(
+                            "{} {}",
+                            self.benchmark.results.len(),
+                            self.tr("word.saved")
+                        )),
                 )
                 .child(div().flex_1())
                 .child(chip(
@@ -377,9 +381,11 @@ impl HardwareScopeApp {
                                                 .child(format!("{:.1} ns", point.latency_ns)),
                                         )
                                         .child(div().child(format!(
-                                            "{} accesses · {} allocated",
+                                            "{} {} · {} {}",
                                             point.accesses,
-                                            Unit::Bytes.format(point.allocated_bytes as f64)
+                                            self.tr("word.accesses"),
+                                            Unit::Bytes.format(point.allocated_bytes as f64),
+                                            self.tr("word.allocated")
                                         ))),
                                 );
                             }
@@ -629,8 +635,9 @@ impl HardwareScopeApp {
             .get(selected)
             .map(|suite| {
                 format!(
-                    "{} steps: {}",
+                    "{} {}: {}",
                     suite.steps.len(),
+                    self.tr("word.steps"),
                     suite
                         .steps
                         .iter()
