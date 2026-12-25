@@ -643,7 +643,16 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
                         }),
                     )
                 }
-                Err(_) => error_frame(&request_id, ErrorCode::Forbidden, "batch was not accepted"),
+                Err(error) => {
+                    // The agent sets a bad batch aside and retries the rest,
+                    // so a storage problem here must not look like bad data.
+                    let code = match &error {
+                        FleetStorageError::HostNotFound(_) => ErrorCode::Forbidden,
+                        error if error.is_constraint_violation() => ErrorCode::BadRequest,
+                        _ => ErrorCode::Internal,
+                    };
+                    error_frame(&request_id, code, "batch was not accepted")
+                }
             }
         }
         ClientMessage::Heartbeat(heartbeat) => {

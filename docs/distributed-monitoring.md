@@ -84,6 +84,9 @@ machine is powered off.
 * When a limit forces data out, an explicit loss record is written. The agent
   never pretends the history is complete.
 * Retry uses exponential backoff with jitter, capped by `retry.max_ms`.
+* A batch the collector refuses as invalid is moved aside as `corrupt-…` in
+  the spool directory (at most 64 are kept) and counted as dropped, so it does
+  not block later telemetry. Every other failure is retried.
 * Batches are written atomically (temp file, fsync, rename), so an interrupted
   write cannot produce a half batch.
 * Duplicate delivery is suppressed by the collector's `batch_id` primary key.

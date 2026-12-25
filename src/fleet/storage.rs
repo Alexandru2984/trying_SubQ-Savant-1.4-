@@ -40,6 +40,17 @@ pub enum FleetStorageError {
     HostNotFound(String),
 }
 
+impl FleetStorageError {
+    /// True when the data itself was refused, so a retry cannot succeed.
+    pub fn is_constraint_violation(&self) -> bool {
+        matches!(
+            self,
+            Self::Database(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation)
+        )
+    }
+}
+
 /// Lifecycle state of a monitored host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostStatus {

@@ -408,6 +408,21 @@ impl Agent {
         }
     }
 
+    /// Move a batch that can never be delivered out of the queue, so it does
+    /// not block all later telemetry. The file is kept for inspection.
+    fn set_aside(&mut self, batch_id: &str, reason: &str) {
+        let quarantined = self.spool.quarantine(batch_id).ok().flatten();
+        self.counters
+            .dropped_batches
+            .fetch_add(1, Ordering::Relaxed);
+        self.last_error = Some(format!(
+            "quarantined spool batch {batch_id}: {reason}{}",
+            quarantined
+                .map(|path| format!(" ({})", path.display()))
+                .unwrap_or_default()
+        ));
+    }
+
     /// Deliver pending spooled batches in order.
     pub fn deliver_pending(&mut self) -> Result<DeliveryReport, AgentError> {
         if self.credential.is_none() {
@@ -429,22 +444,15 @@ impl Agent {
                 Ok(Some(batch)) => batch,
                 Ok(None) => continue,
                 Err(super::spool::SpoolError::Malformed(message)) => {
-                    // One unreadable file must not block all later telemetry.
-                    let quarantined = self.spool.quarantine(&entry.batch_id).ok().flatten();
-                    self.counters
-                        .dropped_batches
-                        .fetch_add(1, Ordering::Relaxed);
-                    self.last_error = Some(format!(
-                        "quarantined corrupt spool batch {}: {message}{}",
-                        entry.batch_id,
-                        quarantined
-                            .map(|path| format!(" ({})", path.display()))
-                            .unwrap_or_default()
-                    ));
+                    self.set_aside(&entry.batch_id, &message);
                     continue;
                 }
                 Err(error) => return Err(AgentError::Spool(error)),
             };
+            if batch.host_id != self.identity.host_id {
+                self.set_aside(&entry.batch_id, "it belongs to another host identity");
+                continue;
+            }
             match self.send_telemetry(&batch) {
                 Ok(ack) => {
                     self.spool.acknowledge(&entry.batch_id)?;
@@ -460,6 +468,9 @@ impl Agent {
                     self.backoff_attempt = 0;
                     self.next_attempt = Instant::now();
                     self.last_error = None;
+                }
+                Err(error) if undeliverable(&error) => {
+                    self.set_aside(&entry.batch_id, &error.to_string());
                 }
                 Err(error) => {
                     self.counters
@@ -836,6 +847,17 @@ impl Agent {
             spool_bytes: stats.bytes,
         }
     }
+}
+
+/// True when sending the same batch again cannot succeed.
+fn undeliverable(error: &AgentError) -> bool {
+    matches!(
+        error,
+        AgentError::Rejected {
+            code: ErrorCode::BadRequest | ErrorCode::PayloadTooLarge,
+            ..
+        } | AgentError::Protocol(super::protocol::ProtocolError::TooLarge(_))
+    )
 }
 
 /// Stable session identifier for one agent process on one boot.

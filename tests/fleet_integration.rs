@@ -456,6 +456,36 @@ fn corrupt_spool_batch_is_quarantined_and_later_batches_deliver() {
 }
 
 #[test]
+fn a_batch_the_collector_will_never_accept_does_not_block_the_queue() {
+    let harness = Harness::start();
+    let mut agent = harness.load_agent("alpha");
+    agent.enroll(&harness.token()).unwrap();
+    let now = hardwarescope::fleet::protocol::now_ms();
+
+    let mut invalid = agent_batch(&agent, "b_invalid", 1, 10.0, now);
+    invalid.samples[0].metric = "not a metric name".into();
+    // Left behind by an identity file that has since been replaced.
+    let mut foreign = agent_batch(&agent, "b_foreign", 2, 10.0, now);
+    foreign.host_id = "h_00000000000000000000000000000000".into();
+    let good = agent_batch(&agent, "b_good", 3, 10.0, now);
+    for batch in [&invalid, &foreign, &good] {
+        agent.queue_batch(batch).unwrap();
+        // Queue order follows the file modification time.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let report = agent.deliver_pending().unwrap();
+    assert_eq!((report.delivered, report.remaining), (1, 0), "{report:?}");
+    assert_eq!(agent.metrics().dropped_batches, 2);
+    let quarantined = std::fs::read_dir(harness.agent_config("alpha").spool_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("corrupt-"))
+        .count();
+    assert_eq!(quarantined, 2, "rejected batches are kept for inspection");
+}
+
+#[test]
 fn a_running_agent_reports_its_inventory_once_per_change() {
     let harness = Harness::start();
     let mut agent = harness.load_agent("alpha");
