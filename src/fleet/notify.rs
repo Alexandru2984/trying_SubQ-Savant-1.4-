@@ -7,10 +7,11 @@
 //! response sizes are bounded, payloads contain no credentials and a secret is
 //! read from a 0600 file and never written to logs or reports.
 //!
-//! Notifications are deduplicated by id, rate limited, retried a bounded
-//! number of times and their delivery status is recorded.
+//! Notifications are deduplicated by id, rate limited and their delivery status
+//! is recorded. A notification that could not be sent waits and is tried again
+//! with growing pauses until its alert leaves the 24-hour scan window.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,9 @@ use crate::file_io::{PrivateFileError, read_private};
 pub const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
 /// Alert events older than this are not scanned for delivery.
 const SCAN_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+/// Pause after a failed delivery. It doubles with every further failure.
+const RETRY_PAUSE_MS: u64 = 30_000;
+const MAX_RETRY_PAUSE_MS: u64 = 15 * 60 * 1000;
 /// Maximum remembered delivered ids.
 const MAX_DEDUP: usize = 10_000;
 /// Maximum rate-limit window entries.
@@ -208,12 +212,19 @@ pub fn deliver_once(
     };
     let current: HashSet<i64> = events.iter().map(|event| event.id).collect();
     seen.retain(|(id, _)| current.contains(id));
+    let mut pending: Vec<_> = events
+        .into_iter()
+        .map(|event| ((event.id, event.ended_at_ms.is_some()), event))
+        .filter(|(key, _)| !seen.contains(key))
+        .collect();
+    let keys: HashSet<(i64, bool)> = pending.iter().map(|(key, _)| *key).collect();
+    notifier.waiting.retain(|key, _| keys.contains(key));
+    // Oldest first. Alerts that failed before go last, so one that the
+    // destination cannot handle does not block the others.
+    pending.sort_by_key(|(key, _)| (notifier.waiting.get(key).copied().unwrap_or(0), key.0));
     let mut handled = Vec::new();
-    for event in events {
-        let recovered = event.ended_at_ms.is_some();
-        if !seen.insert((event.id, recovered)) {
-            continue;
-        }
+    for (key, event) in pending {
+        let recovered = key.1;
         let notification = Notification {
             id: format!(
                 "alert-{}-{}",
@@ -231,16 +242,44 @@ pub fn deliver_once(
                 "Alert firing".into()
             },
             message: event.message.clone(),
-            timestamp_ms: now,
+            // A late notification still tells when the alert changed.
+            timestamp_ms: event.ended_at_ms.unwrap_or(event.started_at_ms),
         };
-        let outcome = notifier.deliver(&notification);
+        let outcome = if now < notifier.hold_until_ms {
+            DeliveryOutcome::Postponed
+        } else {
+            notifier.deliver(&notification)
+        };
+        match &outcome {
+            DeliveryOutcome::RateLimited | DeliveryOutcome::Postponed => {
+                if notifier.waiting.contains_key(&key) {
+                    continue; // Already recorded as waiting.
+                }
+                notifier.waiting.insert(key, 0);
+            }
+            DeliveryOutcome::Failed { .. } => {
+                *notifier.waiting.entry(key).or_insert(0) += 1;
+                notifier.hold_until_ms = now.saturating_add(notifier.retry_pause_ms());
+                notifier.consecutive_failures = notifier.consecutive_failures.saturating_add(1);
+            }
+            finished => {
+                if matches!(finished, DeliveryOutcome::Delivered { .. }) {
+                    notifier.consecutive_failures = 0;
+                }
+                seen.insert(key);
+                notifier.waiting.remove(&key);
+            }
+        }
         let attempts = match &outcome {
             DeliveryOutcome::Delivered { attempts, .. }
+            | DeliveryOutcome::Rejected { attempts, .. }
             | DeliveryOutcome::Failed { attempts, .. } => *attempts,
             _ => 0,
         };
         let error = match &outcome {
-            DeliveryOutcome::Failed { error, .. } => Some(error.clone()),
+            DeliveryOutcome::Failed { error, .. } | DeliveryOutcome::Rejected { error, .. } => {
+                Some(error.clone())
+            }
             _ => None,
         };
         let destination = notifier
@@ -264,6 +303,22 @@ pub fn deliver_once(
     handled
 }
 
+/// Alert states that need no notification after a start. Old events are marked
+/// as seen, so a restart cannot produce a notification storm, except for those
+/// still waiting for delivery when the collector stopped.
+fn seen_at_start(storage: &super::storage::FleetStorage, now: u64) -> HashSet<(i64, bool)> {
+    let undelivered = storage
+        .undelivered_alert_events(now.saturating_sub(SCAN_WINDOW_MS))
+        .unwrap_or_default();
+    storage
+        .recent_alert_events(0, 10_000)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|event| !undelivered.contains(&event.id))
+        .map(|event| (event.id, event.ended_at_ms.is_some()))
+        .collect()
+}
+
 /// Background delivery loop. Bounded by a 24-hour scan, a notifier rate limit
 /// and a stop flag shared with the collector.
 pub fn notification_loop(
@@ -273,14 +328,7 @@ pub fn notification_loop(
 ) {
     use std::sync::atomic::Ordering;
     let mut notifier = Notifier::new(config);
-    let mut seen = HashSet::new();
-    // Historical events are marked as seen so a restart cannot produce a
-    // notification storm for old alerts.
-    if let Ok(events) = storage.recent_alert_events(0, 10_000) {
-        for event in events {
-            seen.insert((event.id, event.ended_at_ms.is_some()));
-        }
-    }
+    let mut seen = seen_at_start(&storage, super::protocol::now_ms());
     while !stop.load(Ordering::SeqCst) {
         let _ = deliver_once(
             &storage,
@@ -301,11 +349,24 @@ pub fn notification_loop(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryOutcome {
     Disabled,
-    Delivered { status: u16, attempts: u32 },
+    Delivered {
+        status: u16,
+        attempts: u32,
+    },
     Deduplicated,
     RateLimited,
     BelowSeverity,
-    Failed { error: String, attempts: u32 },
+    /// Not attempted: the destination failed a moment ago.
+    Postponed,
+    /// The destination will never accept this payload.
+    Rejected {
+        error: String,
+        attempts: u32,
+    },
+    Failed {
+        error: String,
+        attempts: u32,
+    },
 }
 
 impl DeliveryOutcome {
@@ -316,6 +377,8 @@ impl DeliveryOutcome {
             Self::Deduplicated => "deduplicated",
             Self::RateLimited => "rate_limited",
             Self::BelowSeverity => "below_severity",
+            Self::Postponed => "postponed",
+            Self::Rejected { .. } => "rejected",
             Self::Failed { .. } => "failed",
         }
     }
@@ -335,6 +398,16 @@ pub enum NotificationError {
     Io(String),
     #[error("TLS failed: {0}")]
     Tls(String),
+    #[error("webhook returned HTTP {0}")]
+    Status(u16),
+}
+
+impl NotificationError {
+    /// Whether the destination refused the payload itself. Other statuses, such
+    /// as 401 or 404, end when the destination or its configuration is fixed.
+    fn is_final(&self) -> bool {
+        matches!(self, Self::Status(400 | 413 | 415 | 422))
+    }
 }
 
 /// Notifier with bounded deduplication and rate limiting.
@@ -343,6 +416,10 @@ pub struct Notifier {
     delivered: HashSet<String>,
     delivered_order: VecDeque<String>,
     sent_at: VecDeque<Instant>,
+    /// Alert states waiting for delivery, with their number of failures.
+    waiting: HashMap<(i64, bool), u32>,
+    consecutive_failures: u32,
+    hold_until_ms: u64,
 }
 
 impl Notifier {
@@ -352,7 +429,16 @@ impl Notifier {
             delivered: HashSet::new(),
             delivered_order: VecDeque::new(),
             sent_at: VecDeque::new(),
+            waiting: HashMap::new(),
+            consecutive_failures: 0,
+            hold_until_ms: 0,
         }
+    }
+
+    fn retry_pause_ms(&self) -> u64 {
+        RETRY_PAUSE_MS
+            .saturating_mul(1 << self.consecutive_failures.min(10))
+            .min(MAX_RETRY_PAUSE_MS)
     }
 
     pub fn config(&self) -> &NotificationConfig {
@@ -383,7 +469,7 @@ impl Notifier {
         }
         let payload = notification.payload();
         if payload.len() > MAX_PAYLOAD_BYTES {
-            return DeliveryOutcome::Failed {
+            return DeliveryOutcome::Rejected {
                 error: "payload exceeds the size limit".into(),
                 attempts: 0,
             };
@@ -396,6 +482,12 @@ impl Notifier {
                     self.remember(notification.id.clone());
                     return DeliveryOutcome::Delivered {
                         status,
+                        attempts: attempt,
+                    };
+                }
+                Err(error) if error.is_final() => {
+                    return DeliveryOutcome::Rejected {
+                        error: error.to_string(),
                         attempts: attempt,
                     };
                 }
@@ -483,9 +575,7 @@ fn send_once(config: &NotificationConfig, payload: &[u8]) -> Result<u16, Notific
     let timeout = Duration::from_millis(config.timeout_ms);
     let (status, _) = http_exchange(&destination, &bytes, false, timeout)?;
     if !(200..300).contains(&status) {
-        return Err(NotificationError::Io(format!(
-            "webhook returned HTTP {status}"
-        )));
+        return Err(NotificationError::Status(status));
     }
     Ok(status)
 }
@@ -745,6 +835,99 @@ mod tests {
         assert_eq!(handled.len(), 1);
         assert!(matches!(handled[0].1, DeliveryOutcome::Delivered { .. }));
         assert!(deliver_once(&storage, &mut notifier, &mut seen, later + 2).is_empty());
+    }
+
+    #[test]
+    fn a_failed_notification_is_sent_when_the_destination_returns() {
+        use hardwarescope_fleet_test_support::*;
+        let storage = storage_with_alert(1_000);
+        let mut settings = config("http://127.0.0.1:9/hook");
+        settings.max_attempts = 1;
+        let mut notifier = Notifier::new(settings);
+        let mut seen = HashSet::new();
+        let first = deliver_once(&storage, &mut notifier, &mut seen, 2_000);
+        assert!(matches!(first[0].1, DeliveryOutcome::Failed { .. }));
+        // Nothing is sent or recorded again during the pause.
+        assert!(deliver_once(&storage, &mut notifier, &mut seen, 3_000).is_empty());
+        assert_eq!(storage.notification_history(10).unwrap().len(), 1);
+
+        let (address, requests) = webhook(vec!["HTTP/1.1 200 OK\r\n\r\n"]);
+        notifier.config = config(&address);
+        let later = 2_000 + RETRY_PAUSE_MS;
+        let second = deliver_once(&storage, &mut notifier, &mut seen, later);
+        assert!(matches!(second[0].1, DeliveryOutcome::Delivered { .. }));
+        requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(deliver_once(&storage, &mut notifier, &mut seen, later + 1).is_empty());
+        assert!(notifier.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_rate_limited_notification_is_sent_later() {
+        use hardwarescope_fleet_test_support::*;
+        let storage = storage_with_alert(1_000);
+        let (address, _requests) = webhook(vec!["HTTP/1.1 200 OK\r\n\r\n"]);
+        let mut settings = config(&address);
+        settings.rate_limit_per_minute = 1;
+        let mut notifier = Notifier::new(settings);
+        notifier.sent_at.push_back(Instant::now());
+        let mut seen = HashSet::new();
+        let first = deliver_once(&storage, &mut notifier, &mut seen, 2_000);
+        assert_eq!(first[0].1, DeliveryOutcome::RateLimited);
+        assert!(deliver_once(&storage, &mut notifier, &mut seen, 3_000).is_empty());
+        // The minute passed.
+        notifier.sent_at.clear();
+        let second = deliver_once(&storage, &mut notifier, &mut seen, 4_000);
+        assert!(matches!(second[0].1, DeliveryOutcome::Delivered { .. }));
+        assert_eq!(storage.notification_history(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_refused_payload_is_not_repeated() {
+        use hardwarescope_fleet_test_support::*;
+        let storage = storage_with_alert(1_000);
+        let (address, _requests) = webhook(vec!["HTTP/1.1 400 Bad Request\r\n\r\n"]);
+        let mut notifier = Notifier::new(config(&address));
+        let mut seen = HashSet::new();
+        let outcome = deliver_once(&storage, &mut notifier, &mut seen, 2_000)
+            .remove(0)
+            .1;
+        assert!(
+            matches!(outcome, DeliveryOutcome::Rejected { attempts: 1, .. }),
+            "{outcome:?}"
+        );
+        let later = 2_000 + MAX_RETRY_PAUSE_MS;
+        assert!(deliver_once(&storage, &mut notifier, &mut seen, later).is_empty());
+    }
+
+    #[test]
+    fn a_restart_resumes_only_undelivered_notifications() {
+        use hardwarescope_fleet_test_support::*;
+        let storage = storage_with_alert(1_000);
+        // Notifications were never attempted: an old alert stays silent.
+        assert_eq!(seen_at_start(&storage, 2_000).len(), 1);
+        let record = |status| {
+            storage
+                .record_notification(1, "webhook", "", "{}", status, 1, None, 2_000)
+                .unwrap()
+        };
+        for status in ["failed", "rate_limited", "postponed"] {
+            record(status);
+            assert!(seen_at_start(&storage, 3_000).is_empty(), "{status}");
+        }
+        for status in ["delivered", "rejected", "below_severity"] {
+            record(status);
+            assert_eq!(seen_at_start(&storage, 3_000).len(), 1, "{status}");
+        }
+    }
+
+    #[test]
+    fn retry_pauses_grow_to_a_limit() {
+        let mut notifier = Notifier::new(NotificationConfig::default());
+        assert_eq!(notifier.retry_pause_ms(), RETRY_PAUSE_MS);
+        notifier.consecutive_failures = 1;
+        assert_eq!(notifier.retry_pause_ms(), 2 * RETRY_PAUSE_MS);
+        notifier.consecutive_failures = u32::MAX;
+        assert_eq!(notifier.retry_pause_ms(), MAX_RETRY_PAUSE_MS);
     }
 
     /// Small local helpers for the notification integration test.

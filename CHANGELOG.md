@@ -46,6 +46,9 @@ Development on `development/1.2.0`, created from the verified
 - "Export, then delete" could delete a recording that had not been exported when
   another export was running or an export worker was lost.
 - Navigation icons were never drawn.
+- A webhook notification that failed or was rate limited was lost. It now waits
+  and is sent later, also after a restart of the collector.
+- `notifications test` reported success when nothing was sent.
 - Interface text that bypassed localization or had no translation. Names of
   built-in workspaces, timeline entries and exported documents stay in English.
 - A metric without a value is never marked as available.

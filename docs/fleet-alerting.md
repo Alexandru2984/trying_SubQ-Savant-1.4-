@@ -106,10 +106,18 @@ webhook:
   `allow_insecure_http` decision).
 * A secret is read from a 0600 file and sent in a header; it is never logged,
   stored in the outbox or included in evidence.
-* Delivery is deduplicated per alert event/state, rate limited, retried with a
-  bounded attempt count and recorded in `notification_outbox` with status,
-  attempts and error. Historical events are marked as seen on startup, so a
-  restart does not produce a notification storm.
+* Delivery is deduplicated per alert event/state, rate limited and recorded in
+  `notification_outbox` with status, attempts and error.
+* A notification that failed or was rate limited waits and is sent later. After
+  `max_attempts` failed attempts, delivery pauses for 30 seconds; the pause
+  doubles with every further failure, up to 15 minutes. Waiting ends 24 hours
+  after the alert started or ended. Alerts that did not fail before go first.
+* HTTP 400, 413, 415 and 422 mean that the destination refused the payload. The
+  status is `rejected` and the notification is not repeated.
+* An alert that ends while its notification waits is announced only as
+  recovered.
+* Historical events are marked as seen on startup, so a restart does not produce
+  a notification storm. Only notifications that were waiting are resumed.
 * The background loop only delivers locally generated alert rows. Imported
   evidence or agent payloads cannot define destinations.
 * No webhook, email or other external service is contacted unless an operator

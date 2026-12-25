@@ -973,11 +973,14 @@ fn run(arguments: Arguments) -> Result<(), String> {
                 };
                 let outcome = notifier.deliver(&notification);
                 println!("{outcome:?}");
-                if matches!(
+                if !matches!(
                     outcome,
-                    hardwarescope::fleet::notify::DeliveryOutcome::Failed { .. }
+                    hardwarescope::fleet::notify::DeliveryOutcome::Delivered { .. }
                 ) {
-                    return Err("test notification could not be delivered".into());
+                    return Err(format!(
+                        "test notification was not delivered: {}",
+                        outcome.status()
+                    ));
                 }
             }
             NotificationsCommand::History {

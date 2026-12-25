@@ -1778,6 +1778,24 @@ impl FleetStorage {
         Ok(connection.last_insert_rowid())
     }
 
+    /// Alert events whose last notification was not delivered yet.
+    pub fn undelivered_alert_events(
+        &self,
+        since_ms: u64,
+    ) -> Result<std::collections::HashSet<i64>, FleetStorageError> {
+        let connection = self.connection();
+        // With MAX(), SQLite takes `status` from the row that has the maximum.
+        let mut statement = connection.prepare(
+            "SELECT alert_event_id FROM (
+                 SELECT alert_event_id, status, MAX(id) FROM notification_outbox
+                 WHERE created_at_ms >= ?1 GROUP BY alert_event_id
+             ) WHERE status IN ('failed', 'rate_limited', 'postponed')",
+        )?;
+        let rows = statement.query_map(params![since_ms as i64], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(FleetStorageError::from)
+    }
+
     /// Bounded notification history.
     pub fn notification_history(
         &self,
