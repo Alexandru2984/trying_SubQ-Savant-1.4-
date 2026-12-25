@@ -360,18 +360,27 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
     }
 
     for sensor in &snapshot.sensors {
-        let mut metric = Metric::unavailable(
-            sensor.id.clone(),
-            format!("{} · {}", sensor.chip, sensor.label),
-            sensor.unit,
-            MetricKind::Instantaneous,
-            &sensor.source,
-            sensor.availability,
-            timestamp_ms,
-        );
-        if sensor.availability.is_available() {
-            metric.value = sensor.value;
-        }
+        let label = format!("{} · {}", sensor.chip, sensor.label);
+        let mut metric = match sensor.value {
+            Some(value) if sensor.availability.is_available() => Metric::new(
+                sensor.id.clone(),
+                label,
+                sensor.unit,
+                MetricKind::Instantaneous,
+                &sensor.source,
+                Some(value),
+                timestamp_ms,
+            ),
+            _ => Metric::unavailable(
+                sensor.id.clone(),
+                label,
+                sensor.unit,
+                MetricKind::Instantaneous,
+                &sensor.source,
+                sensor.availability,
+                timestamp_ms,
+            ),
+        };
         if let Some(device) = &sensor.device {
             metric = metric.with_device(device.clone());
         }
@@ -724,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_limit_of_a_readable_gpu_is_not_available() {
+    fn availability_matches_the_presence_of_a_value() {
         let snapshot = Snapshot {
             gpu_fresh: true,
             gpus: vec![GpuSample {
@@ -736,9 +745,24 @@ mod tests {
                 },
                 ..Default::default()
             }],
+            sensors: vec![SensorReading {
+                id: "fan".into(),
+                chip: "chip".into(),
+                device: None,
+                label: "fan1".into(),
+                category: SensorCategory::Fan,
+                unit: Unit::Rpm,
+                availability: Availability::Available,
+                value: Some(1200.0),
+                source: "hwmon".into(),
+                timestamp_ms: 0,
+            }],
             ..Default::default()
         };
-        for metric in flatten_snapshot(&snapshot, 1) {
+        let metrics = flatten_snapshot(&snapshot, 1);
+        let fan = metrics.iter().find(|metric| metric.id == "fan").unwrap();
+        assert_eq!(fan.value, Some(1200.0));
+        for metric in metrics {
             assert_eq!(
                 metric.value.is_some(),
                 metric.availability == Availability::Available,
