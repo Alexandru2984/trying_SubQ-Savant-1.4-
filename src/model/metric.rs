@@ -95,6 +95,11 @@ impl Metric {
         availability: Availability,
         timestamp_ms: u64,
     ) -> Self {
+        // The group a value belongs to can be readable without this value.
+        let availability = match availability {
+            Availability::Available => Availability::Unsupported,
+            other => other,
+        };
         Self {
             id: id.into(),
             device: None,

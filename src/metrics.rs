@@ -724,6 +724,31 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_limit_of_a_readable_gpu_is_not_available() {
+        let snapshot = Snapshot {
+            gpu_fresh: true,
+            gpus: vec![GpuSample {
+                id: "pci:0000:01:00.0".into(),
+                power_limits: crate::model::snapshot::GpuPowerLimits {
+                    enforced_watts: Some(100.0),
+                    availability: Availability::Available,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for metric in flatten_snapshot(&snapshot, 1) {
+            assert_eq!(
+                metric.value.is_some(),
+                metric.availability == Availability::Available,
+                "{}",
+                metric.id
+            );
+        }
+    }
+
+    #[test]
     fn flattening_keeps_unavailable_distinct_from_zero() {
         let snapshot = Snapshot {
             cpu: CpuSample::default(),
