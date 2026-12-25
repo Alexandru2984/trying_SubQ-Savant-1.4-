@@ -2811,7 +2811,7 @@ impl RecordingFeed {
     }
 
     /// Record a snapshot: every selected metric, and once per
-    /// [`ENERGY_INTERVAL_MS`] the power/energy measurements behind them.
+    /// `ENERGY_INTERVAL_MS` the power/energy measurements behind them.
     pub fn submit_snapshot(&self, snapshot: &Snapshot) {
         self.submit(sample_rows_from_snapshot(snapshot));
         let now = snapshot.sampled_at_ms;
