@@ -18,7 +18,7 @@ use super::protocol::{
 };
 
 /// Schema version for `fleet.db`.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 /// Maximum hosts in a single listing page.
 pub const MAX_HOSTS: u32 = 10_000;
 /// Maximum samples returned by one query.
@@ -304,6 +304,9 @@ impl FleetStorage {
         }
         if version < 3 {
             transaction.execute_batch(SCHEMA_V3)?;
+        }
+        if version < 4 {
+            transaction.execute_batch(SCHEMA_V4)?;
         }
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
@@ -807,6 +810,14 @@ impl FleetStorage {
                 now as i64,
             ])?;
         }
+        if !containers.is_empty() {
+            // The report lists every running container, so anything it leaves
+            // out has stopped or was removed.
+            transaction.execute(
+                "DELETE FROM containers WHERE host_id = ?1 AND updated_at_ms < ?2",
+                params![host_id, now as i64],
+            )?;
+        }
         Ok(())
     }
 
@@ -846,6 +857,13 @@ impl FleetStorage {
                 now as i64,
             ])?;
         }
+        if !services.is_empty() {
+            // Units dropped from the agent configuration are no longer known.
+            transaction.execute(
+                "DELETE FROM services WHERE host_id = ?1 AND updated_at_ms < ?2",
+                params![host_id, now as i64],
+            )?;
+        }
         Ok(())
     }
 
@@ -855,9 +873,13 @@ impl FleetStorage {
         host_id: &str,
         checks: &[ServiceCheckObservation],
     ) -> Result<(), FleetStorageError> {
+        // Agents repeat the latest result in every batch until the next check
+        // runs; only a new check is a new row.
         let mut statement = transaction.prepare(
             "INSERT INTO service_checks (host_id, name, target, ok, latency_ms, status_code, detail, checked_at_ms)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+             SELECT ?1,?2,?3,?4,?5,?6,?7,?8
+             WHERE ?8 IS NOT (SELECT checked_at_ms FROM service_checks
+                              WHERE host_id = ?1 AND name = ?2 ORDER BY id DESC LIMIT 1)",
         )?;
         for check in checks {
             statement.execute(params![
@@ -1152,7 +1174,7 @@ impl FleetStorage {
                 image: row.get(2)?,
                 state: row.get(3)?,
                 health: row.get(4)?,
-                restart_count: row.get::<_, i64>(5)? as u64,
+                restart_count: row.get::<_, Option<i64>>(5)?.map(|value| value as u64),
                 cpu_percent: row.get(6)?,
                 memory_bytes: row.get(7)?,
                 memory_limit_bytes: row.get(8)?,
@@ -2112,7 +2134,7 @@ pub struct ContainerRow {
     pub image: String,
     pub state: String,
     pub health: Option<String>,
-    pub restart_count: u64,
+    pub restart_count: Option<u64>,
     pub cpu_percent: Option<f64>,
     pub memory_bytes: Option<i64>,
     pub memory_limit_bytes: Option<i64>,
@@ -2507,6 +2529,37 @@ ALTER TABLE benchmark_requests_v3 RENAME TO benchmark_requests;
 CREATE INDEX benchmark_requests_host ON benchmark_requests(host_id, status, issued_at_ms);
 "#;
 
+/// Docker's container list has no restart count, so the column must accept an
+/// unknown value; `NOT NULL` rejected every batch that carried containers.
+const SCHEMA_V4: &str = r#"
+CREATE TABLE containers_v4 (
+    host_id TEXT NOT NULL REFERENCES hosts(host_id) ON DELETE CASCADE,
+    container_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    image TEXT NOT NULL,
+    state TEXT NOT NULL,
+    health TEXT,
+    restart_count INTEGER,
+    started_at_ms INTEGER,
+    cpu_percent REAL,
+    memory_bytes INTEGER,
+    memory_limit_bytes INTEGER,
+    network_rx_bytes INTEGER,
+    network_tx_bytes INTEGER,
+    block_read_bytes INTEGER,
+    block_write_bytes INTEGER,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (host_id, container_id)
+);
+INSERT INTO containers_v4
+SELECT host_id, container_id, name, image, state, health, restart_count, started_at_ms,
+       cpu_percent, memory_bytes, memory_limit_bytes, network_rx_bytes, network_tx_bytes,
+       block_read_bytes, block_write_bytes, updated_at_ms
+FROM containers;
+DROP TABLE containers;
+ALTER TABLE containers_v4 RENAME TO containers;
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2597,9 +2650,20 @@ mod tests {
                     params![HOST_A],
                 )
                 .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO containers (host_id, container_id, name, image, state,
+                        restart_count, updated_at_ms)
+                     VALUES (?1, 'aa', 'web', 'nginx', 'running', 3, 1000)",
+                    params![HOST_A],
+                )
+                .unwrap();
         }
         let storage = FleetStorage::open(&path).unwrap();
         assert_eq!(storage.schema_version(), SCHEMA_VERSION);
+        let containers = storage.containers(HOST_A).unwrap();
+        assert_eq!(containers.len(), 1);
+        assert_eq!(containers[0].restart_count, Some(3));
         assert_eq!(
             storage.host(HOST_A).unwrap().unwrap().display_name,
             "legacy"
@@ -2978,6 +3042,70 @@ mod tests {
             .apply_retention(1, 10 * 24 * 60 * 60 * 1000)
             .unwrap();
         assert!(removed >= 1);
+    }
+
+    #[test]
+    fn repeated_service_check_results_are_stored_once() {
+        let storage = FleetStorage::in_memory().unwrap();
+        add_host(&storage, HOST_A, "alpha");
+        for (index, checked_at_ms) in [1_000, 1_000, 1_000, 16_000].into_iter().enumerate() {
+            let sequence = index as u64 + 1;
+            let mut entry = batch(&format!("b_{index}"), HOST_A, sequence, 1_000 * sequence);
+            entry.service_checks = vec![ServiceCheckObservation {
+                name: "api".into(),
+                target: "tcp://127.0.0.1:1".into(),
+                ok: true,
+                latency_ms: Some(1),
+                status_code: None,
+                detail: "ok".into(),
+                checked_at_ms,
+            }];
+            storage.ingest_batch(&entry, "h", 20_000).unwrap();
+        }
+        let stored: i64 = storage
+            .connection()
+            .query_row("SELECT COUNT(*) FROM service_checks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored, 2);
+    }
+
+    #[test]
+    fn stopped_containers_disappear_from_the_current_state() {
+        let storage = FleetStorage::in_memory().unwrap();
+        add_host(&storage, HOST_A, "alpha");
+        let container = |id: &str| ContainerObservation {
+            container_id: id.into(),
+            name: id.into(),
+            image: "image".into(),
+            state: "running".into(),
+            health: None,
+            restart_count: None,
+            started_at_ms: None,
+            cpu_percent: None,
+            memory_bytes: None,
+            memory_limit_bytes: None,
+            network_rx_bytes: None,
+            network_tx_bytes: None,
+            block_read_bytes: None,
+            block_write_bytes: None,
+            observed_at_ms: 1_000,
+        };
+        let mut first = batch("b_1", HOST_A, 1, 1_000);
+        first.containers = vec![container("aa"), container("bb")];
+        storage.ingest_batch(&first, "h", 1_100).unwrap();
+        let mut second = batch("b_2", HOST_A, 2, 2_000);
+        second.containers = vec![container("bb")];
+        storage.ingest_batch(&second, "h", 2_100).unwrap();
+        let remaining = storage.containers(HOST_A).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].container_id, "bb");
+        assert_eq!(remaining[0].restart_count, None, "unknown is not zero");
+
+        // A batch without container data says nothing about containers.
+        storage
+            .ingest_batch(&batch("b_3", HOST_A, 3, 3_000), "h", 3_100)
+            .unwrap();
+        assert_eq!(storage.containers(HOST_A).unwrap().len(), 1);
     }
 
     #[test]
