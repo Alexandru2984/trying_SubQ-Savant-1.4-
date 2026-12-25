@@ -124,7 +124,7 @@ impl HardwareScopeApp {
                             .child(if incident.summary.is_empty() {
                                 incident.components.join(", ")
                             } else {
-                                incident.summary.clone()
+                                self.tr_summary(&incident.summary)
                             }),
                     )
                     .child(
@@ -727,7 +727,7 @@ impl HardwareScopeApp {
                             div()
                                 .text_size(px(9.5))
                                 .text_color(theme.text_muted)
-                                .child(event.summary.clone()),
+                                .child(self.tr_summary(&event.summary)),
                         )
                     })
                     .when(!evidence.is_empty(), |this| {
@@ -954,7 +954,7 @@ impl HardwareScopeApp {
                 div()
                     .text_size(px(10.5))
                     .text_color(theme.text_muted)
-                    .child(incident.summary.clone()),
+                    .child(self.tr_summary(&incident.summary)),
             )
             .when_some(replay, |this, replay| this.child(replay))
             .child(self.incident_chart(theme, incident, cx))

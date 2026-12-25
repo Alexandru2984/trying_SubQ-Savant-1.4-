@@ -1247,5 +1247,17 @@
   "workspace.template.gpu": "GPU monitoring",
   "workspace.template.storage": "Storage monitoring",
   "workspace.template.power": "Power efficiency",
-  "workspace.template.benchmark": "Benchmark observation"
+  "workspace.template.benchmark": "Benchmark observation",
+  "correlation.cpu_thermal_throttle": "CPU throttled while hot and busy",
+  "correlation.memory_swap_storage": "Memory pressure with swap and storage activity",
+  "correlation.io_wait_storage": "CPU waiting for busy storage",
+  "correlation.cpu_memory_pressure": "High CPU usage with memory pressure",
+  "correlation.network_errors": "Network errors during traffic",
+  "correlation.explain.cpu_thermal": "CPU usage and temperature are high, and a kernel throttle counter increased in the same interval.",
+  "correlation.explain.memory_swap": "Memory pressure, swap traffic and storage utilization are high in the same interval.",
+  "correlation.explain.io_wait": "CPU time spent waiting for I/O and storage utilization are high in the same interval.",
+  "correlation.explain.cpu_memory": "CPU usage and memory pressure are high in the same interval.",
+  "correlation.explain.network": "Error or drop counters increased while the network was receiving data.",
+  "correlation.limit.counters": "Based on kernel counters; the cause is not established.",
+  "correlation.limit.causality": "Observed together; this does not prove that one caused the other."
 }

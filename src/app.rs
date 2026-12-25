@@ -2654,6 +2654,16 @@ impl HardwareScopeApp {
             .unwrap_or_else(|| key.to_string())
     }
 
+    /// Translate a stored summary. It is either plain text or keys joined
+    /// with a middle dot; text that is not a key stays as it is.
+    pub(crate) fn tr_summary(&self, summary: &str) -> String {
+        let parts: Vec<String> = summary
+            .split(" · ")
+            .map(|part| self.tr_dynamic(part))
+            .collect();
+        parts.join(" · ")
+    }
+
     fn refresh_theme(&mut self) {
         let mut theme = Theme::resolved(
             self.settings.theme.resolve(self.system_prefers_dark),

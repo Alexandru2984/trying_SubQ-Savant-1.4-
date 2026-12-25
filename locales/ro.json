@@ -1247,5 +1247,17 @@
   "workspace.template.gpu": "Monitorizare GPU",
   "workspace.template.storage": "Monitorizare stocare",
   "workspace.template.power": "Eficiență energetică",
-  "workspace.template.benchmark": "Observare benchmark"
+  "workspace.template.benchmark": "Observare benchmark",
+  "correlation.cpu_thermal_throttle": "CPU limitat termic sub sarcină",
+  "correlation.memory_swap_storage": "Presiune de memorie cu swap și activitate de stocare",
+  "correlation.io_wait_storage": "CPU-ul așteaptă un spațiu de stocare ocupat",
+  "correlation.cpu_memory_pressure": "Utilizare CPU ridicată cu presiune de memorie",
+  "correlation.network_errors": "Erori de rețea în timpul traficului",
+  "correlation.explain.cpu_thermal": "Utilizarea și temperatura CPU sunt ridicate, iar un contor de throttling din kernel a crescut în același interval.",
+  "correlation.explain.memory_swap": "Presiunea de memorie, traficul de swap și utilizarea stocării sunt ridicate în același interval.",
+  "correlation.explain.io_wait": "Timpul CPU petrecut așteptând I/O și utilizarea stocării sunt ridicate în același interval.",
+  "correlation.explain.cpu_memory": "Utilizarea CPU și presiunea de memorie sunt ridicate în același interval.",
+  "correlation.explain.network": "Contoarele de erori sau pierderi au crescut în timp ce rețeaua primea date.",
+  "correlation.limit.counters": "Pe baza contoarelor din kernel; cauza nu este stabilită.",
+  "correlation.limit.causality": "Observate împreună; nu dovedește că una a cauzat-o pe cealaltă."
 }

@@ -99,6 +99,7 @@ mod tests {
         // Keys that reach the interface through a `label_key` or `title_key`.
         for (file, prefix) in [
             ("topology.rs", "topology."),
+            ("alerts.rs", "alert.metric."),
             ("pcie_link.rs", "investigation.event."),
             ("network_state.rs", "investigation.event."),
             ("usb_state.rs", "investigation.event."),
@@ -118,6 +119,21 @@ mod tests {
                 }
             }
             assert!(found, "no {prefix} keys in {file}");
+        }
+        // Observations name their texts in `headline_key`, `title_key`,
+        // `explanation_key`, `limitations_key` and `recommendation_key` fields.
+        for file in ["correlation.rs", "diagnostics.rs"] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let runtime = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+            let mut found = false;
+            for field in runtime.split("_key: \"").skip(1) {
+                let key = field.split('"').next().unwrap_or_default();
+                found = true;
+                if !english.contains_key(key) {
+                    missing.push(format!("{file}: {key}"));
+                }
+            }
+            assert!(found, "no text keys in {file}");
         }
         assert!(missing.is_empty(), "unknown keys: {missing:?}");
     }
