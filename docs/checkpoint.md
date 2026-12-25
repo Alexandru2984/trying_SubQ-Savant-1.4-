@@ -171,10 +171,9 @@ Full suite: `passed=975 failed=0 ignored=2`.
 
 Open points:
 
-- Docker statistics are read one container at a time inside the agent loop.
-- A webhook notification that failed or was rate limited is not sent again.
-- Names of built-in workspaces, timeline entries and exported documents are not
-  localized.
+- Exported documents and the evidence names of correlations are not localized.
+- An alert that ends while its notification waits is announced only as
+  recovered.
 
 ## Next actionable step
 
