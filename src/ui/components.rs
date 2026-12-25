@@ -448,8 +448,13 @@ pub fn nav_item(
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(if selected { accent } else { theme.text_faint })
-                .child(gpui::svg().path(icon).size(px(15.0))),
+                // GPUI draws an SVG only when the element itself has a color.
+                .child(
+                    gpui::svg()
+                        .path(icon)
+                        .size(px(15.0))
+                        .text_color(if selected { accent } else { theme.text_faint }),
+                ),
         )
         .when(!collapsed, |this| {
             this.child(
