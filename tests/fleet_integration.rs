@@ -344,6 +344,7 @@ fn invalid_and_tampered_payloads_are_rejected() {
     let response = hardwarescope::fleet::protocol::read_frame(&mut stream).unwrap();
     let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
     assert_eq!(response["status"], "error");
+    assert_eq!(harness.handle.metrics().rejected_requests, 1);
     assert!(
         harness
             .storage
@@ -526,4 +527,54 @@ fn enrollment_attempts_are_limited_per_address_across_connections() {
     });
     assert_eq!(response["code"], "rate_limited", "{response}");
     assert_eq!(harness.handle.metrics().rate_limited, 1);
+}
+
+#[test]
+fn a_running_collector_applies_retention_and_expires_requests() {
+    let mut harness = Harness::start();
+    let now = hardwarescope::fleet::protocol::now_ms();
+    let day = 24 * 60 * 60 * 1000;
+    let mut agent = harness.load_agent("alpha");
+    let token = harness.token();
+    agent.enroll(&token).unwrap();
+    for (id, at) in [("b_old", now - 40 * day), ("b_new", now)] {
+        harness
+            .storage
+            .ingest_batch(&agent_batch(&agent, id, 1, 1.0, at), "hash", now)
+            .unwrap();
+    }
+    let job = hardwarescope::fleet::protocol::BenchmarkJob {
+        request_id: "req_expired".into(),
+        workload: "cpu_integer".into(),
+        duration_ms: 1_000,
+        threads: 1,
+        storage_file_bytes: 0,
+        issued_at_ms: now - 2 * day,
+        expires_at_ms: now - day,
+        nonce: "n_expired".into(),
+    };
+    harness
+        .storage
+        .enqueue_benchmark_request(agent.host_id(), &job)
+        .unwrap();
+
+    // Maintenance runs when the collector starts.
+    harness.restart();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let query = SampleQuery {
+        host_id: agent.host_id().into(),
+        limit: 10,
+        ..Default::default()
+    };
+    while harness.storage.query_samples(&query).unwrap().len() > 1
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let samples = harness.storage.query_samples(&query).unwrap();
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].timestamp_ms, now);
+    let requests = harness.storage.benchmark_requests(None, 10).unwrap();
+    assert_eq!(requests[0].status, "expired");
+    assert_eq!(harness.handle.metrics().maintenance_failures, 0);
 }

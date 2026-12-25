@@ -26,7 +26,9 @@ use super::protocol::{
     Ack, ClientFrame, ClientMessage, ErrorCode, ResponseBody, ServerFrame, ServerResult,
     decode_client, encode_server, now_ms, read_frame, write_frame,
 };
-use super::storage::{AgentAvailability, FleetStorage, HostStatus, IngestOutcome};
+use super::storage::{
+    AgentAvailability, FleetStorage, FleetStorageError, HostStatus, IngestOutcome,
+};
 use super::transport::{self, PkiPaths};
 
 /// How often an idle accept loop checks the stop flag.
@@ -39,6 +41,13 @@ const MAX_NONCES: usize = 65_536;
 const MAX_RATE_KEYS: usize = 4096;
 /// Fixed rate-limit window.
 const RATE_WINDOW_MS: u64 = 60_000;
+/// How often lifecycle bookkeeping runs.
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
+/// Retention runs on the first pass and then once per this many passes.
+const RETENTION_EVERY: u64 = 60;
+/// A running benchmark without an update for this long is interrupted. Local
+/// policy caps one benchmark at five minutes.
+const BENCHMARK_STALE_MS: u64 = 15 * 60 * 1000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CollectorError {
@@ -73,6 +82,7 @@ pub struct CollectorCounters {
     pub rate_limited: AtomicU64,
     pub alerts_fired: AtomicU64,
     pub alerts_recovered: AtomicU64,
+    pub maintenance_failures: AtomicU64,
     pub started_at_ms: AtomicU64,
 }
 
@@ -91,6 +101,7 @@ pub struct CollectorMetrics {
     pub rate_limited: u64,
     pub alerts_fired: u64,
     pub alerts_recovered: u64,
+    pub maintenance_failures: u64,
     pub uptime_s: u64,
     pub hosts: u64,
 }
@@ -341,6 +352,14 @@ fn start_with_listener(
         }));
     }
 
+    {
+        let state = Arc::clone(&state);
+        let maintenance_stop = Arc::clone(&stop);
+        workers.push(std::thread::spawn(move || {
+            maintenance_loop(&state, &maintenance_stop);
+        }));
+    }
+
     let management = super::management::bind(&config.management)?;
     let management_address = management
         .as_ref()
@@ -370,6 +389,39 @@ fn start_with_listener(
         accept_thread: Some(accept_thread),
         workers,
     })
+}
+
+fn maintenance_loop(state: &CollectorState, stop: &AtomicBool) {
+    let mut pass = 0u64;
+    while !stop.load(Ordering::SeqCst) {
+        if maintain(state, now_ms(), pass.is_multiple_of(RETENTION_EVERY)).is_err() {
+            state
+                .counters
+                .maintenance_failures
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        pass = pass.wrapping_add(1);
+        let next = Instant::now() + MAINTENANCE_INTERVAL;
+        while Instant::now() < next && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+/// One bookkeeping pass: expire what can no longer happen and, when
+/// `retention` is due, apply the configured history and storage limits.
+fn maintain(state: &CollectorState, now: u64, retention: bool) -> Result<(), FleetStorageError> {
+    let storage = &state.storage;
+    storage.expire_benchmark_requests(now)?;
+    storage.interrupt_stale_running(now, BENCHMARK_STALE_MS)?;
+    storage.prune_enrollment_tokens(now)?;
+    storage.close_orphaned_alerts(now)?;
+    if retention {
+        let days = state.config.retention_days;
+        storage.apply_retention(days, now)?;
+        storage.enforce_storage_limit(state.config.max_storage_bytes, days, now)?;
+    }
+    Ok(())
 }
 
 fn accept_loop(
@@ -421,21 +473,20 @@ fn serve_connection(
         };
         let response = match decode_client(&body) {
             Ok(frame) => handle_frame(state, frame, peer),
-            Err(error) => ServerFrame {
-                protocol: super::protocol::PROTOCOL_VERSION,
-                request_id: "unknown".into(),
-                server_time_ms: now_ms(),
-                result: ServerResult::Error {
-                    code: match error {
-                        super::protocol::ProtocolError::TooLarge(_) => ErrorCode::PayloadTooLarge,
-                        super::protocol::ProtocolError::UnsupportedVersion { .. } => {
-                            ErrorCode::UnsupportedVersion
-                        }
-                        _ => ErrorCode::BadRequest,
-                    },
-                    message: error.to_string(),
-                },
-            },
+            Err(error) => {
+                state
+                    .counters
+                    .rejected_requests
+                    .fetch_add(1, Ordering::Relaxed);
+                let code = match error {
+                    super::protocol::ProtocolError::TooLarge(_) => ErrorCode::PayloadTooLarge,
+                    super::protocol::ProtocolError::UnsupportedVersion { .. } => {
+                        ErrorCode::UnsupportedVersion
+                    }
+                    _ => ErrorCode::BadRequest,
+                };
+                error_frame("unknown", code, error.to_string())
+            }
         };
         let encoded = match encode_server(&response) {
             Ok(encoded) => encoded,
@@ -866,6 +917,7 @@ fn metrics_of(state: &CollectorState) -> CollectorMetrics {
         rate_limited: counters.rate_limited.load(Ordering::Relaxed),
         alerts_fired: counters.alerts_fired.load(Ordering::Relaxed),
         alerts_recovered: counters.alerts_recovered.load(Ordering::Relaxed),
+        maintenance_failures: counters.maintenance_failures.load(Ordering::Relaxed),
         uptime_s: if started == 0 {
             0
         } else {

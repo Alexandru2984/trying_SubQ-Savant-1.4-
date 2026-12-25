@@ -132,14 +132,10 @@ fn standby_takes_over_and_continues_serving_from_shared_storage() {
     let address = leader.status().address.unwrap();
     assert_eq!(address.port(), port);
 
-    // Enroll and deliver through the leader.
-    let token = collector::create_enrollment_token(
-        &storage_a,
-        "ha",
-        600_000,
-        hardwarescope::fleet::protocol::now_ms(),
-    )
-    .unwrap();
+    // Enroll and deliver through the leader. Samples are recent because the
+    // new leader applies retention when it takes over.
+    let now = hardwarescope::fleet::protocol::now_ms();
+    let token = collector::create_enrollment_token(&storage_a, "ha", 600_000, now).unwrap();
     let mut agent = Agent::load(
         agent_config(
             directory.path(),
@@ -150,9 +146,7 @@ fn standby_takes_over_and_continues_serving_from_shared_storage() {
     )
     .unwrap();
     agent.enroll(&token).unwrap();
-    agent
-        .queue_batch(&batch(&agent, "b_ha_1", 1, 1_000))
-        .unwrap();
+    agent.queue_batch(&batch(&agent, "b_ha_1", 1, now)).unwrap();
     assert_eq!(agent.deliver_pending().unwrap().delivered, 1);
 
     // Expired-looking metadata must never force a takeover while the leader
@@ -204,7 +198,7 @@ fn standby_takes_over_and_continues_serving_from_shared_storage() {
     )
     .unwrap();
     agent
-        .queue_batch(&batch(&agent, "b_ha_2", 2, 2_000))
+        .queue_batch(&batch(&agent, "b_ha_2", 2, now + 1_000))
         .unwrap();
     let report = agent.deliver_pending().unwrap();
     assert_eq!(report.delivered, 1, "{report:?}");

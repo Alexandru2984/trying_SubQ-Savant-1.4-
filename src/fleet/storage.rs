@@ -21,6 +21,8 @@ use super::protocol::{
 pub const SCHEMA_VERSION: u32 = 4;
 /// Maximum hosts in a single listing page.
 pub const MAX_HOSTS: u32 = 10_000;
+const HOUR_MS: u64 = 60 * 60 * 1000;
+const DAY_MS: u64 = 24 * HOUR_MS;
 /// Maximum samples returned by one query.
 pub const MAX_QUERY_SAMPLES: u32 = 100_000;
 
@@ -553,6 +555,12 @@ impl FleetStorage {
         if !exists {
             return Ok(false);
         }
+        // Outbox payloads name the host but only reference it through the alert.
+        transaction.execute(
+            "DELETE FROM notification_outbox
+             WHERE alert_event_id IN (SELECT id FROM alert_events WHERE host_id = ?1)",
+            params![host_id],
+        )?;
         for table in [
             "samples",
             "events",
@@ -1303,12 +1311,39 @@ impl FleetStorage {
         Ok(summaries)
     }
 
-    /// Apply retention to samples, events and batches.
+    /// Delete telemetry older than the retention window (at least one day).
+    ///
+    /// Alert history, benchmark requests and host registrations are kept: they
+    /// are low-volume records of operator decisions, not telemetry.
     pub fn apply_retention(&self, days: u32, now: u64) -> Result<usize, FleetStorageError> {
-        let cutoff = now.saturating_sub(days.max(1) as u64 * 24 * 60 * 60 * 1000) as i64;
+        self.delete_telemetry_before(now.saturating_sub(days.max(1) as u64 * DAY_MS))
+    }
+
+    /// Shorten the retained history until the stored data fits `max_bytes`,
+    /// always keeping the most recent hour. Freed pages are reused by SQLite,
+    /// so the file stops growing instead of shrinking.
+    pub fn enforce_storage_limit(
+        &self,
+        max_bytes: u64,
+        days: u32,
+        now: u64,
+    ) -> Result<usize, FleetStorageError> {
+        let mut window = days.max(1) as u64 * DAY_MS;
+        let mut removed = 0;
+        while window > HOUR_MS && self.live_bytes()? > max_bytes {
+            window = (window / 4 * 3).max(HOUR_MS);
+            removed += self.delete_telemetry_before(now.saturating_sub(window))?;
+        }
+        Ok(removed)
+    }
+
+    fn delete_telemetry_before(&self, cutoff_ms: u64) -> Result<usize, FleetStorageError> {
+        let cutoff = cutoff_ms as i64;
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         let mut removed = 0;
+        // Naming the hosts lets SQLite use the (host_id, timestamp) indexes
+        // instead of scanning every table.
         for (table, column) in [
             ("samples", "timestamp_ms"),
             ("events", "timestamp_ms"),
@@ -1316,18 +1351,39 @@ impl FleetStorage {
             ("collector_health", "timestamp_ms"),
             ("service_checks", "checked_at_ms"),
             ("heartbeats", "received_at_ms"),
+            ("telemetry_batches", "collected_at_ms"),
+            ("containers", "updated_at_ms"),
+            ("services", "updated_at_ms"),
         ] {
             removed += transaction.execute(
-                &format!("DELETE FROM {table} WHERE {column} < ?1"),
+                &format!(
+                    "DELETE FROM {table}
+                     WHERE host_id IN (SELECT host_id FROM hosts) AND {column} < ?1"
+                ),
                 params![cutoff],
             )?;
         }
-        transaction.execute(
-            "DELETE FROM telemetry_batches WHERE collected_at_ms < ?1",
+        removed += transaction.execute(
+            "DELETE FROM infrastructure_events
+             WHERE kind = 'inventory_report' AND timestamp_ms < ?1",
+            params![cutoff],
+        )?;
+        removed += transaction.execute(
+            "DELETE FROM notification_outbox WHERE created_at_ms < ?1",
             params![cutoff],
         )?;
         transaction.commit()?;
         Ok(removed)
+    }
+
+    /// Bytes occupied by stored rows and indexes, excluding reusable pages.
+    fn live_bytes(&self) -> Result<u64, FleetStorageError> {
+        let connection = self.connection();
+        let pragma = |name: &str| -> rusqlite::Result<i64> {
+            connection.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+        };
+        let pages = pragma("page_count")? - pragma("freelist_count")?;
+        Ok((pages.max(0) as u64).saturating_mul(pragma("page_size")?.max(0) as u64))
     }
 
     /// Approximate on-disk usage of the database and its WAL.
@@ -3042,6 +3098,42 @@ mod tests {
             .apply_retention(1, 10 * 24 * 60 * 60 * 1000)
             .unwrap();
         assert!(removed >= 1);
+    }
+
+    #[test]
+    fn storage_limit_drops_the_oldest_history_first() {
+        let storage = FleetStorage::in_memory().unwrap();
+        add_host(&storage, HOST_A, "alpha");
+        let now = 100 * DAY_MS;
+        for day in 0..40u64 {
+            let at = now - day * DAY_MS;
+            let mut entry = batch(&format!("b_{day}"), HOST_A, day + 1, at);
+            let sample = entry.samples[0].clone();
+            entry.samples = vec![sample; 200];
+            storage.ingest_batch(&entry, "h", at).unwrap();
+        }
+        let count = || storage.host_summaries(now, 1, 2).unwrap()[0].samples;
+        assert_eq!(count(), 40 * 200);
+
+        // Within the limit nothing is removed.
+        assert_eq!(storage.enforce_storage_limit(u64::MAX, 30, now).unwrap(), 0);
+        let limit = storage.live_bytes().unwrap() / 2;
+        assert!(storage.enforce_storage_limit(limit, 30, now).unwrap() > 0);
+        assert!(storage.live_bytes().unwrap() <= limit);
+        assert!(count() > 0, "recent history is kept");
+        let oldest = storage
+            .query_samples(&SampleQuery {
+                host_id: HOST_A.into(),
+                limit: 1,
+                ..Default::default()
+            })
+            .unwrap()[0]
+            .timestamp_ms;
+        assert!(oldest > now - 30 * DAY_MS);
+
+        // An unreachable limit still keeps the most recent hour.
+        storage.enforce_storage_limit(0, 30, now).unwrap();
+        assert_eq!(count(), 200);
     }
 
     #[test]
