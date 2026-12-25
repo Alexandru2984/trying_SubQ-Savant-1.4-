@@ -11,7 +11,7 @@ use hardwarescope::fleet::config::{CollectorConfig, load_or_create_master_key};
 use hardwarescope::fleet::evidence::{ExportOptions, InfrastructureEvidence};
 use hardwarescope::fleet::protocol::{BenchmarkJob, EventSeverity, now_ms};
 use hardwarescope::fleet::report;
-use hardwarescope::fleet::storage::{FleetStorage, SampleQuery};
+use hardwarescope::fleet::storage::{FleetStorage, FleetStorageError, SampleQuery};
 
 #[derive(Parser)]
 #[command(name = "hardwarescope-collector", version = hardwarescope::VERSION)]
@@ -291,6 +291,27 @@ enum AlertsCommand {
         #[arg(long, default_value = "warning")]
         severity: String,
     },
+    /// Resume evaluating a rule.
+    EnableRule {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
+        #[arg(long)]
+        rule: String,
+    },
+    /// Stop evaluating a rule and close its open alerts.
+    DisableRule {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
+        #[arg(long)]
+        rule: String,
+    },
+    /// Delete a rule and close its open alerts. Alert history is kept.
+    DeleteRule {
+        #[arg(long, default_value = "collector.json")]
+        config: PathBuf,
+        #[arg(long)]
+        rule: String,
+    },
     Open {
         #[arg(long, default_value = "collector.json")]
         config: PathBuf,
@@ -381,6 +402,17 @@ fn load_config(path: &Path) -> Result<CollectorConfig, String> {
 
 fn open_storage(config: &CollectorConfig) -> Result<FleetStorage, String> {
     FleetStorage::open(&config.database_path()).map_err(|error| error.to_string())
+}
+
+fn report_rule_change(
+    changed: Result<bool, FleetStorageError>,
+    outcome: &str,
+) -> Result<(), String> {
+    if !changed.map_err(|error| error.to_string())? {
+        return Err("alert rule was not found".into());
+    }
+    println!("{outcome}");
+    Ok(())
 }
 
 fn range(from_ms: u64, to_ms: u64) -> (u64, u64) {
@@ -769,6 +801,18 @@ fn run(arguments: Arguments) -> Result<(), String> {
                     .save_alert_rule(&rule)
                     .map_err(|error| error.to_string())?;
                 println!("created rule {}", rule.rule_id);
+            }
+            AlertsCommand::EnableRule { config, rule } => {
+                let storage = open_storage(&load_config(&config)?)?;
+                report_rule_change(storage.set_alert_rule_enabled(&rule, true), "enabled")?;
+            }
+            AlertsCommand::DisableRule { config, rule } => {
+                let storage = open_storage(&load_config(&config)?)?;
+                report_rule_change(storage.set_alert_rule_enabled(&rule, false), "disabled")?;
+            }
+            AlertsCommand::DeleteRule { config, rule } => {
+                let storage = open_storage(&load_config(&config)?)?;
+                report_rule_change(storage.delete_alert_rule(&rule), "deleted")?;
             }
             AlertsCommand::Open { config, json } => {
                 let loaded = load_config(&config)?;

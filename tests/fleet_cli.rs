@@ -88,6 +88,25 @@ fn collector_cli_initializes_validates_and_administers() {
     );
     assert!(ok);
     assert!(stdout.contains("cpu.utilization"));
+    let rule = stdout.split('\t').next().unwrap().trim().to_string();
+    let config_path = config.to_str().unwrap();
+    for (action, listed) in [("disable-rule", "disabled"), ("enable-rule", "enabled")] {
+        let arguments = ["alerts", action, "--config", config_path, "--rule", &rule];
+        let (ok, _, stderr) = run(COLLECTOR, &arguments);
+        assert!(ok, "{stderr}");
+        let (_, stdout, _) = run(COLLECTOR, &["alerts", "rules", "--config", config_path]);
+        assert!(stdout.trim().ends_with(listed), "{stdout}");
+    }
+    let delete = [
+        "alerts",
+        "delete-rule",
+        "--config",
+        config_path,
+        "--rule",
+        &rule,
+    ];
+    assert!(run(COLLECTOR, &delete).0);
+    assert!(!run(COLLECTOR, &delete).0, "the rule is already gone");
 
     let (ok, _, _) = run(
         COLLECTOR,

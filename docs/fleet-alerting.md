@@ -29,6 +29,9 @@ non-negative hysteresis, bounded durations and valid host scope.
   condition.
 * Only `availability = available` samples with finite values participate.
   Missing data never fires an alert.
+* A metric with one sample per device (disk, filesystem, sensor) is evaluated
+  on its worst device: the rule fires when any device breaches and recovers
+  only when every device has.
 * The first breaching sample starts the duration timer. Firing requires the
   breach to persist for `min_duration_ms`.
 * While an alert is open, further breaches are deduplicated into the same
@@ -40,6 +43,9 @@ non-negative hysteresis, bounded durations and valid host scope.
 * Acknowledgment and silencing are stored on the event and do not hide it.
 * Rules are reloaded from the database within five seconds, so enabling a
   rule does not require restarting the collector.
+* Open alerts survive a collector restart or failover and can still recover.
+* Disabling or deleting a rule closes its open alerts without announcing a
+  recovery.
 
 Each alert event stores a message and JSON evidence: metric, observed value,
 threshold, comparison, breach start, evaluation time and a bounded list of
@@ -67,6 +73,9 @@ hardwarescope-collector alerts add-rule --config collector.json \
   --severity warning
 
 hardwarescope-collector alerts rules --config collector.json
+hardwarescope-collector alerts disable-rule --config collector.json --rule rule_…
+hardwarescope-collector alerts enable-rule --config collector.json --rule rule_…
+hardwarescope-collector alerts delete-rule --config collector.json --rule rule_…
 hardwarescope-collector alerts open --config collector.json
 hardwarescope-collector alerts ack --config collector.json --id 12
 hardwarescope-collector alerts silence --config collector.json --id 12 --until-ms 1700000000000

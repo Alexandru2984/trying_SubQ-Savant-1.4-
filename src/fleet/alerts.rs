@@ -19,6 +19,8 @@ use super::storage::{FleetStorage, FleetStorageError};
 
 /// Minimum seconds between reloading rules from the database.
 const RULE_RELOAD_MS: u64 = 5_000;
+/// Maximum tracked (rule, host) pairs before idle ones are dropped.
+const MAX_STATES: usize = 10_000;
 /// Bounded evidence sample list per alert event.
 const MAX_EVIDENCE_SAMPLES: usize = 16;
 
@@ -50,6 +52,14 @@ impl Comparison {
         match self {
             Self::Above => value >= threshold,
             Self::Below => value <= threshold,
+        }
+    }
+
+    /// The value closest to (or furthest into) a breach.
+    fn worst(self, left: f64, right: f64) -> f64 {
+        match self {
+            Self::Above => left.max(right),
+            Self::Below => left.min(right),
         }
     }
 
@@ -168,9 +178,7 @@ pub enum AlertOutcome {
 #[derive(Debug, Clone, Default)]
 struct BreachState {
     first_breach_ms: Option<u64>,
-    last_breach_ms: Option<u64>,
-    last_value: Option<f64>,
-    last_fired_ms: Option<u64>,
+    last_recovered_ms: Option<u64>,
     open_event_id: Option<i64>,
     samples: Vec<f64>,
 }
@@ -188,7 +196,7 @@ impl AlertEngine {
     pub fn load(storage: &FleetStorage) -> Result<Self, FleetStorageError> {
         Ok(Self {
             rules: storage.alert_rules(true)?,
-            states: HashMap::new(),
+            states: open_states(storage)?,
             last_reload_ms: 0,
         })
     }
@@ -200,6 +208,17 @@ impl AlertEngine {
         }
         if let Ok(rules) = storage.alert_rules(true) {
             self.rules = rules;
+            // Forget alerts closed elsewhere: a rule that was disabled or
+            // deleted starts from scratch if it returns.
+            if let Ok(open) = storage.open_alerts(None) {
+                let rules = &self.rules;
+                self.states.retain(|(rule_id, _), state| {
+                    rules.iter().any(|rule| &rule.rule_id == rule_id)
+                        && state
+                            .open_event_id
+                            .is_none_or(|id| open.iter().any(|event| event.id == id))
+                });
+            }
         }
         self.last_reload_ms = now;
     }
@@ -228,23 +247,26 @@ impl AlertEngine {
             if !matches_scope(&rule.scope, &host.host_id, &host.group) {
                 continue;
             }
-            let Some(sample) = batch
+            // A metric can carry one sample per device (disk, filesystem,
+            // sensor). The worst device decides, so the alert fires when any
+            // of them breaches and recovers only when all of them have.
+            let Some(value) = batch
                 .samples
                 .iter()
-                .find(|sample| sample.metric == rule.metric && sample.availability.is_available())
+                .filter(|sample| sample.metric == rule.metric && sample.availability.is_available())
+                .filter_map(|sample| sample.value.filter(|value| value.is_finite()))
+                .reduce(|left, right| rule.comparison.worst(left, right))
             else {
-                continue;
-            };
-            let Some(value) = sample.value.filter(|value| value.is_finite()) else {
                 continue;
             };
             if let Some(outcome) = self.evaluate_value(storage, rule, &host.host_id, value, now)? {
                 outcomes.push(outcome);
             }
         }
-        // Bound state to rules and hosts that still exist.
-        if self.states.len() > 10_000 {
-            self.states.clear();
+        // Bound state to rules and hosts that still exist. Open alerts are
+        // restored so they can still recover.
+        if self.states.len() > MAX_STATES {
+            self.states = open_states(storage)?;
         }
         Ok(outcomes)
     }
@@ -266,8 +288,6 @@ impl AlertEngine {
                 state.first_breach_ms = Some(now);
                 state.samples.clear();
             }
-            state.last_breach_ms = Some(now);
-            state.last_value = Some(value);
             if state.samples.len() < MAX_EVIDENCE_SAMPLES {
                 state.samples.push(value);
             }
@@ -278,8 +298,8 @@ impl AlertEngine {
             if state.open_event_id.is_some() {
                 return Ok(None);
             }
-            if let Some(last_fired) = state.last_fired_ms
-                && now.saturating_sub(last_fired) < rule.cooldown_ms
+            if let Some(recovered) = state.last_recovered_ms
+                && now.saturating_sub(recovered) < rule.cooldown_ms
             {
                 return Ok(None);
             }
@@ -300,7 +320,6 @@ impl AlertEngine {
             };
             let event_id = storage.open_alert_event(rule, host_id, &evidence, now)?;
             state.open_event_id = Some(event_id);
-            state.last_fired_ms = Some(now);
             return Ok(Some(AlertOutcome::Fired));
         }
 
@@ -313,7 +332,7 @@ impl AlertEngine {
                 storage.close_alert_event(open_id, value, now)?;
                 state.first_breach_ms = None;
                 state.samples.clear();
-                state.last_value = Some(value);
+                state.last_recovered_ms = Some(now);
                 return Ok(Some(AlertOutcome::Recovered));
             }
             // Still inside the hysteresis band: keep the alert open.
@@ -321,11 +340,30 @@ impl AlertEngine {
             return Ok(None);
         }
         state.first_breach_ms = None;
-        state.last_breach_ms = None;
         state.samples.clear();
-        state.last_value = Some(value);
         Ok(None)
     }
+}
+
+/// Tracking state for alerts that are still open in storage. Without it a
+/// restarted or failed-over collector could never close them.
+fn open_states(
+    storage: &FleetStorage,
+) -> Result<HashMap<(String, String), BreachState>, FleetStorageError> {
+    Ok(storage
+        .open_alerts(None)?
+        .into_iter()
+        .map(|event| {
+            (
+                (event.rule_id, event.host_id),
+                BreachState {
+                    first_breach_ms: Some(event.started_at_ms),
+                    open_event_id: Some(event.id),
+                    ..BreachState::default()
+                },
+            )
+        })
+        .collect())
 }
 
 fn matches_scope(scope: &AlertScope, host_id: &str, group: &str) -> bool {
@@ -509,6 +547,98 @@ mod tests {
         assert!(
             outcomes.is_empty(),
             "cooldown must suppress an immediate refire: {outcomes:?}"
+        );
+    }
+
+    #[test]
+    fn cooldown_runs_from_the_recovery() {
+        let storage = storage_with_host();
+        storage
+            .save_alert_rule(&rule("r1", Comparison::Above, 80.0, 0))
+            .unwrap();
+        let mut engine = AlertEngine::load(&storage).unwrap();
+        let mut evaluate = |value, at| {
+            engine
+                .evaluate_batch(&storage, &batch(value, at), at)
+                .unwrap()
+        };
+        // Open for far longer than the 60 s cooldown before recovering.
+        assert_eq!(evaluate(90.0, 1_000), vec![AlertOutcome::Fired]);
+        assert_eq!(evaluate(10.0, 500_000), vec![AlertOutcome::Recovered]);
+        assert!(evaluate(90.0, 501_000).is_empty());
+        assert_eq!(evaluate(90.0, 560_000), vec![AlertOutcome::Fired]);
+    }
+
+    #[test]
+    fn every_device_of_a_metric_is_evaluated() {
+        let storage = storage_with_host();
+        storage
+            .save_alert_rule(&rule("r1", Comparison::Above, 80.0, 0))
+            .unwrap();
+        let mut engine = AlertEngine::load(&storage).unwrap();
+        let mut evaluate = |values: [f64; 2], at: u64| {
+            let mut batch = batch(values[0], at);
+            let mut second = batch.samples[0].clone();
+            batch.samples[0].device = Some("/".into());
+            second.device = Some("/data".into());
+            second.value = Some(values[1]);
+            batch.samples.push(second);
+            engine.evaluate_batch(&storage, &batch, at).unwrap()
+        };
+        assert_eq!(evaluate([10.0, 95.0], 1_000), vec![AlertOutcome::Fired]);
+        assert!(evaluate([95.0, 10.0], 2_000).is_empty(), "still breaching");
+        assert_eq!(evaluate([10.0, 10.0], 3_000), vec![AlertOutcome::Recovered]);
+    }
+
+    #[test]
+    fn a_restarted_engine_can_still_recover_open_alerts() {
+        let storage = storage_with_host();
+        storage
+            .save_alert_rule(&rule("r1", Comparison::Above, 80.0, 0))
+            .unwrap();
+        AlertEngine::load(&storage)
+            .unwrap()
+            .evaluate_batch(&storage, &batch(90.0, 1_000), 1_000)
+            .unwrap();
+        assert_eq!(storage.open_alerts(None).unwrap().len(), 1);
+
+        let mut restarted = AlertEngine::load(&storage).unwrap();
+        assert_eq!(
+            restarted
+                .evaluate_batch(&storage, &batch(10.0, 2_000), 2_000)
+                .unwrap(),
+            vec![AlertOutcome::Recovered]
+        );
+        assert!(storage.open_alerts(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn disabling_or_deleting_a_rule_closes_its_open_alerts() {
+        let storage = storage_with_host();
+        for id in ["r1", "r2"] {
+            storage
+                .save_alert_rule(&rule(id, Comparison::Above, 80.0, 0))
+                .unwrap();
+        }
+        let mut engine = AlertEngine::load(&storage).unwrap();
+        engine
+            .evaluate_batch(&storage, &batch(90.0, 1_000), 1_000)
+            .unwrap();
+        assert_eq!(storage.open_alerts(None).unwrap().len(), 2);
+
+        assert!(storage.set_alert_rule_enabled("r1", false).unwrap());
+        assert!(storage.delete_alert_rule("r2").unwrap());
+        assert!(!storage.delete_alert_rule("r2").unwrap());
+        assert!(storage.open_alerts(None).unwrap().is_empty());
+        // The hardware did not recover, so no recovery is announced.
+        assert!(storage.recent_alert_events(0, 10).unwrap().is_empty());
+
+        assert!(storage.set_alert_rule_enabled("r1", true).unwrap());
+        assert_eq!(
+            engine
+                .evaluate_batch(&storage, &batch(90.0, 9_000), 9_000)
+                .unwrap(),
+            vec![AlertOutcome::Fired]
         );
     }
 

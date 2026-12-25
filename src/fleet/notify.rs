@@ -22,6 +22,8 @@ use super::protocol::EventSeverity;
 
 /// Maximum notification payload size.
 pub const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
+/// Alert events older than this are not scanned for delivery.
+const SCAN_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 /// Maximum remembered delivered ids.
 const MAX_DEDUP: usize = 10_000;
 /// Maximum rate-limit window entries.
@@ -190,17 +192,21 @@ pub fn sanitized_destination(url: &str) -> String {
 
 /// Deliver notifications for alert events not yet seen in this process.
 ///
-/// Returns the events handled in this pass. `seen` is bounded by the caller's
-/// 24-hour scan window.
+/// Returns the events handled in this pass. `seen` is pruned to the 24-hour
+/// scan window, so it stays bounded on a long-running collector.
 pub fn deliver_once(
     storage: &super::storage::FleetStorage,
     notifier: &mut Notifier,
     seen: &mut HashSet<(i64, bool)>,
     now: u64,
 ) -> Vec<(i64, DeliveryOutcome)> {
-    let events = storage
-        .recent_alert_events(now.saturating_sub(24 * 60 * 60 * 1000), 1_000)
-        .unwrap_or_default();
+    // A failed scan must not look like an empty window: that would forget
+    // what was already announced.
+    let Ok(events) = storage.recent_alert_events(now.saturating_sub(SCAN_WINDOW_MS), 1_000) else {
+        return Vec::new();
+    };
+    let current: HashSet<i64> = events.iter().map(|event| event.id).collect();
+    seen.retain(|(id, _)| current.contains(id));
     let mut handled = Vec::new();
     for event in events {
         let recovered = event.ended_at_ms.is_some();
@@ -835,6 +841,29 @@ mod tests {
         let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(String::from_utf8_lossy(&request).contains("Alert recovered"));
         assert_eq!(storage.notification_history(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn recovery_of_a_long_running_alert_is_announced() {
+        use hardwarescope_fleet_test_support::*;
+        let storage = storage_with_alert(1_000);
+        let (address, _requests) = webhook(vec!["HTTP/1.1 200 OK\r\n\r\n"; 2]);
+        let mut notifier = Notifier::new(config(&address));
+        let mut seen = HashSet::new();
+        assert_eq!(
+            deliver_once(&storage, &mut notifier, &mut seen, 2_000).len(),
+            1
+        );
+        // Still open after the scan window: nothing new, and nothing kept.
+        let later = 2_000 + 2 * SCAN_WINDOW_MS;
+        assert!(deliver_once(&storage, &mut notifier, &mut seen, later).is_empty());
+        assert!(seen.is_empty());
+
+        storage.close_alert_event(1, 12.0, later).unwrap();
+        let handled = deliver_once(&storage, &mut notifier, &mut seen, later + 1);
+        assert_eq!(handled.len(), 1);
+        assert!(matches!(handled[0].1, DeliveryOutcome::Delivered { .. }));
+        assert!(deliver_once(&storage, &mut notifier, &mut seen, later + 2).is_empty());
     }
 
     /// Small local helpers for the notification integration test.

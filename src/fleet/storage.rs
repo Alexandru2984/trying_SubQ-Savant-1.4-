@@ -1421,20 +1421,34 @@ impl FleetStorage {
         rule_id: &str,
         enabled: bool,
     ) -> Result<bool, FleetStorageError> {
-        let connection = self.connection();
-        Ok(connection.execute(
+        let changed = self.connection().execute(
             "UPDATE alert_rules SET enabled = ?2 WHERE rule_id = ?1",
             params![rule_id, enabled as i64],
-        )? > 0)
+        )? > 0;
+        self.close_orphaned_alerts(now_ms())?;
+        Ok(changed)
     }
 
-    /// Delete a rule and its state.
+    /// Delete a rule and its state. Its alert history is retained.
     pub fn delete_alert_rule(&self, rule_id: &str) -> Result<bool, FleetStorageError> {
-        let connection = self.connection();
-        Ok(connection.execute(
+        let changed = self.connection().execute(
             "DELETE FROM alert_rules WHERE rule_id = ?1",
             params![rule_id],
-        )? > 0)
+        )? > 0;
+        self.close_orphaned_alerts(now_ms())?;
+        Ok(changed)
+    }
+
+    /// Close open alerts whose rule was disabled or deleted: nothing evaluates
+    /// them any more, so they could never recover. The distinct `closed` state
+    /// keeps this apart from an observed recovery.
+    pub fn close_orphaned_alerts(&self, now: u64) -> Result<usize, FleetStorageError> {
+        Ok(self.connection().execute(
+            "UPDATE alert_events SET ended_at_ms = ?1, state = 'closed'
+             WHERE ended_at_ms IS NULL
+               AND rule_id NOT IN (SELECT rule_id FROM alert_rules WHERE enabled = 1)",
+            params![now as i64],
+        )?)
     }
 
     /// True when a maintenance window covers the scope at `now`.
@@ -1680,7 +1694,8 @@ impl FleetStorage {
         let mut statement = connection.prepare(
             "SELECT id, rule_id, host_id, severity, started_at_ms, ended_at_ms, value,
                     threshold, message, acknowledged_at_ms, silenced_until_ms
-             FROM alert_events WHERE started_at_ms >= ?1
+             FROM alert_events
+             WHERE (started_at_ms >= ?1 OR ended_at_ms >= ?1) AND state != 'closed'
              ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = statement.query_map(
