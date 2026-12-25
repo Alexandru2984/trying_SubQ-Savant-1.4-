@@ -445,3 +445,85 @@ fn corrupt_spool_batch_is_quarantined_and_later_batches_deliver() {
     );
     assert!(!spool_directory.join("batch-b_corrupt.json").exists());
 }
+
+/// Send `count` raw frames, reconnecting as often as the collector requires,
+/// and return the last response.
+fn flood(
+    harness: &Harness,
+    count: usize,
+    frame: impl Fn(usize) -> ClientFrame,
+) -> serde_json::Value {
+    let mut last = serde_json::Value::Null;
+    let mut stream = None;
+    for index in 0..count {
+        if index % 64 == 0 {
+            stream = Some(
+                transport::connect(
+                    &harness.handle.address().to_string(),
+                    transport::client_config(&harness.ca).unwrap(),
+                    "localhost",
+                    std::time::Duration::from_secs(5),
+                )
+                .unwrap(),
+            );
+        }
+        let stream = stream.as_mut().unwrap();
+        let body = serde_json::to_vec(&frame(index)).unwrap();
+        hardwarescope::fleet::protocol::write_frame(stream, &body).unwrap();
+        let response = hardwarescope::fleet::protocol::read_frame(stream).unwrap();
+        last = serde_json::from_slice(&response).unwrap();
+    }
+    last
+}
+
+#[test]
+fn forged_requests_cannot_exhaust_a_host_rate_budget() {
+    let harness = Harness::start();
+    let mut agent = harness.load_agent("alpha");
+    let token = harness.token();
+    agent.enroll(&token).unwrap();
+
+    let budget = CollectorConfig::default().requests_per_minute as usize;
+    let host_id = agent.host_id().to_string();
+    let response = flood(&harness, budget + 5, |index| ClientFrame {
+        protocol: PROTOCOL_VERSION,
+        request_id: format!("r_forged_{index}"),
+        sent_at_ms: hardwarescope::fleet::protocol::now_ms(),
+        auth: Some(hardwarescope::fleet::protocol::RequestAuth {
+            host_id: host_id.clone(),
+            key_generation: 1,
+            nonce: format!("{index:032x}"),
+            body_sha256: "0".repeat(64),
+            mac: "0".repeat(64),
+        }),
+        message: ClientMessage::Telemetry(agent_batch(&agent, "b_forged", 1, 1.0, 1_000)),
+    });
+    assert_eq!(response["status"], "error");
+    assert_eq!(response["code"], "unauthorized", "{response}");
+
+    agent
+        .queue_batch(&agent_batch(&agent, "b_real", 1, 42.0, 1_000))
+        .unwrap();
+    let report = agent.deliver_pending().unwrap();
+    assert_eq!(report.delivered, 1, "{report:?}");
+}
+
+#[test]
+fn enrollment_attempts_are_limited_per_address_across_connections() {
+    let harness = Harness::start();
+    let agent = harness.load_agent("alpha");
+    let budget = CollectorConfig::default().requests_per_minute as usize;
+    let response = flood(&harness, budget + 1, |index| ClientFrame {
+        protocol: PROTOCOL_VERSION,
+        request_id: format!("r_enroll_{index}"),
+        sent_at_ms: hardwarescope::fleet::protocol::now_ms(),
+        auth: None,
+        message: ClientMessage::Enroll(hardwarescope::fleet::protocol::EnrollRequest {
+            token: format!("guess-{index}"),
+            host_id: agent.host_id().into(),
+            host: agent.registration(),
+        }),
+    });
+    assert_eq!(response["code"], "rate_limited", "{response}");
+    assert_eq!(harness.handle.metrics().rate_limited, 1);
+}

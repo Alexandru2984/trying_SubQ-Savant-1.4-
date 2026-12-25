@@ -33,10 +33,12 @@ use super::transport::{self, PkiPaths};
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
 /// Maximum requests served on one connection.
 const MAX_REQUESTS_PER_CONNECTION: u32 = 64;
-/// Maximum remembered nonces per host for replay protection.
-const MAX_NONCES_PER_HOST: usize = 4096;
-/// Maximum tracked rate-limit hosts.
-const MAX_RATE_HOSTS: usize = 4096;
+/// Maximum remembered nonces for replay protection, across all hosts.
+const MAX_NONCES: usize = 65_536;
+/// Maximum keys tracked by one rate limiter.
+const MAX_RATE_KEYS: usize = 4096;
+/// Fixed rate-limit window.
+const RATE_WINDOW_MS: u64 = 60_000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CollectorError {
@@ -96,6 +98,7 @@ pub struct CollectorMetrics {
 struct ReplayCache {
     seen: HashMap<String, Instant>,
     window: Duration,
+    capacity: usize,
 }
 
 impl ReplayCache {
@@ -103,6 +106,7 @@ impl ReplayCache {
         Self {
             seen: HashMap::new(),
             window,
+            capacity: MAX_NONCES,
         }
     }
 
@@ -116,8 +120,12 @@ impl ReplayCache {
             return false;
         }
         // Bounded even under a flood from many authenticated hosts.
-        if self.seen.len() >= MAX_NONCES_PER_HOST * 16
-            && let Some(oldest) = self.seen.keys().next().cloned()
+        if self.seen.len() >= self.capacity
+            && let Some(oldest) = self
+                .seen
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| key.clone())
         {
             self.seen.remove(&oldest);
         }
@@ -132,17 +140,62 @@ struct RateState {
     count: u32,
 }
 
+/// Fixed-window request budgets, bounded to `MAX_RATE_KEYS` keys.
+#[derive(Default)]
+struct RateLimiter {
+    windows: HashMap<String, RateState>,
+}
+
+impl RateLimiter {
+    fn allow(&mut self, key: &str, limit: u32, now: u64) -> bool {
+        if self.windows.len() >= MAX_RATE_KEYS && !self.windows.contains_key(key) {
+            // Finished windows carry no information; dropping them keeps a
+            // burst of one-off keys from locking out new ones forever.
+            self.windows
+                .retain(|_, state| now.saturating_sub(state.window_start) < RATE_WINDOW_MS);
+            if self.windows.len() >= MAX_RATE_KEYS {
+                return false;
+            }
+        }
+        let entry = self.windows.entry(key.to_string()).or_default();
+        if now.saturating_sub(entry.window_start) >= RATE_WINDOW_MS {
+            entry.window_start = now;
+            entry.count = 0;
+        }
+        entry.count = entry.count.saturating_add(1);
+        entry.count <= limit
+    }
+}
+
 struct CollectorState {
     config: CollectorConfig,
     master_key: [u8; 32],
     storage: Arc<FleetStorage>,
     replay: Mutex<ReplayCache>,
-    rates: Mutex<HashMap<String, RateState>>,
+    /// Unauthenticated enrollment attempts, keyed by peer address. Kept apart
+    /// from `host_rates` so strangers cannot crowd out enrolled hosts.
+    peer_rates: Mutex<RateLimiter>,
+    host_rates: Mutex<RateLimiter>,
     alerts: Mutex<AlertEngine>,
     counters: CollectorCounters,
 }
 
-/// Runnning collector.
+impl CollectorState {
+    /// Charge one request, counting it when the budget is exhausted.
+    fn allow(&self, rates: &Mutex<RateLimiter>, key: &str, now: u64) -> bool {
+        let allowed = rates.lock().unwrap_or_else(|p| p.into_inner()).allow(
+            key,
+            self.config.requests_per_minute,
+            now,
+        );
+        if !allowed {
+            self.counters.rate_limited.fetch_add(1, Ordering::Relaxed);
+        }
+        allowed
+    }
+}
+
+/// Running collector.
 pub struct CollectorHandle {
     address: SocketAddr,
     management_address: Option<SocketAddr>,
@@ -231,7 +284,8 @@ fn start_with_listener(
         replay: Mutex::new(ReplayCache::new(Duration::from_millis(
             super::protocol::DEFAULT_CLOCK_SKEW_MS * 2,
         ))),
-        rates: Mutex::new(HashMap::new()),
+        peer_rates: Mutex::new(RateLimiter::default()),
+        host_rates: Mutex::new(RateLimiter::default()),
         alerts: Mutex::new(alerts),
         counters: CollectorCounters::default(),
     });
@@ -424,9 +478,9 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
 
     if let ClientMessage::Enroll(_) = frame.message {
         // Enrollment is unauthenticated by design (it carries a single-use
-        // token) but is rate limited per peer address.
-        if !rate_limit(state, &format!("peer:{peer}"), now) {
-            state.counters.rate_limited.fetch_add(1, Ordering::Relaxed);
+        // token) but is rate limited per peer address. The ephemeral port is
+        // not part of the key: reconnecting must not reset the budget.
+        if !state.allow(&state.peer_rates, &peer.ip().to_string(), now) {
             return error_frame(&request_id, ErrorCode::RateLimited, "too many requests");
         }
         return handle_enrollment(state, frame, &request_id);
@@ -443,13 +497,14 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
             );
         }
     };
-    if !rate_limit(state, &auth.host_id, now) {
-        state.counters.rate_limited.fetch_add(1, Ordering::Relaxed);
-        return error_frame(&request_id, ErrorCode::RateLimited, "too many requests");
-    }
+    // Only authenticated requests spend a host's budget; otherwise anyone who
+    // knows a host identifier could exhaust it and silence that host.
     if let Err(frame) = authenticate(state, &frame, &auth, now) {
         state.counters.auth_failures.fetch_add(1, Ordering::Relaxed);
         return frame;
+    }
+    if !state.allow(&state.host_rates, &auth.host_id, now) {
+        return error_frame(&request_id, ErrorCode::RateLimited, "too many requests");
     }
     state
         .storage
@@ -793,20 +848,6 @@ fn authenticate(
         ));
     }
     Ok(())
-}
-
-fn rate_limit(state: &Arc<CollectorState>, key: &str, now: u64) -> bool {
-    let mut rates = state.rates.lock().unwrap_or_else(|p| p.into_inner());
-    if rates.len() > MAX_RATE_HOSTS && !rates.contains_key(key) {
-        return false;
-    }
-    let entry = rates.entry(key.to_string()).or_default();
-    if now.saturating_sub(entry.window_start) >= 60_000 {
-        entry.window_start = now;
-        entry.count = 0;
-    }
-    entry.count = entry.count.saturating_add(1);
-    entry.count <= state.config.requests_per_minute
 }
 
 fn metrics_of(state: &CollectorState) -> CollectorMetrics {
@@ -1211,6 +1252,50 @@ fn ha_supervisor(
                 drop(guard);
                 std::thread::sleep(Duration::from_millis(ha.poll_ms));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_limiter_recovers_after_a_burst_of_one_off_keys() {
+        let mut rates = RateLimiter::default();
+        let start = 1_000_000;
+        for index in 0..MAX_RATE_KEYS {
+            assert!(rates.allow(&format!("key-{index}"), 10, start));
+        }
+        assert!(!rates.allow("late", 10, start + 1), "table is full");
+        assert!(
+            rates.allow("late", 10, start + RATE_WINDOW_MS),
+            "finished windows must be reclaimed"
+        );
+        assert!(rates.windows.len() <= MAX_RATE_KEYS);
+    }
+
+    #[test]
+    fn rate_limiter_enforces_the_budget_per_window() {
+        let mut rates = RateLimiter::default();
+        let start = 1_000_000;
+        assert!(rates.allow("a", 2, start));
+        assert!(rates.allow("a", 2, start + 1));
+        assert!(!rates.allow("a", 2, start + 2));
+        assert!(rates.allow("b", 2, start + 2));
+        assert!(rates.allow("a", 2, start + RATE_WINDOW_MS));
+    }
+
+    #[test]
+    fn full_replay_cache_forgets_the_oldest_nonce_only() {
+        let mut cache = ReplayCache::new(Duration::from_secs(600));
+        cache.capacity = 3;
+        for nonce in ["n1", "n2", "n3", "n4"] {
+            assert!(cache.check_and_insert("host", nonce));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for nonce in ["n2", "n3", "n4"] {
+            assert!(!cache.check_and_insert("host", nonce), "{nonce} replayed");
         }
     }
 }
