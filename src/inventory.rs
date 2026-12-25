@@ -138,6 +138,7 @@ pub struct Sampler {
     last_processes: Vec<crate::model::snapshot::ProcessSample>,
     last_gpu_ms: Option<u64>,
     last_process_ms: Option<u64>,
+    last_diagnostics: Option<Instant>,
     last_diagnostics_ms: Option<u64>,
     last_idle: crate::model::snapshot::CpuIdleSample,
     last_throttle: crate::model::snapshot::ThrottleSample,
@@ -169,6 +170,7 @@ impl Sampler {
                 last_processes: Vec::new(),
                 last_gpu_ms: None,
                 last_process_ms: None,
+                last_diagnostics: None,
                 last_diagnostics_ms: None,
                 last_idle: Default::default(),
                 last_throttle: Default::default(),
@@ -186,6 +188,7 @@ impl Sampler {
                 last_processes: Vec::new(),
                 last_gpu_ms: None,
                 last_process_ms: None,
+                last_diagnostics: None,
                 last_diagnostics_ms: None,
                 last_idle: Default::default(),
                 last_throttle: Default::default(),
@@ -259,11 +262,18 @@ impl Sampler {
                 || self.last_diagnostics_ms.is_none();
             let diagnostics_fresh;
             let (power_domains, cpu_idle, throttling) = if diagnostics_due {
+                // The counters advanced since the previous diagnostics, which
+                // is several ticks ago.
+                let elapsed = self
+                    .last_diagnostics
+                    .map(|previous| now.duration_since(previous))
+                    .unwrap_or_default();
+                self.last_diagnostics = Some(now);
                 self.last_diagnostics_ms = Some(timestamp);
                 self.last_power = self.powercap.sample(now);
-                self.last_idle = self.idle.sample(monotonic_elapsed);
+                self.last_idle = self.idle.sample(elapsed);
                 self.last_throttle = self.throttle.sample();
-                self.last_frequency = self.frequency.sample(monotonic_elapsed);
+                self.last_frequency = self.frequency.sample(elapsed);
                 diagnostics_fresh = true;
                 (
                     self.last_power.clone(),
@@ -391,6 +401,42 @@ mod tests {
             samples[0].cpu_idle.states.len()
         );
         assert!(samples[5].diagnostics_sampled_at_ms >= samples[2].diagnostics_sampled_at_ms);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn diagnostics_use_the_time_since_the_previous_diagnostics() {
+        use crate::platform::linux::cpu_diag::{IdleStateCollector, ThrottleCollector};
+
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("cpu0/cpuidle/state0");
+        let throttle = root.path().join("cpu0/thermal_throttle");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&throttle).unwrap();
+        std::fs::write(state.join("name"), "C1").unwrap();
+        std::fs::write(state.join("usage"), "1").unwrap();
+        std::fs::write(state.join("time"), "0").unwrap();
+        std::fs::write(throttle.join("core_throttle_count"), "3").unwrap();
+
+        let mut sampler = Sampler::new();
+        sampler.idle = IdleStateCollector::with_root(root.path().into());
+        sampler.throttle = ThrottleCollector::with_root(root.path().into());
+        let config = SamplingConfig {
+            diagnostic_every: 3,
+            ..SamplingConfig::validated(250, 30, 30)
+        };
+        let started = Instant::now();
+        assert!(sampler.sample(&config).diagnostics_fresh);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!sampler.sample(&config).diagnostics_fresh);
+        // The processor was idle for a quarter of the whole period.
+        let idle_us = started.elapsed().as_micros() / 4;
+        std::fs::write(state.join("time"), idle_us.to_string()).unwrap();
+        let sample = sampler.sample(&config);
+        assert!(sample.diagnostics_fresh);
+        let residency = sample.cpu_idle.states[0].residency_percent.unwrap();
+        assert!((1.0..=26.0).contains(&residency), "{residency}");
+        assert_eq!(sample.throttling.per_core[0].count, 3);
     }
 
     #[test]

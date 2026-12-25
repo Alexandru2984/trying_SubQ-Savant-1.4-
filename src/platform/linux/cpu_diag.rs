@@ -431,11 +431,16 @@ impl FrequencyResidencyCollector {
 }
 
 /// Stateful thermal-throttle counter collector.
-#[derive(Default)]
 pub struct ThrottleCollector {
     root: PathBuf,
     previous_core: HashMap<u32, u64>,
     previous_package: Option<u64>,
+}
+
+impl Default for ThrottleCollector {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ThrottleCollector {
@@ -512,6 +517,13 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         fs::write(path, value).unwrap();
+    }
+
+    #[test]
+    fn default_collectors_read_the_running_system() {
+        let system = Path::new("/sys/devices/system/cpu");
+        assert_eq!(ThrottleCollector::default().root, system);
+        assert_eq!(IdleStateCollector::default().root, system);
     }
 
     #[test]
