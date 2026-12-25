@@ -55,6 +55,16 @@ fn parse_hex_id(text: &str) -> Option<u16> {
     u16::from_str_radix(digits, 16).ok()
 }
 
+/// Domain, bus and device of a sysfs PCI address. NVML formats the domain with
+/// eight digits, so its text identifier never equals the sysfs name.
+fn parse_pci_address(address: &str) -> Option<(u32, u32, u32)> {
+    let hex = |text: &str| u32::from_str_radix(text, 16).ok();
+    let mut parts = address.split(':');
+    let (domain, bus) = (hex(parts.next()?)?, hex(parts.next()?)?);
+    let device = hex(parts.next()?.split_once('.')?.0)?;
+    parts.next().is_none().then_some((domain, bus, device))
+}
+
 /// Map a PCI vendor ID to a display vendor.
 pub fn vendor_from_id(vendor_id: u16) -> GpuVendor {
     match vendor_id {
@@ -473,7 +483,7 @@ fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSa
             continue;
         };
         let Ok(pci) = device.pci_info() else { continue };
-        if !pci.bus_id.eq_ignore_ascii_case(&card.pci_address) {
+        if parse_pci_address(&card.pci_address) != Some((pci.domain, pci.bus, pci.device)) {
             continue;
         }
         if let Ok(utilization) = device.utilization_rates() {
@@ -589,6 +599,7 @@ pub struct GpuCollector {
     cards: Vec<DrmCard>,
     nvml: Option<Nvml>,
     nvml_attempted: bool,
+    samples_since_discovery: u32,
 }
 
 impl GpuCollector {
@@ -598,15 +609,12 @@ impl GpuCollector {
             cards: list_drm_cards(),
             nvml: None,
             nvml_attempted: false,
+            samples_since_discovery: 0,
         }
     }
 
     pub fn set_policy(&mut self, policy: GpuPollingPolicy) {
         self.policy = policy;
-    }
-
-    pub fn refresh(&mut self) {
-        self.cards = list_drm_cards();
     }
 
     /// Why NVML telemetry is unavailable, if it is.
@@ -627,6 +635,12 @@ impl GpuCollector {
     }
 
     pub fn sample(&mut self, timestamp_ms: u64) -> Vec<GpuSample> {
+        // External graphics adapters can appear or disappear at runtime.
+        self.samples_since_discovery += 1;
+        if self.samples_since_discovery >= 30 {
+            self.samples_since_discovery = 0;
+            self.cards = list_drm_cards();
+        }
         let mut samples = Vec::new();
         let cards = self.cards.clone();
         let policy = self.policy;
@@ -691,6 +705,17 @@ mod tests {
         assert_eq!(vendor_from_id(0x1002), GpuVendor::Amd);
         assert_eq!(vendor_from_id(0x8086), GpuVendor::Intel);
         assert_eq!(vendor_from_id(0x1234), GpuVendor::Other);
+    }
+
+    #[test]
+    fn pci_addresses_match_regardless_of_the_domain_width() {
+        let address = parse_pci_address("0000:6a:00.0");
+        assert_eq!(address, Some((0, 0x6a, 0)));
+        assert_eq!(parse_pci_address("00000000:6A:00.0"), address);
+        assert_eq!(parse_pci_address("0001:01:1f.0"), Some((1, 1, 0x1f)));
+        for invalid in ["", "card0", "0000:01", "0000:01:00", "0:0:0:0.0"] {
+            assert_eq!(parse_pci_address(invalid), None, "{invalid}");
+        }
     }
 
     #[test]
