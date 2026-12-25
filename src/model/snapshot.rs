@@ -491,13 +491,6 @@ impl SensorLimitKind {
             Self::Critical => "critical",
         }
     }
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Max => "sensors.limit.max",
-            Self::Critical => "sensors.limit.critical",
-        }
-    }
 }
 
 /// One hwmon limit (`tempN_max`/`tempN_crit`) tied to the stable sensor id.
@@ -663,21 +656,6 @@ impl GpuThrottleReason {
             Self::HardwarePowerBrake => "hardware_power_brake",
             Self::DisplayClock => "display_clock",
             Self::Unknown => "unknown",
-        }
-    }
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Idle => "gpu.throttle.idle",
-            Self::ApplicationsClocks => "gpu.throttle.applications_clocks",
-            Self::SoftwarePowerCap => "gpu.throttle.software_power_cap",
-            Self::HardwareSlowdown => "gpu.throttle.hardware_slowdown",
-            Self::SyncBoost => "gpu.throttle.sync_boost",
-            Self::SoftwareThermal => "gpu.throttle.software_thermal",
-            Self::HardwareThermal => "gpu.throttle.hardware_thermal",
-            Self::HardwarePowerBrake => "gpu.throttle.hardware_power_brake",
-            Self::DisplayClock => "gpu.throttle.display_clock",
-            Self::Unknown => "gpu.throttle.unknown",
         }
     }
 }
