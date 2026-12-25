@@ -77,6 +77,8 @@ use trends::TrendsUi;
 
 /// Metrics retained in live history; the per-metric ring is bounded anyway.
 const MAX_TRACKED_METRICS: usize = 512;
+/// Alert events kept for display; the oldest are dropped first.
+const MAX_ALERT_EVENTS: usize = 500;
 /// Conservative background rediscovery interval. Individual udev events are
 /// debounced into this single periodic refresh.
 const INVENTORY_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
@@ -579,13 +581,25 @@ impl HardwareScopeApp {
         // recovery or recording; other instances open the database read-only.
         let profile_lock = ProfileLock::acquire(&profile_lock_path()).ok().flatten();
         let profile_owned = profile_lock.is_some();
-        let mut storage = if profile_owned {
-            Storage::open(&database_path()).ok()
+        let opened = if profile_owned {
+            Storage::open(&database_path())
         } else {
-            Storage::open_read_only(&database_path()).ok()
+            Storage::open_read_only(&database_path())
         };
-        if profile_owned && let Some(storage) = &mut storage {
-            let _ = storage.recover_interrupted_sessions();
+        let mut storage_error = None;
+        let mut storage = match opened {
+            Ok(storage) => Some(storage),
+            Err(error) => {
+                tracing::error!(%error, "local storage is unavailable");
+                storage_error = Some(error.to_string());
+                None
+            }
+        };
+        if profile_owned
+            && let Some(storage) = &mut storage
+            && let Err(error) = storage.recover_interrupted_sessions()
+        {
+            tracing::warn!(%error, "interrupted recordings were not recovered");
         }
         let sessions = storage
             .as_ref()
@@ -604,10 +618,10 @@ impl HardwareScopeApp {
             .iter()
             .filter_map(|row| serde_json::from_str::<BenchmarkResult>(&row.result_json).ok())
             .collect();
-        let status_message = if profile_owned {
-            String::new()
-        } else {
-            t(settings.language, "history.profile_busy").to_string()
+        let status_message = match storage_error {
+            _ if !profile_owned => t(settings.language, "history.profile_busy").to_string(),
+            Some(error) => format!("{} {error}", t(settings.language, "history.unavailable")),
+            None => String::new(),
         };
         let topology = hardwarescope::topology::build(&inventory, &Snapshot::default());
         let mut fleet = FleetUi::new(settings.fleet_database_path.clone());
@@ -1455,10 +1469,12 @@ impl HardwareScopeApp {
         };
         let at_ms = unix_millis();
         if self.incident_store.acknowledge(&id, at_ms) {
-            if let Some(storage) = &self.storage {
-                let _ = storage.update_incident_status(&id, ResolutionStatus::Acknowledged, at_ms);
-            }
-            self.status_message = self.tr("investigation.acknowledged").to_string();
+            self.store_incident_status(
+                &id,
+                ResolutionStatus::Acknowledged,
+                at_ms,
+                "investigation.acknowledged",
+            );
         }
     }
 
@@ -1469,10 +1485,42 @@ impl HardwareScopeApp {
         };
         let at_ms = unix_millis();
         if self.incident_store.resolve(&id, at_ms) {
-            if let Some(storage) = &self.storage {
-                let _ = storage.update_incident_status(&id, ResolutionStatus::Resolved, at_ms);
-            }
-            self.status_message = self.tr("investigation.resolved").to_string();
+            self.store_incident_status(
+                &id,
+                ResolutionStatus::Resolved,
+                at_ms,
+                "investigation.resolved",
+            );
+        }
+    }
+
+    /// Save a status change and report `done` or the reason it was not saved.
+    fn store_incident_status(
+        &mut self,
+        id: &str,
+        status: ResolutionStatus,
+        at_ms: u64,
+        done: &'static str,
+    ) {
+        let saved = match &self.storage {
+            Some(storage) => storage
+                .update_incident_status(id, status, at_ms)
+                .map(|_| ()),
+            None => Ok(()),
+        };
+        self.status_message = match saved {
+            Ok(()) => self.tr(done).to_string(),
+            Err(error) => format!("{} {error}", self.tr("investigation.not_saved")),
+        };
+    }
+
+    /// Save an incident from the background flow. The incident stays visible
+    /// when this fails, and the next event of the incident saves it again.
+    fn save_incident(&self, incident: &hardwarescope::incident::Incident) {
+        if let Some(storage) = &self.storage
+            && let Err(error) = storage.save_incident(incident)
+        {
+            tracing::warn!(incident = %incident.id, %error, "incident was not saved");
         }
     }
 
@@ -1554,10 +1602,8 @@ impl HardwareScopeApp {
                 incident.add_diagnosis(diagnosis);
             }
         }
-        if let Some(storage) = &self.storage
-            && let Some(incident) = self.incident_store.get(&id)
-        {
-            let _ = storage.save_incident(incident);
+        if let Some(incident) = self.incident_store.get(&id) {
+            self.save_incident(incident);
         }
         let message = format!(
             "{}: {} · {}: {}",
@@ -2110,7 +2156,9 @@ impl HardwareScopeApp {
                 first_incident = Some(incident.id.clone());
             }
             if let Some(storage) = &self.storage {
-                let _ = storage.save_incident(&incident);
+                storage
+                    .save_incident(&incident)
+                    .map_err(|error| error.to_string())?;
             }
             self.incident_store.restore(incident);
         }
@@ -2326,6 +2374,8 @@ impl HardwareScopeApp {
             self.ingest_incident_event(hardwarescope::incident::IncidentEvent::from_alert(event));
         }
         self.alert_events.extend(events.iter().cloned());
+        let excess = self.alert_events.len().saturating_sub(MAX_ALERT_EVENTS);
+        self.alert_events.drain(..excess);
 
         // Evidence-based diagnostics over the same coherent snapshot.
         let smart_values: Vec<SmartData> = self.smart.values().cloned().collect();
@@ -2516,10 +2566,8 @@ impl HardwareScopeApp {
 
     fn ingest_incident_event(&mut self, event: hardwarescope::incident::IncidentEvent) {
         let change = self.incident_store.ingest(event);
-        if let Some(incident) = self.incident_store.get(&change.incident_id)
-            && let Some(storage) = &self.storage
-        {
-            let _ = storage.save_incident(incident);
+        if let Some(incident) = self.incident_store.get(&change.incident_id) {
+            self.save_incident(incident);
         }
     }
 
@@ -3805,8 +3853,11 @@ impl HardwareScopeApp {
         }
         self.session_delete_armed = None;
         if self.settings.export_directory.is_some() {
-            self.delete_after_export = Some(session_id);
-            self.export_session(session_id, ReportFormat::Csv);
+            // Another export may be running; its success must not delete this
+            // recording.
+            if self.export_session(session_id, ReportFormat::Csv) {
+                self.delete_after_export = Some(session_id);
+            }
         } else {
             self.delete_session(session_id);
         }
@@ -3837,14 +3888,14 @@ impl HardwareScopeApp {
         }
     }
 
-    pub(crate) fn export_session(&mut self, session_id: i64, format: ReportFormat) {
-        if self.export_handle.is_some() {
-            self.status_message = self.tr("history.export_in_progress").to_string();
-            return;
+    /// Export one recording in the background. Returns whether it started.
+    pub(crate) fn export_session(&mut self, session_id: i64, format: ReportFormat) -> bool {
+        if self.background_busy() {
+            return false;
         }
         let Some(path) = self.settings.export_directory.clone() else {
             self.status_message = self.tr("destination.required").to_string();
-            return;
+            return false;
         };
         let database = self.database_path.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -3878,6 +3929,7 @@ impl HardwareScopeApp {
         self.export_cancel = Some(cancel);
         self.export_handle = handle;
         self.status_message = self.tr("history.exporting").to_string();
+        true
     }
 
     fn current_benchmark_environment(&self) -> BenchmarkEnvironment {

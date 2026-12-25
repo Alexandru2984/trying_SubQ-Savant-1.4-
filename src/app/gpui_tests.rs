@@ -1610,6 +1610,37 @@ async fn recording_metadata_can_be_renamed_from_history(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_running_export_never_deletes_another_recording(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("history.sqlite3");
+    let mut storage = Storage::open(&path).unwrap();
+    let id = storage.start_session("Not exported", 1, 1000).unwrap();
+    storage
+        .finish_session(id, hardwarescope::storage::SessionStatus::Completed, 2)
+        .unwrap();
+    let settings = Settings {
+        export_directory: Some(directory.path().join("exports")),
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, cx| {
+        app.storage = Some(storage);
+        app.profile_owned = true;
+        app.database_path = path;
+        // Another recording is being exported.
+        let (sender, receiver) = channel();
+        app.pending_message = Some(receiver);
+        app.export_handle = Some(std::thread::spawn(|| ()));
+        app.request_delete_session(id);
+        app.request_delete_session(id);
+        sender.send("Exported 1 samples to a.csv".into()).unwrap();
+        app.poll(cx);
+        let sessions = app.storage.as_ref().unwrap().sessions().unwrap();
+        assert_eq!(sessions.len(), 1, "{}", app.status_message);
+    });
+}
+
+#[gpui::test]
 async fn deleting_a_recording_exports_first_when_a_destination_is_set(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("db.sqlite3");

@@ -832,6 +832,7 @@
   "investigation.resolve": "Rezolvă",
   "investigation.open": "Deschis",
   "investigation.acknowledged": "Recunoscut",
+  "investigation.not_saved": "Modificarea nu a putut fi salvată:",
   "investigation.resolved": "Rezolvat",
   "investigation.all": "Toate",
   "investigation.investigate": "Investighează",
@@ -1019,6 +1020,7 @@
   "recommendation.stale": "Datele de bază sunt învechite; tratați observația ca incertă și reîmprospătați înainte de a acționa.",
   "recommendation.unavailable": "Datele de bază sunt indisponibile; nu se recomandă nicio acțiune din această observație.",
   "history.storage_unavailable": "Stocarea locală este indisponibilă; înregistrările nu pot fi listate.",
+  "history.unavailable": "Stocarea locală nu este disponibilă:",
   "palette.open_recording": "Deschide configurarea înregistrării",
   "palette.open_benchmarks": "Deschide configurarea benchmark-urilor",
   "palette.reset_sensors": "Resetează statisticile senzorilor"

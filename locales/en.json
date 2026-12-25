@@ -832,6 +832,7 @@
   "investigation.resolve": "Resolve",
   "investigation.open": "Open",
   "investigation.acknowledged": "Acknowledged",
+  "investigation.not_saved": "The change could not be saved:",
   "investigation.resolved": "Resolved",
   "investigation.all": "All",
   "investigation.investigate": "Investigate",
@@ -1019,6 +1020,7 @@
   "recommendation.stale": "The underlying data is stale; treat this observation as uncertain and refresh before acting.",
   "recommendation.unavailable": "The underlying data is unavailable; no action is recommended from this observation.",
   "history.storage_unavailable": "Local storage is unavailable; recordings cannot be listed.",
+  "history.unavailable": "Local storage is unavailable:",
   "palette.open_recording": "Open recording configuration",
   "palette.open_benchmarks": "Open benchmark configuration",
   "palette.reset_sensors": "Reset sensor statistics"
