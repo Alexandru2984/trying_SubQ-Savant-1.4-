@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use crate::model::snapshot::{DiskInfo, DiskKind, DiskSample, FilesystemInfo};
-use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse};
+use crate::platform::linux::sysfs::{list_dir, read_attr, read_parse, read_text};
 
 /// Fixed accounting unit of `/proc/diskstats` sector fields.
 pub const DISKSTATS_SECTOR_BYTES: u64 = 512;
@@ -44,20 +44,25 @@ pub fn parse_diskstats(contents: &str) -> BTreeMap<String, DiskCounters> {
         if fields.len() < 14 {
             continue;
         }
-        let name = fields[2].to_string();
-        let number = |index: usize| fields[index].parse::<u64>().unwrap_or(0);
+        let Ok(counters) = fields[3..14]
+            .iter()
+            .map(|field| field.parse::<u64>())
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            continue;
+        };
         devices.insert(
-            name,
+            fields[2].to_string(),
             DiskCounters {
-                reads_completed: number(3),
-                sectors_read: number(5),
-                ms_reading: number(6),
-                writes_completed: number(7),
-                sectors_written: number(9),
-                ms_writing: number(10),
-                ios_in_progress: number(11),
-                ms_io: number(12),
-                weighted_ms_io: number(13),
+                reads_completed: counters[0],
+                sectors_read: counters[2],
+                ms_reading: counters[3],
+                writes_completed: counters[4],
+                sectors_written: counters[6],
+                ms_writing: counters[7],
+                ios_in_progress: counters[8],
+                ms_io: counters[9],
+                weighted_ms_io: counters[10],
             },
         );
     }
@@ -99,7 +104,16 @@ pub fn rates_between(
     let write_ops = current.writes_completed - previous.writes_completed;
     let busy_ms = current.ms_io - previous.ms_io;
     let operations = read_ops + write_ops;
-    let average_latency_ms = (operations > 0).then_some(busy_ms as f64 / operations as f64);
+    // Time spent by the requests themselves. Device busy time would divide the
+    // latency by the number of requests served in parallel.
+    let request_ms = current
+        .ms_reading
+        .checked_sub(previous.ms_reading)
+        .zip(current.ms_writing.checked_sub(previous.ms_writing))
+        .map(|(reading, writing)| reading + writing);
+    let average_latency_ms = request_ms
+        .filter(|_| operations > 0)
+        .map(|spent| spent as f64 / operations as f64);
     Some(DiskRates {
         read_bytes_per_sec: read_sectors as f64 * DISKSTATS_SECTOR_BYTES as f64 / seconds,
         write_bytes_per_sec: write_sectors as f64 * DISKSTATS_SECTOR_BYTES as f64 / seconds,
@@ -141,36 +155,50 @@ pub fn classify(name: &str) -> DiskKind {
     }
 }
 
-fn transport_for(name: &str, base: &str) -> Option<String> {
-    if name.starts_with("nvme") {
-        return Some("nvme".to_string());
-    }
-    let uevent = read_attr(format!("{base}/device/uevent"))
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let path = read_attr(format!("{base}/device/../../uevent"))
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let haystack = format!("{uevent}\n{path}").to_ascii_lowercase();
-    if haystack.contains("usb") {
-        Some("usb".to_string())
-    } else if haystack.contains("ata") || haystack.contains("sata") || haystack.contains("ahci") {
-        Some("sata".to_string())
-    } else if haystack.contains("virtio") {
-        Some("virtio".to_string())
+/// Transport from the canonical sysfs path of a block device, for example
+/// `/sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host0/.../block/sda`.
+fn transport_from_path(name: &str, path: &str) -> Option<String> {
+    let numbered = |prefix: &str| {
+        path.split('/').any(|part| {
+            part.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        })
+    };
+    let transport = if name.starts_with("nvme") {
+        "nvme"
+    } else if numbered("usb") {
+        "usb"
+    } else if numbered("ata") {
+        "sata"
+    } else if numbered("virtio") {
+        "virtio"
     } else if name.starts_with("sd") {
-        Some("scsi".to_string())
+        "scsi"
     } else {
-        None
+        return None;
+    };
+    Some(transport.to_string())
+}
+
+/// Kernel name of a mounted block device. Device-mapper volumes (LVM, LUKS)
+/// are mounted through `/dev/mapper/<label>`, a link to `/dev/dm-N`.
+fn block_name(device: &str) -> Option<String> {
+    let path = std::path::Path::new(device);
+    if !path.starts_with("/dev") {
+        return None;
     }
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    Some(resolved.file_name()?.to_string_lossy().into_owned())
 }
 
 /// Collect static storage inventory. `mounts` maps a mount-point list to each
 /// block-device basename found in `/proc/mounts`.
 pub fn collect_disks() -> Vec<DiskInfo> {
-    let mounts = read_mounts();
+    let mounts: Vec<(String, String)> = read_mounts()
+        .into_iter()
+        .filter_map(|(device, mount)| Some((block_name(&device)?, mount)))
+        .collect();
     let filesystems = filesystem_capacity();
     let mut disks = Vec::new();
     for name in list_dir("/sys/class/block") {
@@ -179,7 +207,7 @@ pub fn collect_disks() -> Vec<DiskInfo> {
         let size_sectors: Option<u64> = read_parse(format!("{base}/size"));
         let mount_points = mounts
             .iter()
-            .filter(|(device, _)| device.rsplit('/').next().is_some_and(|d| d == name))
+            .filter(|(device, _)| *device == name)
             .map(|(_, mount)| mount.clone())
             .collect::<Vec<_>>();
         let mut fs_infos = Vec::new();
@@ -202,7 +230,9 @@ pub fn collect_disks() -> Vec<DiskInfo> {
             vendor: read_attr(format!("{base}/device/vendor")).ok().flatten(),
             firmware: read_attr(format!("{base}/device/rev")).ok().flatten(),
             size_bytes: size_sectors.map(|sectors| sectors * 512),
-            transport: transport_for(&name, &base),
+            transport: std::fs::canonicalize(&base)
+                .ok()
+                .and_then(|path| transport_from_path(&name, &path.to_string_lossy())),
             logical_block_size: read_parse(format!("{base}/queue/logical_block_size")),
             physical_block_size: read_parse(format!("{base}/queue/physical_block_size")),
             rotational: read_parse::<u64>(format!("{base}/queue/rotational"))
@@ -219,7 +249,7 @@ pub fn collect_disks() -> Vec<DiskInfo> {
 
 /// Read `/proc/mounts` into `(device, mount point)` pairs.
 pub fn read_mounts() -> Vec<(String, String)> {
-    let Ok(contents) = std::fs::read_to_string("/proc/mounts") else {
+    let Ok(contents) = read_text("/proc/mounts") else {
         return Vec::new();
     };
     contents
@@ -404,12 +434,88 @@ mod tests {
         let mut cur = *prev;
         cur.reads_completed += 100;
         cur.writes_completed += 100;
+        cur.ms_reading += 100;
+        cur.ms_writing += 300;
         cur.ms_io += 400;
         let rates = rates_between(prev, &cur, Duration::from_secs(2)).unwrap();
         assert_eq!(rates.read_iops, 50.0);
         assert_eq!(rates.write_iops, 50.0);
         assert_eq!(rates.average_latency_ms, Some(2.0));
         assert_eq!(rates.utilization_percent, 20.0);
+    }
+
+    #[test]
+    fn latency_is_not_hidden_by_parallel_requests() {
+        let current = DiskCounters {
+            reads_completed: 100,
+            ms_reading: 1_000,
+            ms_io: 100,
+            ..Default::default()
+        };
+        let rates = rates_between(&Default::default(), &current, Duration::from_secs(1)).unwrap();
+        assert_eq!(rates.average_latency_ms, Some(10.0));
+        // The kernel keeps these times in 32 bits; a wrap has no valid latency.
+        let wrapped = DiskCounters {
+            reads_completed: 200,
+            ms_reading: 5,
+            ms_io: 200,
+            ..Default::default()
+        };
+        let rates = rates_between(&current, &wrapped, Duration::from_secs(1)).unwrap();
+        assert_eq!(rates.average_latency_ms, None);
+    }
+
+    #[test]
+    fn malformed_counters_are_skipped() {
+        assert!(parse_diskstats("8 0 sda 1 0 x 5 2 0 16 9 0 1 1\n").is_empty());
+    }
+
+    #[test]
+    fn transport_comes_from_the_device_path() {
+        for (name, path, transport) in [
+            (
+                "nvme0n1",
+                "/sys/devices/pci0000:00/nvme/nvme0/nvme0n1",
+                Some("nvme"),
+            ),
+            (
+                "sda",
+                "/sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host0/target0:0:0/0:0:0:0/block/sda",
+                Some("usb"),
+            ),
+            (
+                "sdb",
+                "/sys/devices/pci0000:00/0000:00:17.0/ata1/host1/target1:0:0/1:0:0:0/block/sdb",
+                Some("sata"),
+            ),
+            (
+                "vda",
+                "/sys/devices/pci0000:00/0000:00:05.0/virtio2/block/vda",
+                Some("virtio"),
+            ),
+            (
+                "sdc",
+                "/sys/devices/pci0000:00/0000:01:00.0/host2/block/sdc",
+                Some("scsi"),
+            ),
+            ("loop0", "/sys/devices/virtual/block/loop0", None),
+        ] {
+            assert_eq!(
+                transport_from_path(name, path).as_deref(),
+                transport,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_block_devices_have_a_block_name() {
+        assert_eq!(block_name("tmpfs"), None);
+        assert_eq!(block_name("server:/export/sda"), None);
+        assert_eq!(
+            block_name("/dev/hs-missing0").as_deref(),
+            Some("hs-missing0")
+        );
     }
 
     #[test]

@@ -125,7 +125,9 @@ logical or physical sector size; HardwareScope never substitutes the drive secto
 Rates use monotonic intervals. Counter resets produce unavailable derived fields while
 instantaneous queue depth and lifetime totals remain valid. Utilization is
 `Δ(time_io) / wall_time`, clamped to 100 % because multiple in-flight requests can make
-`time_io` exceed wall time. Average latency is `Δ(time_io) / Δ(completed requests)`.
+`time_io` exceed wall time. Average latency is
+`Δ(time reading + time writing) / Δ(completed requests)`, the time each request took including
+its wait in the queue.
 
 Partitions, device-mapper, MD and loop devices are inventoried but excluded from the activity
 list, so the same I/O is not counted at several layers.
