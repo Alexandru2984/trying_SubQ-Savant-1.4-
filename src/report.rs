@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::metrics::flatten_snapshot;
 use crate::model::devices::SmartData;
 use crate::model::snapshot::{Inventory, Snapshot};
-use crate::model::{Availability, Metric, Unit};
+use crate::model::{Metric, Unit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -786,11 +786,6 @@ pub fn render_report(data: &ReportData, options: &ReportOptions) -> String {
     }
 }
 
-/// Availability of a metric as display text, shared with the UI.
-pub fn availability_text(availability: Availability) -> &'static str {
-    availability.as_str()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,7 +838,7 @@ mod tests {
                 label: "<img src=x onerror=alert(1)>".to_string(),
                 category: SensorCategory::Temperature,
                 unit: Unit::Celsius,
-                availability: Availability::Available,
+                availability: crate::model::Availability::Available,
                 value: Some(42.0),
                 source: "/sys/class/hwmon/hwmon0/temp1_input".to_string(),
                 timestamp_ms: 0,

@@ -693,10 +693,6 @@ pub fn compare_snapshots(
 }
 
 impl SnapshotComparison {
-    pub fn total_changes(&self) -> usize {
-        self.added.len() + self.removed.len() + self.changed.len()
-    }
-
     /// Sanitized plain-text report.
     pub fn to_text(&self, before_name: &str, after_name: &str) -> String {
         let mut output = format!(

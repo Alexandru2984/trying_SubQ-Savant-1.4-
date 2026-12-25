@@ -5,6 +5,3 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
-
-/// The operating system family supported by this build.
-pub const SUPPORTED_PLATFORM: &str = "linux";

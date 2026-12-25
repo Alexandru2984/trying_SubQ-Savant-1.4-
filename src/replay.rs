@@ -201,13 +201,6 @@ impl ReplaySession {
         self.position
     }
 
-    pub fn seek_to_fraction(&mut self, fraction: f32) -> usize {
-        let fraction = fraction.clamp(0.0, 1.0) as f64;
-        let index = ((self.frames.len().saturating_sub(1)) as f64 * fraction).round() as usize;
-        self.position = index.min(self.frames.len().saturating_sub(1));
-        self.position
-    }
-
     /// Next timeline event strictly after the current frame.
     pub fn next_event<'a>(&self, events: &'a [IncidentEvent]) -> Option<&'a IncidentEvent> {
         let now = self.current()?.at_ms;

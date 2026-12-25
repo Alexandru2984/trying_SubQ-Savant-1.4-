@@ -141,10 +141,6 @@ impl MetricHistory {
         &self.stats
     }
 
-    pub fn stats_mut(&mut self) -> &mut Stats {
-        &mut self.stats
-    }
-
     pub fn reset_stats(&mut self) {
         self.stats.reset();
     }

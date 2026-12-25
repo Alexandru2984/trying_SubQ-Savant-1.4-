@@ -63,11 +63,6 @@ impl ObservationSource {
             .find(|source| source.as_str() == value)
     }
 
-    /// Whether values from this source describe real hardware directly.
-    pub fn is_direct_observation(self) -> bool {
-        matches!(self, Self::LocalPhysical | Self::RemoteAgent)
-    }
-
     pub fn is_physical(self) -> bool {
         matches!(self, Self::LocalPhysical | Self::RemoteAgent)
     }

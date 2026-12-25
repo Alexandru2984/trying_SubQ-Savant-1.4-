@@ -1312,11 +1312,6 @@ impl AnomalyMonitor {
         &self.recoveries
     }
 
-    pub fn clear_events(&mut self) {
-        self.events.clear();
-        self.recoveries.clear();
-    }
-
     /// Feed one flattened application metric. Unavailable metrics never become
     /// numeric samples. Cumulative counters are converted to rates first.
     pub fn observe_metric(&mut self, metric: &Metric, now_ms: u64) -> Option<AnomalyMonitorUpdate> {

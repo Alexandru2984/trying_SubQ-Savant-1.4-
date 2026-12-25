@@ -20,10 +20,6 @@ pub mod metrics {
     pub const MEMORY_UTILIZATION: &str = "memory.utilization";
     pub const MEMORY_PRESSURE: &str = "memory.pressure.some";
     pub const FILESYSTEM_USED: &str = "fs.used_percent";
-    pub const STORAGE_UTILIZATION: &str = "disk.utilization";
-    pub const NETWORK_RX: &str = "network.rx_bytes_per_sec";
-    pub const SERVICE_FAILED: &str = "service.failed";
-    pub const CONTAINER_RESTARTS: &str = "container.restarts";
 }
 
 /// Kind of capacity finding.

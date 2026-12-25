@@ -579,6 +579,24 @@ fn forged_requests_cannot_exhaust_a_host_rate_budget() {
 }
 
 #[test]
+fn enrolling_again_replaces_the_host_key() {
+    let harness = Harness::start();
+    let mut old = harness.load_agent("alpha");
+    let token = harness.token();
+    old.enroll(&token).unwrap();
+
+    // The old agent keeps its credential in memory while the host enrolls again.
+    let mut new = harness.load_agent("alpha");
+    let token = harness.token();
+    new.enroll(&token).unwrap();
+    let host = harness.storage.host(new.host_id()).unwrap().unwrap();
+    assert_eq!(host.key_generation, 2);
+
+    assert!(old.maybe_heartbeat().is_err(), "the replaced key must fail");
+    new.maybe_heartbeat().unwrap();
+}
+
+#[test]
 fn enrollment_attempts_are_limited_per_address_across_connections() {
     let harness = Harness::start();
     let agent = harness.load_agent("alpha");

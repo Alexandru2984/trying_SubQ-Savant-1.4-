@@ -123,11 +123,7 @@ pub struct EvidenceDiagnosis {
     pub suggested_observations: Vec<String>,
 }
 
-impl EvidenceDiagnosis {
-    pub fn evidence_count(&self) -> usize {
-        self.supporting.len() + self.contradicting.len() + self.missing.len()
-    }
-}
+impl EvidenceDiagnosis {}
 
 /// Explicit abstention: a prerequisite was missing, so no conclusion is made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

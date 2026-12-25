@@ -456,10 +456,7 @@ pub fn single_event_incident(event: IncidentEvent) -> Incident {
 
 pub const MAX_LOCAL_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_LOCAL_OUTPUT_BYTES: usize = 1024 * 1024;
-pub const MAX_LOCAL_ARGS: usize = 16;
-pub const MAX_LOCAL_ARG_CHARS: usize = 256;
-pub const DEFAULT_LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
-pub const MAX_LOCAL_TIMEOUT: Duration = Duration::from_secs(60);
+pub const LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Bounded, structured context sent to an optional local inference process.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -639,8 +636,6 @@ pub trait LocalInferenceAdapter {
 #[derive(Debug, Clone)]
 pub struct LocalCommandAdapter {
     command: PathBuf,
-    args: Vec<String>,
-    timeout: Duration,
     name: String,
 }
 
@@ -652,33 +647,7 @@ impl LocalCommandAdapter {
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| "local inference".to_string());
-        Ok(Self {
-            command,
-            args: Vec::new(),
-            timeout: DEFAULT_LOCAL_TIMEOUT,
-            name,
-        })
-    }
-
-    pub fn with_arg(mut self, arg: impl Into<String>) -> Result<Self, LocalInferenceError> {
-        if self.args.len() >= MAX_LOCAL_ARGS {
-            return Err(LocalInferenceError::InvalidCommand(
-                "too many arguments".to_string(),
-            ));
-        }
-        let arg = arg.into();
-        if arg.chars().count() > MAX_LOCAL_ARG_CHARS || arg.contains('\0') {
-            return Err(LocalInferenceError::InvalidCommand(
-                "argument is too long or contains NUL".to_string(),
-            ));
-        }
-        self.args.push(arg);
-        Ok(self)
-    }
-
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout.clamp(Duration::from_millis(100), MAX_LOCAL_TIMEOUT);
-        self
+        Ok(Self { command, name })
     }
 
     pub fn command(&self) -> &Path {
@@ -704,7 +673,6 @@ impl LocalInferenceAdapter for LocalCommandAdapter {
         }
         let mut command = Command::new(&self.command);
         command
-            .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -735,7 +703,7 @@ impl LocalInferenceAdapter for LocalCommandAdapter {
             })
         });
 
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + LOCAL_TIMEOUT;
         let mut failure = None;
         let status = loop {
             if cancel.load(Ordering::Relaxed) {
@@ -749,7 +717,7 @@ impl LocalInferenceAdapter for LocalCommandAdapter {
                     if Instant::now() >= deadline {
                         kill_local_child(&mut child);
                         failure = Some(LocalInferenceError::Timeout {
-                            millis: self.timeout.as_millis() as u64,
+                            millis: LOCAL_TIMEOUT.as_millis() as u64,
                         });
                         break None;
                     }

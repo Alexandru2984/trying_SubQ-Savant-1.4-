@@ -96,10 +96,6 @@ impl SamplingEngine {
         }
     }
 
-    pub fn is_paused(&self) -> bool {
-        self.paused
-    }
-
     pub fn set_gpu_policy(&mut self, policy: GpuPollingPolicy) {
         let _ = self.commands.send(SamplingCommand::SetGpuPolicy(policy));
     }

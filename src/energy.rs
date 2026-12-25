@@ -432,11 +432,6 @@ impl Measurement {
         self
     }
 
-    pub fn with_uncertainty(mut self, uncertainty: Uncertainty) -> Self {
-        self.uncertainty = uncertainty;
-        self
-    }
-
     pub fn with_note(mut self, note: impl Into<String>) -> Self {
         self.note = Some(note.into());
         self

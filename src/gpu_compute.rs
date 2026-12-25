@@ -79,12 +79,6 @@ fn is_physical_adapter(info: &wgpu::AdapterInfo) -> bool {
         && !name.contains("lavapipe")
 }
 
-/// Run vector addition on the chosen adapter class, validated against the CPU.
-pub fn vector_add_on(choice: AdapterChoice, size: usize) -> Result<ComputeOutcome, String> {
-    let never = std::sync::atomic::AtomicBool::new(false);
-    vector_add_on_cancellable(choice, size, &never)
-}
-
 /// Cancellable variant used by the benchmark engine.
 pub fn vector_add_on_cancellable(
     choice: AdapterChoice,

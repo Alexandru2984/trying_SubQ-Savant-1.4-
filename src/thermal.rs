@@ -15,8 +15,6 @@ pub const MIN_TREND_SAMPLES: usize = 5;
 pub const SUSTAINED_SAMPLES: usize = 3;
 /// Absolute slope (degrees Celsius per minute) below which a phase is a plateau.
 pub const PLATEAU_SLOPE: f64 = 0.5;
-/// Temperature drop below which a recovery window counts as settled.
-pub const RECOVERY_SETTLED_C: f64 = 0.2;
 
 /// One temperature observation with its workload context.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

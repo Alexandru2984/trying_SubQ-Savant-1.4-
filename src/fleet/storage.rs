@@ -396,34 +396,6 @@ impl FleetStorage {
             .ok_or_else(|| FleetStorageError::HostNotFound(host_id.to_string()))
     }
 
-    /// Update display metadata without changing identity or credentials.
-    pub fn update_host_metadata(
-        &self,
-        host_id: &str,
-        display_name: Option<&str>,
-        description: Option<&str>,
-        group: Option<&str>,
-        tags: Option<&[String]>,
-    ) -> Result<bool, FleetStorageError> {
-        let connection = self.connection();
-        let changed = connection.execute(
-            "UPDATE hosts SET
-                display_name = COALESCE(?2, display_name),
-                description = COALESCE(?3, description),
-                group_name = COALESCE(?4, group_name),
-                tags_json = COALESCE(?5, tags_json)
-             WHERE host_id = ?1",
-            params![
-                host_id,
-                display_name,
-                description,
-                group,
-                tags.map(|tags| serde_json::to_string(tags).unwrap_or_else(|_| "[]".into())),
-            ],
-        )?;
-        Ok(changed > 0)
-    }
-
     /// Load one host.
     pub fn host(&self, host_id: &str) -> Result<Option<HostRow>, FleetStorageError> {
         let connection = self.connection();
@@ -522,28 +494,6 @@ impl FleetStorage {
             )?;
         }
         Ok(changed > 0)
-    }
-
-    /// Rotate a host's key generation. The agent receives the new key over its
-    /// authenticated channel; the old key stops working immediately.
-    pub fn rotate_host_key(&self, host_id: &str) -> Result<Option<u32>, FleetStorageError> {
-        let connection = self.connection();
-        let current: Option<i64> = connection
-            .query_row(
-                "SELECT key_generation FROM hosts WHERE host_id = ?1 AND status != 'revoked'",
-                params![host_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(current) = current else {
-            return Ok(None);
-        };
-        let next = (current as u32).saturating_add(1);
-        connection.execute(
-            "UPDATE hosts SET key_generation = ?2 WHERE host_id = ?1",
-            params![host_id, next],
-        )?;
-        Ok(Some(next))
     }
 
     /// Remove a host and all of its telemetry in one transaction.
@@ -3075,14 +3025,6 @@ mod tests {
         assert_eq!(find(HOST_B).open_alerts, 0);
         assert_eq!(find(HOST_B).containers, 0);
         assert_eq!(find(HOST_B).failed_services, 0);
-    }
-
-    #[test]
-    fn key_rotation_invalidates_the_previous_generation() {
-        let storage = FleetStorage::in_memory().unwrap();
-        add_host(&storage, HOST_A, "alpha");
-        assert_eq!(storage.rotate_host_key(HOST_A).unwrap(), Some(2));
-        assert_eq!(storage.host(HOST_A).unwrap().unwrap().key_generation, 2);
     }
 
     fn heartbeat(storage: &FleetStorage, instance: &str, boot: &str) -> bool {

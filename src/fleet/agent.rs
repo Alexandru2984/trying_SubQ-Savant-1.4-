@@ -5,7 +5,6 @@
 //! can only submit telemetry, inventory, heartbeats and status to a collector.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -1514,11 +1513,6 @@ pub fn process_rss_bytes() -> Option<u64> {
         }
     }
     None
-}
-
-/// Path of the default agent configuration in a data directory.
-pub fn default_config_path(directory: &std::path::Path) -> PathBuf {
-    directory.join("agent.json")
 }
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);

@@ -212,12 +212,7 @@ pub struct TopologyEdge {
     pub observed_at_ms: u64,
 }
 
-impl TopologyEdge {
-    /// True only for an explicitly reported relationship.
-    pub fn is_confirmed(&self) -> bool {
-        self.certainty == EdgeCertainty::Observed
-    }
-}
+impl TopologyEdge {}
 
 fn relation_provenance(relation: TopologyRelation) -> &'static str {
     match relation {

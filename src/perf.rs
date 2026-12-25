@@ -123,10 +123,6 @@ pub struct PerformanceComparison {
 }
 
 impl PerformanceComparison {
-    pub fn attach_telemetry(&mut self, summaries: Vec<TelemetryWindowSummary>) {
-        self.telemetry = summaries;
-    }
-
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }

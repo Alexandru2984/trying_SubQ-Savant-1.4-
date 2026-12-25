@@ -21,7 +21,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::evidence::CapabilityState;
 use crate::model::availability::Availability;
 use crate::model::snapshot::{Inventory, Snapshot};
 use crate::topology::HardwareCapability;
@@ -347,14 +346,6 @@ impl ConfigurationSnapshot {
 
     pub fn component(&self, id: &str) -> Option<&Component> {
         self.components.iter().find(|component| component.id == id)
-    }
-
-    /// State of a subsystem in this snapshot, if a capability reported it.
-    pub fn capability_state(&self, subsystem: &str) -> Option<CapabilityState> {
-        self.capabilities
-            .iter()
-            .find(|capability| capability.subsystem.eq_ignore_ascii_case(subsystem))
-            .map(|capability| capability.state)
     }
 }
 
