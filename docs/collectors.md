@@ -252,6 +252,12 @@ policy, NVML is not initialized or queried unless the GPU is already `active`. T
 explicitly select **aggressive** polling in Settings. Runtime power management is never
 disabled or modified.
 
+NVML queries also keep an awake GPU from suspending. Under the conservative policy, sampling
+therefore stops after ten seconds without utilization, the NVML session is closed for 45
+seconds and the readings are reported as temporarily unavailable. When the GPU suspends, it
+is read again as soon as something else wakes it. When it stays awake anyway, for example
+because it drives a display, readings resume and the next pause is tried after 15 minutes.
+
 NVML is initialized lazily and only if the policy permits. Missing libraries produce
 unavailable metrics, never a crash.
 

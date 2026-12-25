@@ -10,7 +10,9 @@
 //! No vendor driver is installed, no kernel module is loaded and no GPU
 //! control interface is used.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use nvml_wrapper::Nvml;
 use nvml_wrapper::bitmasks::device::ThrottleReasons;
@@ -439,42 +441,102 @@ fn pstate_label(raw: &str) -> String {
     }
 }
 
-fn sample_nvidia(nvml: &Nvml, card: &DrmCard, policy: GpuPollingPolicy) -> GpuSample {
+/// Sample of an NVIDIA GPU that was deliberately not queried.
+fn skipped_nvidia(card: &DrmCard, reason: &str) -> GpuSample {
+    let availability = crate::model::Availability::TemporarilyUnavailable;
+    GpuSample {
+        id: format!("pci:{}", card.pci_address),
+        source: format!("nvml (skipped: {reason})"),
+        engine_utilization: GpuEngineUtilization::unavailable(availability, "nvml"),
+        throttle: GpuThrottleState::unavailable(availability, "nvml"),
+        power_limits: GpuPowerLimits {
+            availability,
+            source: "nvml".to_string(),
+            ..GpuPowerLimits::default()
+        },
+        thermal_limits: GpuThermalLimits {
+            availability,
+            source: "nvml".to_string(),
+            ..GpuThermalLimits::default()
+        },
+        ecc: GpuEccState::unavailable(availability, "nvml"),
+        ..Default::default()
+    }
+}
+
+/// Lets an idle NVIDIA GPU suspend. Every NVML query restarts the idle timer
+/// of the driver, so continuous sampling would keep a GPU awake for as long
+/// as the application runs.
+#[derive(Debug, Default)]
+struct IdlePause {
+    idle_since: Option<Instant>,
+    paused_since: Option<Instant>,
+    /// Last pause that did not lead to a suspended GPU: something else, such
+    /// as a display, keeps it awake and pausing would only hide readings.
+    failed_at: Option<Instant>,
+}
+
+impl IdlePause {
+    const IDLE_BEFORE_PAUSE: Duration = Duration::from_secs(10);
+    /// Longer than the time the driver needs to suspend an idle GPU.
+    const PAUSE: Duration = Duration::from_secs(45);
+    const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(15 * 60);
+
+    /// Whether an awake GPU may be queried now.
+    fn may_query(&mut self, now: Instant) -> bool {
+        let Some(paused) = self.paused_since else {
+            return true;
+        };
+        if now.duration_since(paused) < Self::PAUSE {
+            return false;
+        }
+        *self = Self {
+            failed_at: Some(now),
+            ..Self::default()
+        };
+        true
+    }
+
+    /// Record a reading. Returns whether a pause starts now.
+    fn observe(&mut self, busy: bool, now: Instant) -> bool {
+        if busy {
+            *self = Self::default();
+            return false;
+        }
+        let idle_since = *self.idle_since.get_or_insert(now);
+        let retry = self
+            .failed_at
+            .is_none_or(|failed| now.duration_since(failed) >= Self::RETRY_AFTER_FAILURE);
+        if retry && now.duration_since(idle_since) >= Self::IDLE_BEFORE_PAUSE {
+            self.paused_since = Some(now);
+            return true;
+        }
+        false
+    }
+
+    /// The GPU is suspended: query it again as soon as something wakes it.
+    fn suspended(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn is_busy(sample: &GpuSample) -> bool {
+    [
+        sample.utilization_percent,
+        sample.engine_utilization.encoder_percent,
+        sample.engine_utilization.decoder_percent,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|percent| percent > 0.0)
+}
+
+fn sample_nvidia(nvml: &Nvml, card: &DrmCard) -> GpuSample {
     let mut sample = GpuSample {
         id: format!("pci:{}", card.pci_address),
         source: "nvml".to_string(),
         ..Default::default()
     };
-    let status = runtime_status(&card.pci_address);
-    let awake = matches!(status.as_deref(), Some("active"));
-    if policy == GpuPollingPolicy::Conservative && !awake {
-        sample.source = format!(
-            "nvml (skipped: GPU runtime status {})",
-            status.as_deref().unwrap_or("unknown")
-        );
-        sample.engine_utilization = GpuEngineUtilization::unavailable(
-            crate::model::Availability::TemporarilyUnavailable,
-            "nvml",
-        );
-        sample.throttle = GpuThrottleState::unavailable(
-            crate::model::Availability::TemporarilyUnavailable,
-            "nvml",
-        );
-        sample.power_limits = GpuPowerLimits {
-            availability: crate::model::Availability::TemporarilyUnavailable,
-            source: "nvml".to_string(),
-            ..GpuPowerLimits::default()
-        };
-        sample.thermal_limits = GpuThermalLimits {
-            availability: crate::model::Availability::TemporarilyUnavailable,
-            source: "nvml".to_string(),
-            ..GpuThermalLimits::default()
-        };
-        sample.ecc =
-            GpuEccState::unavailable(crate::model::Availability::TemporarilyUnavailable, "nvml");
-        return sample;
-    }
-
     let Ok(count) = nvml.device_count() else {
         return sample;
     };
@@ -599,6 +661,8 @@ pub struct GpuCollector {
     cards: Vec<DrmCard>,
     nvml: Option<Nvml>,
     nvml_attempted: bool,
+    /// Idle pauses by PCI address.
+    pauses: HashMap<String, IdlePause>,
     samples_since_discovery: u32,
 }
 
@@ -609,6 +673,7 @@ impl GpuCollector {
             cards: list_drm_cards(),
             nvml: None,
             nvml_attempted: false,
+            pauses: HashMap::new(),
             samples_since_discovery: 0,
         }
     }
@@ -634,6 +699,35 @@ impl GpuCollector {
         self.nvml.as_ref()
     }
 
+    fn sample_nvidia_card(&mut self, card: &DrmCard, now: Instant) -> GpuSample {
+        let conservative = self.policy == GpuPollingPolicy::Conservative;
+        if conservative {
+            let status = runtime_status(&card.pci_address);
+            let pause = self.pauses.entry(card.pci_address.clone()).or_default();
+            if status.as_deref() != Some("active") {
+                pause.suspended();
+                let status = status.as_deref().unwrap_or("unknown");
+                return skipped_nvidia(card, &format!("GPU runtime status {status}"));
+            }
+            if !pause.may_query(now) {
+                return skipped_nvidia(card, "letting the idle GPU suspend");
+            }
+        }
+        let Some(nvml) = self.ensure_nvml() else {
+            return skipped_nvidia(card, "NVML is not available");
+        };
+        let sample = sample_nvidia(nvml, card);
+        if conservative
+            && let Some(pause) = self.pauses.get_mut(&card.pci_address)
+            && pause.observe(is_busy(&sample), now)
+        {
+            // An open NVML session also counts as a user of the GPU.
+            self.nvml = None;
+            self.nvml_attempted = false;
+        }
+        sample
+    }
+
     pub fn sample(&mut self, timestamp_ms: u64) -> Vec<GpuSample> {
         // External graphics adapters can appear or disappear at runtime.
         self.samples_since_discovery += 1;
@@ -643,49 +737,11 @@ impl GpuCollector {
         }
         let mut samples = Vec::new();
         let cards = self.cards.clone();
-        let policy = self.policy;
         for card in &cards {
             let vendor = vendor_from_id(card.vendor_id);
             match vendor {
                 GpuVendor::Nvidia => {
-                    // Only touch NVML if the card exists and the policy allows it.
-                    let status = runtime_status(&card.pci_address);
-                    let may_query = policy == GpuPollingPolicy::Aggressive
-                        || matches!(status.as_deref(), Some("active"));
-                    if may_query && let Some(nvml) = self.ensure_nvml() {
-                        samples.push(sample_nvidia(nvml, card, policy));
-                        continue;
-                    }
-                    samples.push(GpuSample {
-                        id: format!("pci:{}", card.pci_address),
-                        source: format!(
-                            "nvml (skipped: GPU runtime status {})",
-                            status.as_deref().unwrap_or("unknown")
-                        ),
-                        engine_utilization: GpuEngineUtilization::unavailable(
-                            crate::model::Availability::TemporarilyUnavailable,
-                            "nvml",
-                        ),
-                        throttle: GpuThrottleState::unavailable(
-                            crate::model::Availability::TemporarilyUnavailable,
-                            "nvml",
-                        ),
-                        power_limits: GpuPowerLimits {
-                            availability: crate::model::Availability::TemporarilyUnavailable,
-                            source: "nvml".to_string(),
-                            ..GpuPowerLimits::default()
-                        },
-                        thermal_limits: GpuThermalLimits {
-                            availability: crate::model::Availability::TemporarilyUnavailable,
-                            source: "nvml".to_string(),
-                            ..GpuThermalLimits::default()
-                        },
-                        ecc: GpuEccState::unavailable(
-                            crate::model::Availability::TemporarilyUnavailable,
-                            "nvml",
-                        ),
-                        ..Default::default()
-                    });
+                    samples.push(self.sample_nvidia_card(card, Instant::now()));
                 }
                 _ => samples.push(sample_drm_card(card, timestamp_ms)),
             }
@@ -698,6 +754,47 @@ impl GpuCollector {
 mod tests {
     use super::*;
     use crate::model::{Availability, Unit};
+
+    #[test]
+    fn an_idle_gpu_gets_time_to_suspend() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut pause = IdlePause::default();
+        assert!(!pause.observe(false, at(0)));
+        assert!(!pause.observe(false, at(9)));
+        assert!(pause.observe(false, at(10)), "idle long enough");
+        assert!(!pause.may_query(at(11)));
+        assert!(!pause.may_query(at(54)));
+        // It suspended and was woken again: readings resume immediately.
+        pause.suspended();
+        assert!(pause.may_query(at(55)));
+        assert!(!pause.observe(false, at(55)));
+    }
+
+    #[test]
+    fn a_busy_gpu_is_never_paused() {
+        let start = Instant::now();
+        let mut pause = IdlePause::default();
+        for second in 0..60 {
+            let now = start + Duration::from_secs(second);
+            assert!(pause.may_query(now));
+            // Activity every five seconds restarts the idle time.
+            assert!(!pause.observe(second % 5 == 0, now));
+        }
+    }
+
+    #[test]
+    fn a_gpu_kept_awake_by_others_is_read_again() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut pause = IdlePause::default();
+        pause.observe(false, at(0));
+        assert!(pause.observe(false, at(10)));
+        assert!(pause.may_query(at(55)), "the pause did not help");
+        assert!(!pause.observe(false, at(55)));
+        assert!(!pause.observe(false, at(300)), "no gaps for a while");
+        assert!(pause.observe(false, at(55 + 15 * 60)));
+    }
 
     #[test]
     fn vendor_ids() {
