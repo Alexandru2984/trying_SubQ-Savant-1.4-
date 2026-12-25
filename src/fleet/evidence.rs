@@ -306,7 +306,7 @@ impl InfrastructureEvidence {
         hosts.sort_by(|left, right| left.host_id.cmp(&right.host_id));
         let provenance = Provenance {
             collector_version: crate::VERSION.to_string(),
-            schema_version: super::FLEET_SCHEMA_VERSION,
+            schema_version: super::storage::SCHEMA_VERSION,
             exported_at_ms,
             from_ms: options.from_ms,
             to_ms: options.to_ms,

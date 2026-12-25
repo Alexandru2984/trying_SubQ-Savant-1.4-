@@ -35,6 +35,3 @@ pub mod systemd;
 pub mod transport;
 
 pub use protocol::PROTOCOL_VERSION;
-
-/// Version of the multi-host database schema owned by the collector.
-pub const FLEET_SCHEMA_VERSION: u32 = 2;
