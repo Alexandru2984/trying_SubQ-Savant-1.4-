@@ -152,12 +152,34 @@ Full suite: `passed=975 failed=0 ignored=2`.
 - Run `50862052457` for `3610602`: completed with conclusion `success`.
 - Runs `50859191541` (`5380dd9`) and `50855732441` (`d856beb`) also succeeded.
 
+## Audit of the 1.2.0 branch
+
+- Scope: fleet layer, storage, collectors, exports, redaction, desktop state and
+  interface text. The fixes and the upgrade notes are listed in `CHANGELOG.md`.
+- Gate on the audited code: 1059 tests passed, 0 failed, 2 ignored; Clippy clean
+  for all targets, for the headless binaries and with `gpu-compute`; rustdoc
+  clean with `-D warnings`; release build and headless smoke runs passed.
+- Checked on a physical machine (AMD CPU and GPU, NVIDIA discrete GPU): NVML
+  telemetry matches its PCI device. With the desktop application running, the
+  NVIDIA GPU suspended after about 20 seconds; before the change it stayed
+  awake for the whole run.
+- The desktop application was started on a virtual display with software
+  rendering. Only the Overview page was inspected visually.
+- Not verified on hardware: Intel throttle counters, removable FAT and exFAT
+  media, a fleet of several physical hosts.
+
+Open points:
+
+- Docker statistics are read one container at a time inside the agent loop.
+- A webhook notification that failed or was rate limited is not sent again.
+- Names of built-in workspaces, timeline entries and exported documents are not
+  localized.
+
 ## Next actionable step
 
-Phase C: connect real read-only power/energy sources to `Measurement`
-(RAPL/powercap CPU, battery power/energy, GPU power where reported), persist
-bounded energy observations with an additive migration, and build
-longitudinal battery capacity/charge windows with deterministic tests.
+Phases H and I of `docs/milestone-1.2.0.md`: correlate energy and thermal
+measurements with stored incidents and evidence bundles, and repeat the
+performance and endurance measurements on the audited code.
 
 ## CI
 

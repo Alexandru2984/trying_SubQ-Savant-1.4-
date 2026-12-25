@@ -9,6 +9,59 @@ database uses an independent schema version.
 Development on `development/1.2.0`, created from the verified
 `development/1.1.0` baseline. This is a development version, not a release.
 
+### Upgrade notes
+
+- The collector applies `retention_days` and its storage limits. Older telemetry
+  is deleted after the upgrade. `fleet.db` migrates to schema version 4.
+- `master.key`, `credential.json` and other private files with permissions wider
+  than `0600` are refused, and an incomplete PKI directory is an error.
+- A benchmark grant is spent before the run starts. A cancelled or failed run
+  needs a new grant. `benchmark init-key` does not overwrite an existing key.
+- `disk.latency_ms` is the average time of a request, no longer busy time per
+  request, so values are higher. Review alert thresholds that use it.
+- `enrollment_token_ttl_ms` is the default token lifetime, and the documented
+  limits for snapshots, profiles and hypotheses are enforced.
+- Identity-conflict flags of the previous detection are reset.
+- Mount labels under `/media` and `/run/media` leave the agent redacted.
+
+### Fixed
+
+- Telemetry delivery: a full spool no longer drops the newest batch, a rejected
+  batch no longer blocks the queue, and the quarantine is bounded.
+- Collector: requests with a wrong signature can no longer lock out a host or
+  bypass the rate limit, slow connections are closed, and storage errors are
+  reported to the agent instead of being acknowledged.
+- Alerts are evaluated per device, survive a restart and follow rule changes.
+- Cloned agents are detected without flagging restarted agents.
+- A truncated Docker reply and a short SMBIOS record no longer cause a panic.
+- NVIDIA telemetry was never shown because NVML and sysfs write PCI addresses
+  differently. An idle GPU is no longer kept awake by sampling.
+- Thermal throttle counters were never read, and CPU idle residency was wrong.
+- Disk transport is detected for USB and SATA, and `/dev/mapper` mounts belong to
+  their device.
+- Batteries of wireless peripherals are not reported as system batteries.
+- Kernel text with invalid UTF-8 and malformed counters no longer hides data.
+- Personal paths and addresses are redacted inside text, including IPv6.
+- Exports work on filesystems without hard links, such as FAT and exFAT.
+- "Export, then delete" could delete a recording that had not been exported when
+  another export was running or an export worker was lost.
+- Navigation icons were never drawn.
+- Interface text that bypassed localization or had no translation. Names of
+  built-in workspaces, timeline entries and exported documents stay in English.
+- A metric without a value is never marked as available.
+- Errors while opening the history, saving incidents or storing heartbeats are
+  shown or logged.
+
+### Changed
+
+- Recordings store power and energy measurements once per minute. These feed the
+  Energy, Thermal and Battery panels, which had no source of data before.
+- File reads are bounded and private files are written atomically
+  (`src/file_io.rs`). Webhooks, service checks and Docker share one HTTP client
+  (`src/fleet/net.rs`). The history workspaces share one background query
+  (`src/app/query.rs`).
+- Unused code and translations were removed.
+
 ### Added
 
 - Efficiency analysis (`src/efficiency.rs`): performance per watt, joules per operation, operations per joule and idle baselines with explicit missing prerequisites.

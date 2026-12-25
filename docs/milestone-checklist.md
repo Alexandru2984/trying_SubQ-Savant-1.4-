@@ -1,7 +1,10 @@
 # Milestone checklist
 
-Current milestone: **HardwareScope 1.0.0-rc.1** (production readiness and
-reliability engineering).
+Current development: **1.2.0-dev** on `development/1.2.0`. Its phases are in
+`docs/milestone-1.2.0.md` and its state is in `docs/checkpoint.md`.
+
+This page records the gates of **HardwareScope 1.0.0-rc.1** (production
+readiness and reliability engineering), with the test counts of that release.
 Baseline: verified 0.10.0 at `c096c20` (828 tests).
 
 ## Project state
