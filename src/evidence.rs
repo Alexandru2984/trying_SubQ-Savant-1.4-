@@ -555,12 +555,8 @@ impl DiagnosticEvidence {
         for limitation in &self.limitations {
             validate_text("diagnostic limitation", limitation)?;
         }
-        if let Some(energy) = &self.energy
-            && energy.domains.len() > 64
-        {
-            return Err(EvidenceError::Invalid(
-                "too many energy domains in the diagnostic section".into(),
-            ));
+        if let Some(energy) = &self.energy {
+            validate_energy(energy)?;
         }
         Ok(())
     }
@@ -662,6 +658,20 @@ impl FirmwareEvidence {
                 return Err(EvidenceError::Invalid(
                     "firmware import digest is invalid".into(),
                 ));
+            }
+        }
+        for revision in &self.revisions {
+            validate_text("firmware revision", &revision.platform_identity)?;
+            validate_text("firmware revision", &revision.revision_label)?;
+            if let Some(previous) = &revision.previous_revision {
+                validate_text("firmware revision", previous)?;
+            }
+        }
+        for row in &self.discrepancies {
+            validate_text("firmware discrepancy", &row.field)?;
+            validate_text("firmware discrepancy", &row.explanation)?;
+            for value in [&row.local, &row.imported].into_iter().flatten() {
+                validate_text("firmware discrepancy", value)?;
             }
         }
         for limitation in &self.limitations {
@@ -1066,6 +1076,29 @@ fn sanitize_text(text: &str, privacy: BundlePrivacy) -> String {
         value = crate::report::redact_identifiers(&value);
     }
     value
+}
+
+fn validate_energy(energy: &crate::energy_profile::EnergyProfileSet) -> Result<(), EvidenceError> {
+    if energy.domains.len() > 64 {
+        return Err(EvidenceError::Invalid(
+            "too many energy domains in the diagnostic section".into(),
+        ));
+    }
+    for domain in &energy.domains {
+        for text in domain
+            .domain
+            .identity
+            .iter()
+            .chain(&domain.sources)
+            .chain(&domain.limitations)
+        {
+            validate_text("energy domain", text)?;
+        }
+    }
+    for note in &energy.notes {
+        validate_text("energy note", note)?;
+    }
+    Ok(())
 }
 
 fn validate_text(field: &str, text: &str) -> Result<(), EvidenceError> {
@@ -1803,11 +1836,11 @@ impl EvidenceBundle {
             }
             for row in &firmware.discrepancies {
                 rows.push_str(&format!(
-                    "<p>{} · {} · {:?} / {:?}</p>",
+                    "<p>{} · {} · {} / {}</p>",
                     escape_html(&row.field),
                     escape_html(row.class.as_str()),
-                    row.local,
-                    row.imported
+                    escape_html(row.local.as_deref().unwrap_or("-")),
+                    escape_html(row.imported.as_deref().unwrap_or("-"))
                 ));
             }
             rows.push_str("</section>");
@@ -2516,6 +2549,53 @@ mod tests {
         assert!(!html.contains("<script>alert"));
         let csv = bundle.render_csv();
         assert!(csv.contains("'=HYPERLINK"));
+    }
+
+    #[test]
+    fn imported_firmware_text_cannot_inject_html_or_control_characters() {
+        const SCRIPT: &str = "<script>alert(1)</script>";
+        let discrepancy = crate::firmware::DiscrepancyRow {
+            field: SCRIPT.into(),
+            local: Some(SCRIPT.into()),
+            imported: Some(SCRIPT.into()),
+            class: crate::firmware::DiscrepancyClass::Different,
+            explanation: SCRIPT.into(),
+        };
+        let bundle = EvidenceBundle::new(
+            EvidencePayload {
+                firmware: Some(FirmwareEvidence {
+                    discrepancies: vec![discrepancy],
+                    ..FirmwareEvidence::default()
+                }),
+                ..EvidencePayload::default()
+            },
+            0,
+            "1.2.0",
+            BundlePrivacy::default(),
+        )
+        .unwrap();
+        let html = bundle.render_html();
+        assert!(html.contains("&lt;script&gt;"));
+        assert!(!html.contains("<script>"), "{html}");
+
+        let escape = "\u{1b}[2J".to_string();
+        let mut firmware = bundle.payload.firmware.clone().unwrap();
+        firmware.validate().unwrap();
+        firmware.discrepancies[0].imported = Some(escape.clone());
+        assert!(firmware.validate().is_err());
+        firmware.discrepancies.clear();
+        firmware.revisions.push(crate::firmware::FirmwareRevision {
+            id: 1,
+            platform_identity: "board".into(),
+            revision_label: escape,
+            first_observed_ms: 0,
+            last_observed_ms: 0,
+            observation_count: 1,
+            previous_revision: None,
+            transition_uncertain_start_ms: None,
+            transition_uncertain_end_ms: None,
+        });
+        assert!(firmware.validate().is_err());
     }
 
     #[test]

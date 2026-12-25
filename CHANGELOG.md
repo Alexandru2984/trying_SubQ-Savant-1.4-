@@ -54,6 +54,8 @@ Development on `development/1.2.0`, created from the verified
 - Timeline entries and the names of the initial workspaces follow the language.
 - Correlations were shown as internal text keys instead of a description.
 - The CPU temperature in a thermal correlation was shown as a percentage.
+- Security: a manipulated evidence bundle could add a script to the HTML report
+  through its firmware discrepancies, and control characters to the text report.
 - Interface text that bypassed localization or had no translation. Names of
   built-in workspaces, timeline entries and exported documents stay in English.
 - A metric without a value is never marked as available.
