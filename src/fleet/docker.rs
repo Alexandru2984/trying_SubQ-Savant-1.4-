@@ -244,12 +244,14 @@ pub fn apply_stats(observation: &mut ContainerObservation, stats: &Value) {
         .and_then(|value| value.get("usage"))
         .and_then(Value::as_u64)
         .map(|usage| {
-            let cache = memory
-                .and_then(|value| value.get("stats"))
-                .and_then(|value| value.get("cache"))
-                .and_then(Value::as_u64)
+            // Usage includes reclaimable page cache. Like the Docker CLI,
+            // subtract the inactive file pages (cgroup v1, then v2 name).
+            let stats = memory.and_then(|value| value.get("stats"));
+            let reclaimable = ["total_inactive_file", "inactive_file", "cache"]
+                .iter()
+                .find_map(|name| stats?.get(name)?.as_u64())
                 .unwrap_or(0);
-            usage.saturating_sub(cache)
+            usage.saturating_sub(reclaimable)
         });
     observation.memory_limit_bytes = memory
         .and_then(|value| value.get("limit"))
@@ -356,9 +358,9 @@ fn dechunk(body: &[u8]) -> Result<Vec<u8>, DockerError> {
     let mut output = Vec::new();
     let mut position = 0usize;
     loop {
-        let line_end = body[position..]
-            .windows(2)
-            .position(|window| window == b"\r\n")
+        let line_end = body
+            .get(position..)
+            .and_then(|rest| rest.windows(2).position(|window| window == b"\r\n"))
             .ok_or_else(|| DockerError::Malformed("truncated chunk header".into()))?
             + position;
         let size_text = String::from_utf8_lossy(&body[position..line_end]);
@@ -368,10 +370,11 @@ fn dechunk(body: &[u8]) -> Result<Vec<u8>, DockerError> {
         if size == 0 {
             return Ok(output);
         }
-        if position + size > body.len() {
-            return Err(DockerError::Malformed("truncated chunk body".into()));
-        }
-        output.extend_from_slice(&body[position..position + size]);
+        let chunk = position
+            .checked_add(size)
+            .and_then(|end| body.get(position..end))
+            .ok_or_else(|| DockerError::Malformed("truncated chunk body".into()))?;
+        output.extend_from_slice(chunk);
         position += size + 2;
     }
 }
@@ -449,6 +452,45 @@ mod tests {
     fn chunked_responses_are_decoded() {
         let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n";
         assert_eq!(parse_http_response(response).unwrap(), b"wikipedia");
+    }
+
+    #[test]
+    fn truncated_chunked_responses_are_errors_not_panics() {
+        for body in ["3\r\nabc", "3\r\nab", "ffffffffffffffff\r\nabc", "3", ""] {
+            let response = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{body}");
+            assert!(
+                matches!(
+                    parse_http_response(response.as_bytes()),
+                    Err(DockerError::Malformed(_))
+                ),
+                "{body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reclaimable_page_cache_is_not_container_memory() {
+        for (stats, expected) in [
+            // cgroup v2
+            (json!({"inactive_file": 300, "file": 500}), 700),
+            // cgroup v1: hierarchical total wins over the local values
+            (
+                json!({"total_inactive_file": 400, "inactive_file": 1, "cache": 600}),
+                600,
+            ),
+            (json!({}), 1000),
+        ] {
+            let mut observation = parse_container(
+                &json!({"Id":"aa","Names":["/x"],"Image":"i","State":"running"}),
+                "aa",
+            )
+            .unwrap();
+            apply_stats(
+                &mut observation,
+                &json!({"memory_stats": {"usage": 1000, "stats": stats}}),
+            );
+            assert_eq!(observation.memory_bytes, Some(expected), "{stats}");
+        }
     }
 
     #[test]
