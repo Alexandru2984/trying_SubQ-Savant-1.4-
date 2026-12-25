@@ -7,7 +7,6 @@
 
 use std::fs;
 use std::io::BufReader;
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +17,10 @@ use rustls::{
 };
 
 use super::identity::write_private;
+use super::net::{self, DeadlineStream};
+
+/// Longest time one agent connection may take, whatever its transfer rate.
+pub const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
@@ -55,6 +58,17 @@ impl PkiPaths {
         }
     }
 
+    fn any_existing(&self) -> Option<&Path> {
+        [
+            &self.ca_certificate,
+            &self.server_certificate,
+            &self.server_key,
+        ]
+        .into_iter()
+        .find(|path| path.exists())
+        .map(PathBuf::as_path)
+    }
+
     pub fn all_exist(&self) -> bool {
         self.ca_certificate.exists() && self.server_certificate.exists() && self.server_key.exists()
     }
@@ -63,10 +77,18 @@ impl PkiPaths {
 /// Generate a collector CA and a server certificate if they do not exist.
 ///
 /// Existing material is never overwritten, so enrolled agents keep trusting
-/// the same CA across collector restarts.
+/// the same CA across collector restarts. An incomplete set is an error: the
+/// CA key is not stored, so replacing one file means replacing the CA.
 pub fn ensure_pki(paths: &PkiPaths, server_name: &str) -> Result<(), TransportError> {
     if paths.all_exist() {
         return Ok(());
+    }
+    if let Some(existing) = paths.any_existing() {
+        return Err(TransportError::Generate(format!(
+            "{} exists but other TLS files are missing; restore them, or move it away to create \
+             a new CA and distribute it to every agent",
+            existing.display()
+        )));
     }
     let directory = paths
         .ca_certificate
@@ -180,34 +202,24 @@ pub fn connect(
     config: Arc<ClientConfig>,
     server_name: &str,
     timeout: Duration,
-) -> Result<StreamOwned<ClientConnection, TcpStream>, TransportError> {
-    let socket_address = address
-        .to_socket_addrs()
-        .map_err(|error| TransportError::Connect(address.to_string(), error))?
-        .next()
-        .ok_or_else(|| {
-            TransportError::Connect(
-                address.to_string(),
-                std::io::Error::new(std::io::ErrorKind::NotFound, "no address resolved"),
-            )
-        })?;
-    let stream = TcpStream::connect_timeout(&socket_address, timeout)
+) -> Result<StreamOwned<ClientConnection, DeadlineStream>, TransportError> {
+    let stream = net::connect(address, timeout)
         .map_err(|error| TransportError::Connect(address.to_string(), error))?;
     stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|_| stream.set_write_timeout(Some(timeout)))
-        .and_then(|_| stream.set_nodelay(true))
+        .set_nodelay(true)
         .map_err(|error| TransportError::Connect(address.to_string(), error))?;
+    let stream = DeadlineStream::new(stream, timeout, timeout.max(EXCHANGE_TIMEOUT));
     let connection = ClientConnection::new(config, parse_server_name(server_name)?)
         .map_err(|error| TransportError::Handshake(error.to_string()))?;
     Ok(StreamOwned::new(connection, stream))
 }
 
-/// Accept a TLS connection on an already-connected socket.
+/// Accept a TLS connection on an already-connected socket. The handshake runs
+/// on first use, so the stream's deadline covers it as well.
 pub fn accept(
-    stream: TcpStream,
+    stream: DeadlineStream,
     config: Arc<ServerConfig>,
-) -> Result<StreamOwned<ServerConnection, TcpStream>, TransportError> {
+) -> Result<StreamOwned<ServerConnection, DeadlineStream>, TransportError> {
     let connection = ServerConnection::new(config)
         .map_err(|error| TransportError::Handshake(error.to_string()))?;
     Ok(StreamOwned::new(connection, stream))
@@ -243,6 +255,18 @@ mod tests {
     }
 
     #[test]
+    fn an_incomplete_pki_is_never_replaced() {
+        let directory = TempDir::new().unwrap();
+        let paths = PkiPaths::under(directory.path());
+        ensure_pki(&paths, "localhost").unwrap();
+        let ca = fs::read(&paths.ca_certificate).unwrap();
+        fs::remove_file(&paths.server_certificate).unwrap();
+        assert!(ensure_pki(&paths, "localhost").is_err());
+        assert_eq!(ca, fs::read(&paths.ca_certificate).unwrap());
+        assert!(!paths.server_certificate.exists());
+    }
+
+    #[test]
     fn missing_ca_is_an_error_not_a_plaintext_fallback() {
         let directory = TempDir::new().unwrap();
         let paths = PkiPaths::under(directory.path());
@@ -265,6 +289,8 @@ mod tests {
 
         let handle = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
+            let stream =
+                DeadlineStream::new(stream, Duration::from_secs(5), Duration::from_secs(5));
             let mut tls = accept(stream, server).unwrap();
             let mut buffer = [0u8; 5];
             tls.read_exact(&mut buffer).unwrap();
@@ -294,20 +320,23 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let handle = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            let _ = accept(stream, server);
+            let stream =
+                DeadlineStream::new(stream, Duration::from_secs(5), Duration::from_secs(5));
+            // Drive the handshake so the client really sees the certificate.
+            use std::io::Read;
+            let _ = accept(stream, server).unwrap().read(&mut [0u8; 1]);
         });
-        let result = connect(
+        let mut stream = connect(
             &address,
             client,
             "not-the-collector",
             Duration::from_secs(5),
-        );
-        if let Ok(mut stream) = result {
-            use std::io::{Read, Write};
-            let _ = stream.write_all(b"x");
-            let mut byte = [0u8; 1];
-            assert!(stream.read_exact(&mut byte).is_err());
-        }
+        )
+        .unwrap();
+        use std::io::Write;
+        let error = stream.write_all(b"x").unwrap_err().to_string();
+        assert!(error.contains("invalid peer certificate"), "{error}");
+        drop(stream);
         handle.join().unwrap();
     }
 }

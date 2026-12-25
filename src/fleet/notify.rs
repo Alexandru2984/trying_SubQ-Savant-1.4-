@@ -11,14 +11,13 @@
 //! number of times and their delivery status is recorded.
 
 use std::collections::{HashSet, VecDeque};
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use super::protocol::EventSeverity;
+use super::service_health::{HealthCheckError, Scheme, Target, http_exchange, validate_target};
 use crate::file_io::{PrivateFileError, read_private};
 
 /// Maximum notification payload size.
@@ -97,9 +96,9 @@ impl NotificationConfig {
         let url = self.webhook_url.as_deref().ok_or_else(|| {
             "notifications.webhook_url is required when notifications are enabled".to_string()
         })?;
-        let destination = Destination::parse(url).map_err(|error| error.to_string())?;
+        let destination = parse_destination(url).map_err(|error| error.to_string())?;
         if destination.scheme == Scheme::Http
-            && !destination.is_loopback()
+            && !is_loopback(&destination)
             && !self.allow_insecure_http
         {
             return Err(
@@ -177,12 +176,13 @@ fn parse_severity(value: &str) -> EventSeverity {
 
 /// Destination with path and query removed, safe to store in the outbox.
 pub fn sanitized_destination(url: &str) -> String {
-    match Destination::parse(url) {
+    match parse_destination(url) {
         Ok(destination) => format!(
             "{}://{}:{}",
-            match destination.scheme {
-                Scheme::Http => "http",
-                Scheme::Https => "https",
+            if destination.scheme == Scheme::Https {
+                "https"
+            } else {
+                "http"
             },
             destination.host,
             destination.port
@@ -431,112 +431,46 @@ impl Notifier {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scheme {
-    Http,
-    Https,
+impl From<HealthCheckError> for NotificationError {
+    fn from(error: HealthCheckError) -> Self {
+        match error {
+            HealthCheckError::InvalidTarget(url, reason) => Self::InvalidDestination(url, reason),
+            HealthCheckError::Connect(reason) => Self::Connect(reason),
+            HealthCheckError::Tls(reason) => Self::Tls(reason),
+            other => Self::Io(other.to_string()),
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Destination {
-    scheme: Scheme,
-    host: String,
-    port: u16,
-    path: String,
+fn parse_destination(url: &str) -> Result<Target, NotificationError> {
+    let target = validate_target(url)?;
+    if target.scheme == Scheme::Tcp {
+        return Err(NotificationError::InvalidDestination(
+            url.into(),
+            "scheme must be http or https".into(),
+        ));
+    }
+    Ok(target)
 }
 
-impl Destination {
-    fn parse(url: &str) -> Result<Self, NotificationError> {
-        let (scheme, rest) = if let Some(rest) = url.strip_prefix("https://") {
-            (Scheme::Https, rest)
-        } else if let Some(rest) = url.strip_prefix("http://") {
-            (Scheme::Http, rest)
-        } else {
-            return Err(NotificationError::InvalidDestination(
-                url.into(),
-                "scheme must be http or https".into(),
-            ));
-        };
-        if rest.contains('@') {
-            return Err(NotificationError::InvalidDestination(
-                url.into(),
-                "credentials in URLs are not accepted".into(),
-            ));
-        }
-        let (authority, path) = match rest.find('/') {
-            Some(index) => (&rest[..index], &rest[index..]),
-            None => (rest, "/"),
-        };
-        if authority.is_empty() || authority.len() > 253 {
-            return Err(NotificationError::InvalidDestination(
-                url.into(),
-                "host is empty".into(),
-            ));
-        }
-        let (host, port) = if let Some((host, port)) = authority.rsplit_once(':') {
-            let port = port.parse().map_err(|_| {
-                NotificationError::InvalidDestination(url.into(), "invalid port".into())
-            })?;
-            (host, port)
-        } else {
-            (authority, if scheme == Scheme::Https { 443 } else { 80 })
-        };
-        if host.is_empty()
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'))
-        {
-            return Err(NotificationError::InvalidDestination(
-                url.into(),
-                "host contains unsupported characters".into(),
-            ));
-        }
-        if path.len() > 1024 || path.contains('\r') || path.contains('\n') {
-            return Err(NotificationError::InvalidDestination(
-                url.into(),
-                "path is invalid".into(),
-            ));
-        }
-        Ok(Self {
-            scheme,
-            host: host.to_string(),
-            port,
-            path: path.to_string(),
-        })
-    }
-
-    fn is_loopback(&self) -> bool {
-        let host = self.host.trim_matches(|c| c == '[' || c == ']');
-        host == "localhost" || host == "127.0.0.1" || host == "::1"
-    }
+fn is_loopback(target: &Target) -> bool {
+    let host = target.host.trim_matches(['[', ']']);
+    host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 fn send_once(config: &NotificationConfig, payload: &[u8]) -> Result<u16, NotificationError> {
     let url = config.webhook_url.as_deref().ok_or_else(|| {
         NotificationError::InvalidDestination(String::new(), "missing URL".into())
     })?;
-    let destination = Destination::parse(url)?;
+    let destination = parse_destination(url)?;
     let secret = match &config.secret_file {
         Some(path) => Some(read_secret(path)?),
         None => None,
     };
-    let timeout = Duration::from_millis(config.timeout_ms);
-    let socket_address = format!("{}:{}", destination.host, destination.port)
-        .to_socket_addrs()
-        .map_err(|error| NotificationError::Connect(error.to_string()))?
-        .next()
-        .ok_or_else(|| NotificationError::Connect("no address resolved".into()))?;
-    let stream = TcpStream::connect_timeout(&socket_address, timeout)
-        .map_err(|error| NotificationError::Connect(error.to_string()))?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|_| stream.set_write_timeout(Some(timeout)))
-        .map_err(|error| NotificationError::Io(error.to_string()))?;
-
     let mut request = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: HardwareScope-collector\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
         destination.path,
-        destination.host,
+        destination.host_header(),
         payload.len()
     );
     if let Some(secret) = secret {
@@ -546,31 +480,14 @@ fn send_once(config: &NotificationConfig, payload: &[u8]) -> Result<u16, Notific
     let mut bytes = request.into_bytes();
     bytes.extend_from_slice(payload);
 
-    match destination.scheme {
-        Scheme::Http => {
-            let mut stream = stream;
-            stream
-                .write_all(&bytes)
-                .map_err(|error| NotificationError::Io(error.to_string()))?;
-            read_status(&mut stream)
-        }
-        Scheme::Https => {
-            let tls = super::service_health::system_tls_config(&destination.host)
-                .map_err(|error| NotificationError::Tls(error.to_string()))?;
-            let server_name = rustls::pki_types::ServerName::try_from(destination.host.clone())
-                .map_err(|_| NotificationError::Tls("invalid server name".into()))?;
-            let connection = rustls::ClientConnection::new(tls, server_name)
-                .map_err(|error| NotificationError::Tls(error.to_string()))?;
-            let mut stream = rustls::StreamOwned::new(connection, stream);
-            stream
-                .write_all(&bytes)
-                .map_err(|error| NotificationError::Io(error.to_string()))?;
-            stream
-                .flush()
-                .map_err(|error| NotificationError::Io(error.to_string()))?;
-            read_status(&mut stream)
-        }
+    let timeout = Duration::from_millis(config.timeout_ms);
+    let (status, _) = http_exchange(&destination, &bytes, false, timeout)?;
+    if !(200..300).contains(&status) {
+        return Err(NotificationError::Io(format!(
+            "webhook returned HTTP {status}"
+        )));
     }
+    Ok(status)
 }
 
 fn read_secret(path: &Path) -> Result<String, NotificationError> {
@@ -594,39 +511,10 @@ fn read_secret(path: &Path) -> Result<String, NotificationError> {
     Ok(secret)
 }
 
-fn read_status<R: Read>(reader: &mut R) -> Result<u16, NotificationError> {
-    let mut header = Vec::new();
-    let mut buffer = [0u8; 512];
-    while header.len() < 8 * 1024 {
-        let read = reader
-            .read(&mut buffer)
-            .map_err(|error| NotificationError::Io(error.to_string()))?;
-        if read == 0 {
-            break;
-        }
-        header.extend_from_slice(&buffer[..read]);
-        if header.windows(4).any(|window| window == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let text = String::from_utf8_lossy(&header);
-    let line = text.lines().next().unwrap_or_default();
-    let status = line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|value| value.parse::<u16>().ok())
-        .ok_or_else(|| NotificationError::Io("invalid HTTP status line".into()))?;
-    if !(200..300).contains(&status) {
-        return Err(NotificationError::Io(format!(
-            "webhook returned HTTP {status}"
-        )));
-    }
-    Ok(status)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::mpsc::{Receiver, channel};
 

@@ -22,6 +22,7 @@ use super::config::{CollectorConfig, HaSettings, load_or_create_master_key};
 use super::crypto::{
     constant_time_eq, derive_host_key, hmac_sha256_hex, sha256_hex, signing_context,
 };
+use super::net::DeadlineStream;
 use super::protocol::{
     Ack, ClientFrame, ClientMessage, ErrorCode, ResponseBody, ServerFrame, ServerResult,
     decode_client, encode_server, now_ms, read_frame, write_frame,
@@ -33,6 +34,8 @@ use super::transport::{self, PkiPaths};
 
 /// How often an idle accept loop checks the stop flag.
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
+/// Longest wait for a silent peer.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Maximum requests served on one connection.
 const MAX_REQUESTS_PER_CONNECTION: u32 = 64;
 /// Maximum remembered nonces for replay protection, across all hosts.
@@ -458,10 +461,8 @@ fn serve_connection(
     stream: TcpStream,
     peer: SocketAddr,
 ) {
-    let timeout = Duration::from_secs(15);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
     let _ = stream.set_nodelay(true);
+    let stream = DeadlineStream::new(stream, IDLE_TIMEOUT, transport::EXCHANGE_TIMEOUT);
     let mut tls = match transport::accept(stream, Arc::clone(tls)) {
         Ok(tls) => tls,
         Err(_) => return,

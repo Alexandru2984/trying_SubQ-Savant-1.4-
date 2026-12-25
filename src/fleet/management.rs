@@ -7,7 +7,7 @@
 //! before executing anything. Cancellation only affects requests that have
 //! not started; there is no remote process-control capability.
 
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,7 @@ use serde_json::Value;
 use super::config::{ConfigError, validate_address};
 use super::crypto::{constant_time_eq, hex_encode, random_bytes};
 use super::identity::write_private;
+use super::net::DeadlineStream;
 use super::protocol::{BenchmarkJob, now_ms, read_frame, write_frame};
 use super::storage::FleetStorage;
 use super::transport;
@@ -290,6 +291,9 @@ pub fn ensure_token_file(path: &Path) -> Result<bool, ManagementError> {
     Ok(true)
 }
 
+/// Longest time one client may occupy the management endpoint.
+const CONNECTION_LIMIT: Duration = Duration::from_secs(10);
+
 /// Bounded management server loop.
 pub fn serve(
     listener: TcpListener,
@@ -305,9 +309,9 @@ pub fn serve(
         match listener.accept() {
             Ok((stream, peer)) => {
                 let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
                 let _ = stream.set_nodelay(true);
+                // Requests are served one connection at a time.
+                let stream = DeadlineStream::new(stream, CONNECTION_LIMIT, CONNECTION_LIMIT);
                 if let Ok(tls_stream) = transport::accept(stream, Arc::clone(&tls)) {
                     handle_connection(tls_stream, &storage, &token, &mut rate, peer);
                 }
@@ -321,7 +325,7 @@ pub fn serve(
 }
 
 fn handle_connection(
-    mut stream: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
+    mut stream: rustls::StreamOwned<rustls::ServerConnection, DeadlineStream>,
     storage: &FleetStorage,
     token: &str,
     rate: &mut RateLimit,
@@ -383,7 +387,7 @@ fn sanitize_request_id(value: &str) -> String {
 }
 
 fn send_response(
-    stream: &mut rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
+    stream: &mut rustls::StreamOwned<rustls::ServerConnection, DeadlineStream>,
     response: &ManagementResponse,
 ) -> Result<(), ManagementError> {
     let body = serde_json::to_vec(response)

@@ -25,6 +25,7 @@ pub mod docker;
 pub mod evidence;
 pub mod identity;
 pub mod management;
+pub mod net;
 pub mod notify;
 pub mod protocol;
 pub mod report;

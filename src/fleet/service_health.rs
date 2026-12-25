@@ -7,12 +7,12 @@
 //! substring; the body itself is discarded.
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustls::{ClientConnection, StreamOwned};
 
+use super::net::{self, DeadlineStream};
 use super::protocol::{ServiceCheckObservation, now_ms};
 
 /// Maximum accepted response body.
@@ -43,6 +43,21 @@ pub struct Target {
     pub host: String,
     pub port: u16,
     pub path: String,
+}
+
+impl Target {
+    /// `host:port` to connect to.
+    fn authority(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    /// `Host` header value; the port is part of it unless it is the default.
+    pub(crate) fn host_header(&self) -> String {
+        match (self.scheme, self.port) {
+            (Scheme::Http, 80) | (Scheme::Https, 443) => self.host.clone(),
+            _ => self.authority(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,62 +195,71 @@ fn run_check(
 ) -> Result<Option<u16>, HealthCheckError> {
     let parsed = validate_target(target)?;
     let timeout = Duration::from_millis(timeout_ms.clamp(100, 60_000));
-    match parsed.scheme {
-        Scheme::Tcp => {
-            connect(&parsed.host, parsed.port, timeout)?;
-            Ok(None)
-        }
-        Scheme::Http => http_check(&parsed, false, expect_status, expect_body_contains, timeout),
-        Scheme::Https => http_check(&parsed, true, expect_status, expect_body_contains, timeout),
+    if parsed.scheme == Scheme::Tcp {
+        net::connect(&parsed.authority(), timeout)
+            .map_err(|error| HealthCheckError::Connect(error.to_string()))?;
+        return Ok(None);
     }
+    http_check(&parsed, expect_status, expect_body_contains, timeout)
 }
 
-fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, HealthCheckError> {
-    let address = format!("{host}:{port}")
-        .to_socket_addrs()
-        .map_err(|error| HealthCheckError::Connect(error.to_string()))?
-        .next()
-        .ok_or_else(|| HealthCheckError::Connect("no address resolved".into()))?;
-    let stream = TcpStream::connect_timeout(&address, timeout)
+/// Send one HTTP request and return the status with, when `read_body` is set,
+/// the bounded response body. `timeout` covers the whole exchange.
+pub(crate) fn http_exchange(
+    target: &Target,
+    request: &[u8],
+    read_body: bool,
+    timeout: Duration,
+) -> Result<(u16, String), HealthCheckError> {
+    let started = Instant::now();
+    let stream = net::connect(&target.authority(), timeout)
         .map_err(|error| HealthCheckError::Connect(error.to_string()))?;
+    let left = timeout.saturating_sub(started.elapsed());
+    let mut stream = DeadlineStream::new(stream, left, left);
+    if target.scheme != Scheme::Https {
+        return exchange(&mut stream, request, read_body);
+    }
+    let name = target.host.trim_matches(['[', ']']).to_string();
+    let server_name = rustls::pki_types::ServerName::try_from(name)
+        .map_err(|_| HealthCheckError::Tls("invalid server name".into()))?;
+    let connection = ClientConnection::new(system_tls_config()?, server_name)
+        .map_err(|error| HealthCheckError::Tls(error.to_string()))?;
+    exchange(
+        &mut StreamOwned::new(connection, stream),
+        request,
+        read_body,
+    )
+}
+
+fn exchange<S: Read + Write>(
+    stream: &mut S,
+    request: &[u8],
+    read_body: bool,
+) -> Result<(u16, String), HealthCheckError> {
     stream
-        .set_read_timeout(Some(timeout))
-        .and_then(|_| stream.set_write_timeout(Some(timeout)))
+        .write_all(request)
+        .and_then(|()| stream.flush())
         .map_err(|error| HealthCheckError::Io(error.to_string()))?;
-    Ok(stream)
+    read_response(stream, read_body)
 }
 
 fn http_check(
     target: &Target,
-    tls: bool,
     expect_status: Option<u16>,
     expect_body_contains: Option<&str>,
     timeout: Duration,
 ) -> Result<Option<u16>, HealthCheckError> {
-    let stream = connect(&target.host, target.port, timeout)?;
     let request = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: HardwareScope-agent\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-        target.path, target.host
+        target.path,
+        target.host_header()
     );
-    let (status, body) = if tls {
-        let config = system_tls_config(&target.host)?;
-        let server_name = rustls::pki_types::ServerName::try_from(target.host.clone())
-            .map_err(|_| HealthCheckError::Tls("invalid server name".into()))?;
-        let connection = ClientConnection::new(config, server_name)
-            .map_err(|error| HealthCheckError::Tls(error.to_string()))?;
-        let mut tls = StreamOwned::new(connection, stream);
-        tls.write_all(request.as_bytes())
-            .map_err(|error| HealthCheckError::Io(error.to_string()))?;
-        tls.flush()
-            .map_err(|error| HealthCheckError::Io(error.to_string()))?;
-        read_response(&mut tls)?
-    } else {
-        let mut stream = stream;
-        stream
-            .write_all(request.as_bytes())
-            .map_err(|error| HealthCheckError::Io(error.to_string()))?;
-        read_response(&mut stream)?
-    };
+    let (status, body) = http_exchange(
+        target,
+        request.as_bytes(),
+        expect_body_contains.is_some(),
+        timeout,
+    )?;
     let expected = expect_status.unwrap_or(0);
     let status_ok = if expected != 0 {
         status == expected
@@ -258,7 +282,7 @@ fn http_check(
 }
 
 #[allow(deprecated)] // See transport::server_config.
-pub(crate) fn system_tls_config(host: &str) -> Result<Arc<rustls::ClientConfig>, HealthCheckError> {
+fn system_tls_config() -> Result<Arc<rustls::ClientConfig>, HealthCheckError> {
     let mut roots = rustls::RootCertStore::empty();
     let result = rustls_native_certs::load_native_certs();
     if result.certs.is_empty() {
@@ -269,7 +293,6 @@ pub(crate) fn system_tls_config(host: &str) -> Result<Arc<rustls::ClientConfig>,
     for certificate in result.certs {
         let _ = roots.add(certificate);
     }
-    let _ = host;
     Ok(Arc::new(
         rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
@@ -281,7 +304,10 @@ pub(crate) fn system_tls_config(host: &str) -> Result<Arc<rustls::ClientConfig>,
     ))
 }
 
-fn read_response<R: Read>(reader: &mut R) -> Result<(u16, String), HealthCheckError> {
+fn read_response<R: Read>(
+    reader: &mut R,
+    read_body: bool,
+) -> Result<(u16, String), HealthCheckError> {
     let mut header = Vec::new();
     let mut buffer = [0u8; 1024];
     loop {
@@ -299,13 +325,12 @@ fn read_response<R: Read>(reader: &mut R) -> Result<(u16, String), HealthCheckEr
             let head = String::from_utf8_lossy(&header[..position]).to_string();
             let mut body = header[position + 4..].to_vec();
             let status = parse_status(&head)?;
-            // Read at most the bounded remainder.
-            while body.len() < MAX_BODY_BYTES {
+            // Read at most the bounded remainder. A server may keep the
+            // connection open, so this is skipped when nobody needs the body.
+            while read_body && body.len() < MAX_BODY_BYTES {
                 match reader.read(&mut buffer) {
-                    Ok(0) => break,
+                    Ok(0) | Err(_) => break,
                     Ok(read) => body.extend_from_slice(&buffer[..read]),
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(_) => break,
                 }
             }
             body.truncate(MAX_BODY_BYTES);
