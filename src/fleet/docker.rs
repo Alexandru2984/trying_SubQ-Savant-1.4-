@@ -14,7 +14,8 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -24,6 +25,12 @@ use crate::model::availability::Availability;
 /// Maximum bytes accepted from one Docker response.
 pub const MAX_DOCKER_RESPONSE: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// Docker needs one to two seconds for the statistics of a container, because
+/// it takes two samples. Requests therefore run side by side.
+const STATS_WORKERS: usize = 16;
+/// The agent sends no other telemetry while it collects containers, so
+/// statistics that are not requested within this time are skipped.
+const STATS_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Debug, thiserror::Error)]
 pub enum DockerError {
@@ -136,27 +143,15 @@ impl DockerClient {
                 },
             );
         };
-        let mut containers = Vec::new();
-        let mut errors = 0usize;
-        for entry in list.iter().take(max_containers.clamp(1, 1024)) {
-            let Some(id) = entry.get("Id").and_then(Value::as_str) else {
-                continue;
-            };
-            if !valid_container_id(id) {
-                continue;
-            }
-            if let Some(mut observation) = parse_container(entry, id) {
-                match self.get(&format!("/containers/{id}/stats?stream=false")) {
-                    Ok(stats) => {
-                        if let Ok(stats) = serde_json::from_slice::<Value>(&stats) {
-                            apply_stats(&mut observation, &stats);
-                        }
-                    }
-                    Err(_) => errors += 1,
-                }
-                containers.push(observation);
-            }
-        }
+        let mut containers: Vec<ContainerObservation> = list
+            .iter()
+            .take(max_containers.clamp(1, 1024))
+            .filter_map(|entry| {
+                let id = entry.get("Id").and_then(Value::as_str)?;
+                valid_container_id(id).then(|| parse_container(entry, id))?
+            })
+            .collect();
+        let errors = self.collect_stats(&mut containers, Instant::now() + STATS_BUDGET);
         let availability = if errors > 0 {
             Availability::TemporarilyUnavailable
         } else {
@@ -176,6 +171,49 @@ impl DockerClient {
                 containers: container_count,
             },
         )
+    }
+
+    /// Add statistics to every container. Returns how many are missing.
+    fn collect_stats(&self, containers: &mut [ContainerObservation], deadline: Instant) -> usize {
+        let ids: Vec<String> = containers
+            .iter()
+            .map(|one| one.container_id.clone())
+            .collect();
+        let next = AtomicUsize::new(0);
+        let worker = || {
+            let mut results = Vec::new();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(id) = ids.get(index) else {
+                    return results;
+                };
+                let stats = (Instant::now() < deadline)
+                    .then(|| {
+                        self.get(&format!("/containers/{id}/stats?stream=false"))
+                            .ok()
+                    })
+                    .flatten()
+                    .and_then(|body| serde_json::from_slice::<Value>(&body).ok());
+                results.push((index, stats));
+            }
+        };
+        let results: Vec<(usize, Option<Value>)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..STATS_WORKERS.min(ids.len()))
+                .map(|_| scope.spawn(worker))
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap_or_default())
+                .collect()
+        });
+        let mut received = 0;
+        for (index, stats) in results {
+            if let Some(stats) = stats {
+                apply_stats(&mut containers[index], &stats);
+                received += 1;
+            }
+        }
+        containers.len() - received
     }
 }
 
@@ -438,6 +476,72 @@ mod tests {
         assert_eq!(observation.network_tx_bytes, Some(26));
         assert_eq!(observation.block_read_bytes, Some(100));
         assert_eq!(observation.block_write_bytes, Some(200));
+    }
+
+    /// Serve `count` containers. The memory usage of a container is its number,
+    /// container 3 fails, and every statistics reply takes `delay`.
+    fn fake_docker(socket: &Path, count: usize, delay: Duration) {
+        let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    let mut request = [0u8; 1024];
+                    let read = stream.read(&mut request).unwrap();
+                    let request = String::from_utf8_lossy(&request[..read]).to_string();
+                    let path = request.split(' ').nth(1).unwrap();
+                    let (status, body) = if path == "/containers/json" {
+                        let list: Vec<Value> = (0..count)
+                            .map(|id| json!({"Id": format!("{id:064x}"), "Names": [format!("/c{id}")]}))
+                            .collect();
+                        ("200 OK", Value::from(list))
+                    } else {
+                        std::thread::sleep(delay);
+                        let id = path.split('/').nth(2).unwrap();
+                        match u64::from_str_radix(id, 16).unwrap() {
+                            3 => ("500 Internal Server Error", json!({})),
+                            id => ("200 OK", json!({"memory_stats": {"usage": id}})),
+                        }
+                    };
+                    let _ = write!(stream, "HTTP/1.1 {status}\r\n\r\n{body}");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn statistics_are_read_side_by_side_and_stay_with_their_container() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("docker.sock");
+        fake_docker(&socket, 32, Duration::from_millis(200));
+        let started = Instant::now();
+        let (containers, report) = DockerClient::new(&socket).collect(64);
+        // One after the other, the replies would take 6.4 seconds.
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(containers.len(), 32);
+        for (index, container) in containers.iter().enumerate() {
+            assert_eq!(container.name, format!("c{index}"));
+            let expected = (index != 3).then_some(index as u64);
+            assert_eq!(container.memory_bytes, expected);
+        }
+        assert_eq!(report.availability, Availability::TemporarilyUnavailable);
+        assert!(
+            report.detail.starts_with("1 container"),
+            "{}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn statistics_are_skipped_when_the_time_is_used_up() {
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("docker.sock");
+        fake_docker(&socket, 2, Duration::ZERO);
+        let client = DockerClient::new(&socket);
+        let (mut containers, _) = client.collect(64);
+        containers[0].memory_bytes = None;
+        assert_eq!(client.collect_stats(&mut containers, Instant::now()), 2);
+        assert_eq!(containers[0].memory_bytes, None);
     }
 
     #[test]

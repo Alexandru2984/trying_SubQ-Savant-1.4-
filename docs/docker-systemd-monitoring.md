@@ -25,6 +25,10 @@ Collected through the documented Docker Engine HTTP API over the Unix socket:
   deltas, memory usage minus cache, memory limit, network RX/TX and block
   read/write counters.
 
+Docker needs one to two seconds for the statistics of one container, so up to
+16 requests run side by side. Statistics that are not requested within 15
+seconds are skipped, and those containers are reported without them.
+
 Not collected: environment variables, mounts, secrets, labels, logs, process
 lists, container filesystems. There are no start/stop/restart/delete/exec calls.
 
