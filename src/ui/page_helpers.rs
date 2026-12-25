@@ -15,10 +15,10 @@ use crate::app::HardwareScopeApp;
 use crate::ui::components::tagged_chip;
 use crate::ui::theme::Theme;
 
-pub(crate) fn percent_text(value: Option<f64>) -> String {
+pub(crate) fn percent_text(theme: &Theme, value: Option<f64>) -> String {
     value
         .map(|value| format!("{value:.1} %"))
-        .unwrap_or_else(|| "unavailable".to_string())
+        .unwrap_or_else(|| theme.tr("value.unavailable").to_string())
 }
 
 pub(crate) fn availability_of(value: Option<f64>) -> Availability {
@@ -29,16 +29,16 @@ pub(crate) fn availability_of(value: Option<f64>) -> Availability {
     }
 }
 
-pub(crate) fn bytes_text(value: Option<u64>) -> String {
+pub(crate) fn bytes_text(theme: &Theme, value: Option<u64>) -> String {
     value
         .map(|value| Unit::Bytes.format(value as f64))
-        .unwrap_or_else(|| "unavailable".to_string())
+        .unwrap_or_else(|| theme.tr("value.unavailable").to_string())
 }
 
-pub(crate) fn rate_text(value: Option<f64>) -> String {
+pub(crate) fn rate_text(theme: &Theme, value: Option<f64>) -> String {
     value
         .map(|value| Unit::BytesPerSecond.format(value))
-        .unwrap_or_else(|| "unavailable".to_string())
+        .unwrap_or_else(|| theme.tr("value.unavailable").to_string())
 }
 
 pub(crate) fn duration_text(seconds: f64) -> String {
@@ -116,7 +116,7 @@ pub(crate) fn process_row(
                     process
                         .cpu_percent
                         .map(|value| format!("{value:.1} %"))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| theme.tr("value.unavailable").into()),
                 ),
         )
         .child(
@@ -129,7 +129,7 @@ pub(crate) fn process_row(
                     process
                         .rss_bytes
                         .map(|value| Unit::Bytes.format(value as f64))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| theme.tr("value.unavailable").into()),
                 ),
         )
         .child(
@@ -182,7 +182,7 @@ pub(crate) fn process_row(
             let sample = process.clone();
             tagged_chip(
                 theme,
-                "DETAILS",
+                theme.tr("chip.details"),
                 format!("details-{index}"),
                 false,
                 cx.listener(move |app, _, _, cx| {
@@ -195,7 +195,11 @@ pub(crate) fn process_row(
             let sample = process.clone();
             tagged_chip(
                 theme,
-                if pinned { "PINNED" } else { "PIN" },
+                if pinned {
+                    theme.tr("chip.pinned")
+                } else {
+                    theme.tr("chip.pin")
+                },
                 format!("pin-{index}"),
                 pinned,
                 cx.listener(move |app, _, _, cx| {
@@ -225,24 +229,25 @@ pub(crate) fn comparable_run(result: &BenchmarkResult) -> Option<ComparableRun> 
 
 /// Side-by-side statistics for two recordings: label, A, B, delta.
 pub(crate) fn comparison_rows(
+    theme: &Theme,
     a: Option<&MetricSummary>,
     b: &MetricSummary,
 ) -> Vec<(&'static str, String, String, String)> {
     let number = |value: Option<f64>| {
         value
             .map(|value| format!("{value:.4}"))
-            .unwrap_or_else(|| "unavailable".to_string())
+            .unwrap_or_else(|| theme.tr("value.unavailable").to_string())
     };
     let count = |value: Option<u64>| {
         value
             .map(|value| value.to_string())
-            .unwrap_or_else(|| "unavailable".to_string())
+            .unwrap_or_else(|| theme.tr("value.unavailable").to_string())
     };
     let average_delta = match (a.and_then(|a| a.average), b.average) {
         (Some(before), Some(after)) if before != 0.0 => {
             format!("{:+.1} %", (after - before) / before * 100.0)
         }
-        _ => "unavailable".to_string(),
+        _ => theme.tr("value.unavailable").to_string(),
     };
     vec![
         (
@@ -287,6 +292,7 @@ pub(crate) fn comparison_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hardwarescope::config::Language;
 
     fn summary(samples: u64, valid: u64, average: f64) -> MetricSummary {
         MetricSummary {
@@ -306,7 +312,7 @@ mod tests {
     fn comparison_rows_include_valid_missing_and_delta() {
         let a = summary(10, 8, 5.0);
         let b = summary(20, 18, 7.5);
-        let rows = comparison_rows(Some(&a), &b);
+        let rows = comparison_rows(&Theme::dark(Language::English), Some(&a), &b);
         let find = |label: &str| rows.iter().find(|row| row.0 == label).unwrap();
         assert_eq!(find("history.samples").1, "10");
         assert_eq!(find("history.samples").2, "20");
@@ -319,7 +325,7 @@ mod tests {
     #[test]
     fn comparison_rows_without_primary_are_explicit() {
         let b = summary(4, 4, 2.0);
-        let rows = comparison_rows(None, &b);
+        let rows = comparison_rows(&Theme::dark(Language::English), None, &b);
         assert_eq!(rows[0].1, "unavailable");
         assert_eq!(rows[0].2, "4");
         assert_eq!(rows[5].3, "unavailable");

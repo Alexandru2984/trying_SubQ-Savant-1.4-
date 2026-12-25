@@ -103,7 +103,7 @@ impl HardwareScopeApp {
                             self.tr("smart.failed").to_string()
                         }
                     })
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
@@ -115,105 +115,105 @@ impl HardwareScopeApp {
                 "smart.power_on_hours",
                 data.power_on_hours
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.power_cycles",
                 data.power_cycles
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.unsafe_shutdowns",
                 data.unsafe_shutdowns
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.media_errors",
                 data.media_errors
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.error_log",
                 data.error_log_entries
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.critical_warning",
                 data.critical_warning
                     .map(|v| format!("0x{v:02x}"))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.available_spare",
                 data.available_spare_percent
                     .map(|v| format!("{v:.0} %"))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.spare_threshold",
                 data.available_spare_threshold_percent
                     .map(|v| format!("{v:.0} %"))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.percentage_used",
                 data.percentage_used
                     .map(|v| format!("{v:.0} %"))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.host_read",
                 data.host_read_bytes
                     .map(|v| Unit::Bytes.format(v as f64))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.host_written",
                 data.host_written_bytes
                     .map(|v| Unit::Bytes.format(v as f64))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.reallocated",
                 data.reallocated_sectors
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.pending",
                 data.pending_sectors
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.uncorrectable",
                 data.uncorrectable_sectors
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "smart.crc_errors",
                 data.interface_crc_errors
                     .map(|v| v.to_string())
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
         ];
@@ -482,30 +482,38 @@ impl HardwareScopeApp {
         let rows = vec![
             (
                 "system.os",
-                os.name.clone().unwrap_or_else(|| "unavailable".into()),
+                os.name
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
                 "system.os_version",
-                os.version.clone().unwrap_or_else(|| "unavailable".into()),
+                os.version
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "system.kernel",
-                os.kernel.clone().unwrap_or_else(|| "unavailable".into()),
+                os.kernel
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             ("system.architecture", os.architecture.clone(), true),
             (
                 "system.desktop",
-                os.desktop.clone().unwrap_or_else(|| "unavailable".into()),
+                os.desktop
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
                 "system.session",
                 os.session_type
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
@@ -514,7 +522,7 @@ impl HardwareScopeApp {
                     .dmi
                     .boot_mode
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
@@ -537,7 +545,11 @@ impl HardwareScopeApp {
             .flex()
             .flex_col()
             .gap_5()
-            .child(page_header(theme, self.tr("nav.system"), "Targeted read-only discovery. Hostname, username and machine identifiers are not collected."))
+            .child(page_header(
+                theme,
+                self.tr("nav.system"),
+                self.tr("system.subtitle"),
+            ))
             .child(self.snapshot_panel(theme, cx))
             .child(self.kv_panel(theme, "nav.system", rows))
     }

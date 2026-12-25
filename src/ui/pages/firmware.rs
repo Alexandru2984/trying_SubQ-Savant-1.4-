@@ -174,9 +174,13 @@ impl HardwareScopeApp {
 
                 let current_rows: Vec<(&'static str, String, bool)> = match &data.latest_local {
                     Some(observation) => vec![
-                        ("Platform", observation.platform_identity.clone(), true),
                         (
-                            "Firmware vendor",
+                            self.tr("firmware.row.platform_label"),
+                            observation.platform_identity.clone(),
+                            true,
+                        ),
+                        (
+                            self.tr("firmware.row.vendor"),
                             observation
                                 .firmware_vendor
                                 .clone()
@@ -184,7 +188,7 @@ impl HardwareScopeApp {
                             false,
                         ),
                         (
-                            "Firmware version",
+                            self.tr("firmware.row.version"),
                             observation
                                 .firmware_version
                                 .clone()
@@ -192,21 +196,29 @@ impl HardwareScopeApp {
                             true,
                         ),
                         (
-                            "Firmware revision",
+                            self.tr("firmware.row.revision"),
                             observation
                                 .firmware_revision
                                 .clone()
                                 .unwrap_or_else(|| "-".into()),
                             true,
                         ),
-                        ("Source", observation.source.as_str().to_string(), false),
                         (
-                            "Observed at",
+                            self.tr("firmware.row.source"),
+                            observation.source.as_str().to_string(),
+                            false,
+                        ),
+                        (
+                            self.tr("firmware.row.observed_at"),
                             hardwarescope::model::format_unix_ms_utc(observation.collected_at_ms),
                             true,
                         ),
                     ],
-                    None => vec![("Local observation", "unavailable".into(), false)],
+                    None => vec![(
+                        self.tr("firmware.row.local_observation"),
+                        self.tr("value.unavailable").into(),
+                        false,
+                    )],
                 };
                 let mut current = div().flex().flex_wrap().gap_x_6();
                 for (key, value, mono) in current_rows {
@@ -243,25 +255,37 @@ impl HardwareScopeApp {
                                     .font_family(theme.mono_font.clone())
                                     .text_color(theme.text)
                                     .child(SharedString::from(format!(
-                                        "{} · {} observations",
-                                        revision.revision_label, revision.observation_count
+                                        "{} · {} {}",
+                                        revision.revision_label,
+                                        revision.observation_count,
+                                        self.tr("firmware.history.observations")
                                     ))),
                             )
                             .child(div().text_color(theme.text_muted).child(SharedString::from(
                                 format!(
-                                    "first {} last {}{}",
-                                    revision.first_observed_ms,
-                                    revision.last_observed_ms,
+                                    "{} {} {} {}{}",
+                                    self.tr("firmware.history.first"),
+                                    hardwarescope::model::format_unix_ms_utc(
+                                        revision.first_observed_ms
+                                    ),
+                                    self.tr("firmware.history.last"),
+                                    hardwarescope::model::format_unix_ms_utc(
+                                        revision.last_observed_ms
+                                    ),
                                     match (
                                         revision.transition_uncertain_start_ms,
                                         revision.transition_uncertain_end_ms
                                     ) {
                                         (Some(start), Some(end)) => format!(
-                                                " · uncertain transition {start}..{end} from {}",
+                                                " · {} {}..{} {} {}",
+                                                self.tr("firmware.history.uncertain"),
+                                                hardwarescope::model::format_unix_ms_utc(start),
+                                                hardwarescope::model::format_unix_ms_utc(end),
+                                                self.tr("firmware.history.from"),
                                                 revision
                                                     .previous_revision
                                                     .as_deref()
-                                                    .unwrap_or("unknown")
+                                                    .unwrap_or(self.tr("firmware.history.unknown"))
                                             ),
                                         _ => String::new(),
                                     }

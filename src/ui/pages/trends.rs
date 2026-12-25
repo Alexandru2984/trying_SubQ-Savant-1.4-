@@ -177,7 +177,7 @@ impl HardwareScopeApp {
                                     .filter
                                     .state
                                     .map(|state| state.slug())
-                                    .unwrap_or("all")
+                                    .unwrap_or(self.tr("value.all"))
                             ),
                             "trends-filter-state",
                             self.trends.filter.state.is_some(),
@@ -195,7 +195,7 @@ impl HardwareScopeApp {
                                     .filter
                                     .direction
                                     .map(|direction| direction.slug())
-                                    .unwrap_or("all")
+                                    .unwrap_or(self.tr("value.all"))
                             ),
                             "trends-filter-direction",
                             self.trends.filter.direction.is_some(),

@@ -85,7 +85,7 @@ pub fn kv(
     mono: bool,
 ) -> impl IntoElement {
     let value = value.into();
-    let is_unavailable = value == "unavailable";
+    let is_unavailable = value == theme.tr("value.unavailable");
     div()
         .flex()
         .items_start()
@@ -606,10 +606,11 @@ fn paint_chart(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hardwarescope::config::Language;
 
     #[test]
     fn availability_colors_are_semantic() {
-        let theme = Theme::dark();
+        let theme = Theme::dark(Language::English);
         assert_eq!(
             availability_color(&theme, Availability::Available),
             theme.success

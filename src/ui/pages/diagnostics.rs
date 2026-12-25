@@ -41,7 +41,7 @@ impl HardwareScopeApp {
                     )
                     .child(tagged_chip(
                         theme,
-                        "SELECT",
+                        self.tr("chip.select"),
                         format!("snap-select-{index}"),
                         selected,
                         cx.listener(move |app, _, _, cx| {
@@ -51,7 +51,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "NAME",
+                        self.tr("chip.name"),
                         format!("snap-name-{index}"),
                         self.view
                             .snapshot_edit
@@ -65,7 +65,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "DESC",
+                        self.tr("chip.description"),
                         format!("snap-desc-{index}"),
                         self.view.snapshot_edit.as_ref().is_some_and(|edit| {
                             edit.id == id && edit.field == SessionField::Description
@@ -267,9 +267,12 @@ impl HardwareScopeApp {
     fn live_context_chart(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut series = Vec::new();
         for (id, label) in [
-            ("cpu.usage.total", "CPU usage"),
-            ("cpu.usage.iowait", "CPU I/O wait"),
-            ("memory.pressure.some", "Memory pressure"),
+            ("cpu.usage.total", self.tr("diagnostics.cpu_usage")),
+            ("cpu.usage.iowait", self.tr("diagnostics.cpu_iowait")),
+            (
+                "memory.pressure.some",
+                self.tr("diagnostics.memory_pressure"),
+            ),
         ] {
             if let Some(history) = self.histories.get(id) {
                 let points: Vec<hardwarescope::history::SeriesPoint> =
@@ -471,10 +474,14 @@ impl HardwareScopeApp {
                     .font_family(theme.mono_font.clone())
                     .text_color(theme.text_faint)
                     .child(SharedString::from(format!(
-                        "{} entries · {} shown · clock discontinuities {} · uncertain {}",
+                        "{} {} · {} {} · {} {} · {} {}",
                         timeline.entries.len(),
+                        self.tr("timeline.count.entries"),
                         matching.len().min(40),
+                        self.tr("timeline.count.shown"),
+                        self.tr("timeline.count.clock"),
                         timeline.alignment.clock_discontinuities,
+                        self.tr("timeline.count.uncertain"),
                         timeline.alignment.uncertain
                     ))),
             )
@@ -496,7 +503,7 @@ impl HardwareScopeApp {
 
         let mut filters = div().flex().flex_wrap().gap_2().child(tagged_chip(
             theme,
-            "ALL",
+            self.tr("chip.all"),
             "diag-filter-all",
             filter.is_none(),
             cx.listener(|app, _, _, cx| {
@@ -574,7 +581,7 @@ impl HardwareScopeApp {
                             .when(observation.state == ObservationState::Active, |this| {
                                 this.child(tagged_chip(
                                     theme,
-                                    "ACK",
+                                    self.tr("chip.acknowledge"),
                                     format!("diag-ack-{}", observation.rule_id),
                                     false,
                                     cx.listener(move |app, _, _, cx| {

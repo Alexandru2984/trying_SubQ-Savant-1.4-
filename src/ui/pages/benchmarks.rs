@@ -118,7 +118,7 @@ impl HardwareScopeApp {
                             self.tr("destination.filesystem"),
                             info.filesystem
                                 .clone()
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
@@ -126,19 +126,21 @@ impl HardwareScopeApp {
                             info.mount_point
                                 .as_ref()
                                 .map(|path| path.display().to_string())
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
                             self.tr("destination.device"),
-                            info.device.clone().unwrap_or_else(|| "unavailable".into()),
+                            info.device
+                                .clone()
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
                             self.tr("destination.available"),
                             info.available_bytes
                                 .map(|value| Unit::Bytes.format(value as f64))
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         )),
                 );
                 if info.memory_backed {
@@ -225,7 +227,7 @@ impl HardwareScopeApp {
                                 .throughput_bytes_per_sec
                                 .map(|v| Unit::BytesPerSecond.format(v))
                         })
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 ("benchmarks.operations", result.operations.to_string(), true),
@@ -234,7 +236,7 @@ impl HardwareScopeApp {
                     result
                         .compression_ratio
                         .map(|value| format!("{value:.3}"))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -242,7 +244,7 @@ impl HardwareScopeApp {
                     result
                         .decompression_bytes_per_sec
                         .map(|value| Unit::BytesPerSecond.format(value))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -250,7 +252,7 @@ impl HardwareScopeApp {
                     result
                         .latency_ns
                         .map(|v| format!("{v:.1} ns"))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -264,7 +266,7 @@ impl HardwareScopeApp {
                     result
                         .cpu_model
                         .clone()
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     false,
                 ),
                 ("benchmarks.app_version", result.app_version.clone(), true),
@@ -316,7 +318,7 @@ impl HardwareScopeApp {
                             ))
                             .child(tagged_chip(
                                 theme,
-                                "COMPARE",
+                                self.tr("chip.compare"),
                                 format!("compare-{index}"),
                                 self.view.benchmark_compare.contains(&index),
                                 cx.listener(move |app, _, _, cx| {
@@ -326,7 +328,7 @@ impl HardwareScopeApp {
                             ))
                             .child(tagged_chip(
                                 theme,
-                                "INVESTIGATE",
+                                self.tr("chip.investigate"),
                                 format!("investigate-{index}"),
                                 false,
                                 cx.listener(move |app, _, _, cx| {
@@ -337,7 +339,7 @@ impl HardwareScopeApp {
                             .when(result.telemetry.is_some(), |this| {
                                 this.child(tagged_chip(
                                     theme,
-                                    "WINDOWS",
+                                    self.tr("chip.windows"),
                                     format!("benchmark-window-{index}"),
                                     false,
                                     cx.listener(move |app, _, _, cx| {
@@ -436,7 +438,7 @@ impl HardwareScopeApp {
                     .when_some(storage_controls, |this, controls| this.child(controls))
                     .child(tagged_chip(
                         theme,
-                        "GPU TRANSFER",
+                        self.tr("chip.gpu_transfer"),
                         "gpu-transfer",
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -446,7 +448,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "CORRELATE TELEMETRY",
+                        self.tr("chip.correlate_telemetry"),
                         "correlate-telemetry",
                         self.benchmark.correlate_telemetry,
                         cx.listener(|app, _, _, cx| {
@@ -456,7 +458,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "WARM-UP",
+                        self.tr("chip.warm_up"),
                         "bench-warmup",
                         self.benchmark.warm_up,
                         cx.listener(|app, _, _, cx| {
@@ -466,7 +468,11 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        format!("REPEAT x{}", self.benchmark.repeats),
+                        format!(
+                            "{} x{}",
+                            self.tr("benchmarks.repeat"),
+                            self.benchmark.repeats
+                        ),
                         "bench-repeat",
                         self.benchmark.repeats > 1,
                         cx.listener(|app, _, _, cx| {
@@ -482,9 +488,9 @@ impl HardwareScopeApp {
                         this.child(tagged_chip(
                             theme,
                             if self.benchmark.gpu_software {
-                                "GPU SOFTWARE"
+                                self.tr("chip.gpu_software")
                             } else {
-                                "GPU PHYSICAL"
+                                self.tr("chip.gpu_physical")
                             },
                             "gpu-adapter",
                             self.benchmark.gpu_software,
@@ -521,7 +527,7 @@ impl HardwareScopeApp {
                                         .text_color(theme.text_faint)
                                         .child(tagged_chip(
                                             theme,
-                                            "DIRECT I/O",
+                                            self.tr("chip.direct_io"),
                                             "bench-direct-io",
                                             self.benchmark.direct_io,
                                             cx.listener(|app, _, _, cx| {
@@ -661,7 +667,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "DUP",
+                        self.tr("chip.duplicate"),
                         "suite-dup",
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -671,7 +677,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "DEL",
+                        self.tr("chip.delete"),
                         "suite-del",
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -897,7 +903,7 @@ impl HardwareScopeApp {
                         .or_else(|| result
                             .throughput_bytes_per_sec
                             .map(|value| Unit::BytesPerSecond.format(value)))
-                        .unwrap_or_else(|| "unavailable".to_string())
+                        .unwrap_or_else(|| self.tr("value.unavailable").to_string())
                 )
             };
             body = body.child(
@@ -996,12 +1002,26 @@ impl HardwareScopeApp {
                     .font_family(theme.mono_font.clone())
                     .text_color(theme.text_faint)
                     .child(SharedString::from(format!(
-                        "{} vs {} · baseline throughput {} · candidate throughput {} · compatible {} · missing {}",
+                        "{} vs {} · {} {} · {} {} · {} {} · {} {}",
                         baseline.workload.as_str(),
                         candidate.workload.as_str(),
-                        baseline_efficiency.throughput_ops_per_sec.map(|v| format!("{v:.1} ops/s")).unwrap_or_else(|| "-".into()),
-                        candidate_efficiency.throughput_ops_per_sec.map(|v| format!("{v:.1} ops/s")).unwrap_or_else(|| "-".into()),
-                        comparison.compatible,
+                        self.tr("benchmarks.compare.baseline"),
+                        baseline_efficiency
+                            .throughput_ops_per_sec
+                            .map(|v| format!("{v:.1} ops/s"))
+                            .unwrap_or_else(|| "-".into()),
+                        self.tr("benchmarks.compare.candidate"),
+                        candidate_efficiency
+                            .throughput_ops_per_sec
+                            .map(|v| format!("{v:.1} ops/s"))
+                            .unwrap_or_else(|| "-".into()),
+                        self.tr("profiles.detail.compatible"),
+                        self.tr(if comparison.compatible {
+                            "common.yes"
+                        } else {
+                            "common.no"
+                        }),
+                        self.tr("fleet.count.missing"),
                         comparison.missing.join(",")
                     ))),
             );

@@ -150,7 +150,7 @@ impl HardwareScopeApp {
                                     .filter
                                     .lifecycle
                                     .map(|lifecycle| lifecycle.slug())
-                                    .unwrap_or("all")
+                                    .unwrap_or(self.tr("value.all"))
                             ),
                             "profiles-filter-lifecycle",
                             self.profiles.filter.lifecycle.is_some(),
@@ -169,7 +169,7 @@ impl HardwareScopeApp {
                                     .filter
                                     .trend
                                     .map(|trend| trend.slug())
-                                    .unwrap_or("all")
+                                    .unwrap_or(self.tr("value.all"))
                             ),
                             "profiles-filter-trend",
                             self.profiles.filter.trend.is_some(),
@@ -259,26 +259,54 @@ impl HardwareScopeApp {
                 let detail = self.profiles.selected_entry().map(|entry| {
                     let comparison = entry.comparison();
                     let mut rows = vec![
-                        ("Component", entry.key.component_id.clone(), true),
-                        ("Metric", entry.key.metric_id.clone(), true),
-                        ("Unit", entry.key.unit.clone(), false),
-                        ("Workload", entry.key.workload.slug().to_string(), false),
-                        ("Power", entry.key.power.slug().to_string(), false),
-                        ("Revision", entry.latest.revision.to_string(), true),
                         (
-                            "Lifecycle",
+                            self.tr("profiles.row.component"),
+                            entry.key.component_id.clone(),
+                            true,
+                        ),
+                        (
+                            self.tr("profiles.row.metric"),
+                            entry.key.metric_id.clone(),
+                            true,
+                        ),
+                        (self.tr("profiles.row.unit"), entry.key.unit.clone(), false),
+                        (
+                            self.tr("profiles.row.workload"),
+                            entry.key.workload.slug().to_string(),
+                            false,
+                        ),
+                        (
+                            self.tr("profiles.row.power"),
+                            entry.key.power.slug().to_string(),
+                            false,
+                        ),
+                        (
+                            self.tr("profiles.row.revision"),
+                            entry.latest.revision.to_string(),
+                            true,
+                        ),
+                        (
+                            self.tr("profiles.row.lifecycle"),
                             entry.latest.lifecycle.slug().to_string(),
                             false,
                         ),
                         (
-                            "Confidence",
+                            self.tr("profiles.row.confidence"),
                             entry.latest.confidence.level.slug().to_string(),
                             false,
                         ),
-                        ("Trend", entry.trend.state.slug().to_string(), false),
-                        ("Direction", entry.trend.direction.slug().to_string(), false),
                         (
-                            "Median",
+                            self.tr("profiles.row.trend"),
+                            entry.trend.state.slug().to_string(),
+                            false,
+                        ),
+                        (
+                            self.tr("profiles.row.direction"),
+                            entry.trend.direction.slug().to_string(),
+                            false,
+                        ),
+                        (
+                            self.tr("profiles.row.median"),
                             entry
                                 .latest
                                 .summary
@@ -337,17 +365,18 @@ impl HardwareScopeApp {
                             true,
                         ),
                         (
-                            "Valid / missing",
+                            self.tr("profiles.row.valid_missing"),
                             format!(
-                                "{} / {} ({:.1}% coverage)",
+                                "{} / {} ({:.1}% {})",
                                 entry.latest.summary.valid,
                                 entry.latest.summary.missing,
-                                entry.latest.summary.coverage_percent
+                                entry.latest.summary.coverage_percent,
+                                self.tr("profiles.detail.coverage")
                             ),
                             true,
                         ),
                         (
-                            "Period",
+                            self.tr("profiles.row.period"),
                             format!(
                                 "{} .. {}",
                                 hardwarescope::model::format_unix_ms_utc(
@@ -361,14 +390,24 @@ impl HardwareScopeApp {
                         ),
                     ];
                     if let Some(drift) = &entry.latest.drift {
-                        rows.push(("Drift candidate", drift.explanation.clone(), false));
+                        rows.push((
+                            self.tr("profiles.row.drift"),
+                            drift.explanation.clone(),
+                            false,
+                        ));
                     }
                     if let Some(comparison) = &comparison {
                         rows.push((
-                            "Comparison",
+                            self.tr("profiles.row.comparison"),
                             format!(
-                                "compatible={} median delta {} ({})",
-                                comparison.compatible,
+                                "{}: {} · {} {} ({})",
+                                self.tr("profiles.detail.compatible"),
+                                self.tr(if comparison.compatible {
+                                    "common.yes"
+                                } else {
+                                    "common.no"
+                                }),
+                                self.tr("profiles.detail.median_delta"),
                                 comparison
                                     .median_delta
                                     .map(|value| format!("{value:+.6}"))

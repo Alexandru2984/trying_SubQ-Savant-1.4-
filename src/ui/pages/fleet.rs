@@ -239,21 +239,25 @@ impl HardwareScopeApp {
             let freshness = format!(
                 "{age} ({})",
                 match freshness {
-                    DataFreshness::Never => "no telemetry",
-                    DataFreshness::Fresh => "fresh",
-                    DataFreshness::Stale => "stale",
+                    DataFreshness::Never => self.tr("fleet.row.no_telemetry"),
+                    DataFreshness::Fresh => self.tr("fleet.row.fresh"),
+                    DataFreshness::Stale => self.tr("fleet.row.stale"),
                 }
             );
             let mut rows = vec![
-                ("Host", host.host.host_id.clone(), true),
-                ("Name", host.host.display_name.clone(), false),
+                (self.tr("fleet.row.host"), host.host.host_id.clone(), true),
                 (
-                    "Availability",
+                    self.tr("fleet.row.name"),
+                    host.host.display_name.clone(),
+                    false,
+                ),
+                (
+                    self.tr("fleet.row.availability"),
                     host.availability.as_str().to_string(),
                     false,
                 ),
                 (
-                    "Local diagnostics",
+                    self.tr("fleet.row.diagnostics"),
                     {
                         let summary = crate::app::fleet::host_diagnostic_summary(
                             host.availability,
@@ -268,7 +272,7 @@ impl HardwareScopeApp {
                     false,
                 ),
                 (
-                    "Energy capability",
+                    self.tr("fleet.row.energy_capability"),
                     {
                         let capabilities: Vec<&str> = host
                             .host
@@ -286,7 +290,7 @@ impl HardwareScopeApp {
                             .map(String::as_str)
                             .collect();
                         if capabilities.is_empty() {
-                            "not reported".to_string()
+                            self.tr("fleet.row.not_reported").to_string()
                         } else {
                             capabilities.join(", ")
                         }
@@ -294,52 +298,68 @@ impl HardwareScopeApp {
                     false,
                 ),
                 (
-                    "Energy freshness",
+                    self.tr("fleet.row.energy_freshness"),
                     {
                         let (age, freshness) =
                             data_freshness(now_ms, host.host.last_telemetry_ms, 60_000);
                         format!(
                             "{age} ({})",
                             match freshness {
-                                DataFreshness::Fresh => "fresh",
-                                DataFreshness::Stale => "stale",
-                                DataFreshness::Never => "no telemetry",
+                                DataFreshness::Fresh => self.tr("fleet.row.fresh"),
+                                DataFreshness::Stale => self.tr("fleet.row.stale"),
+                                DataFreshness::Never => self.tr("fleet.row.no_telemetry"),
                             }
                         )
                     },
                     false,
                 ),
-                ("Group", host.host.group.clone(), false),
-                ("Environment", host.host.environment.clone(), false),
-                ("Role", host.host.role.clone(), false),
-                ("OS", host.host.os.clone(), false),
-                ("Kernel", host.host.kernel.clone(), false),
-                ("Agent", host.host.agent_version.clone(), true),
+                (self.tr("fleet.row.group"), host.host.group.clone(), false),
                 (
-                    "Last seen (UTC)",
+                    self.tr("fleet.row.environment"),
+                    host.host.environment.clone(),
+                    false,
+                ),
+                (self.tr("fleet.row.role"), host.host.role.clone(), false),
+                (self.tr("fleet.row.os"), host.host.os.clone(), false),
+                (self.tr("fleet.row.kernel"), host.host.kernel.clone(), false),
+                (
+                    self.tr("fleet.row.agent"),
+                    host.host.agent_version.clone(),
+                    true,
+                ),
+                (
+                    self.tr("fleet.row.last_seen"),
                     host.host
                         .last_seen_ms
                         .map(format_unix_ms_utc)
-                        .unwrap_or_else(|| "never".into()),
+                        .unwrap_or_else(|| self.tr("fleet.row.never").into()),
                     true,
                 ),
                 (
-                    "Last telemetry (UTC)",
+                    self.tr("fleet.row.last_telemetry"),
                     host.host
                         .last_telemetry_ms
                         .map(format_unix_ms_utc)
-                        .unwrap_or_else(|| "never".into()),
+                        .unwrap_or_else(|| self.tr("fleet.row.never").into()),
                     true,
                 ),
-                ("Telemetry age", freshness, false),
-                ("Samples", host.samples.to_string(), true),
-                ("Containers", host.containers.to_string(), true),
-                ("Failed services", host.failed_services.to_string(), true),
+                (self.tr("fleet.row.telemetry_age"), freshness, false),
+                (self.tr("fleet.row.samples"), host.samples.to_string(), true),
+                (
+                    self.tr("fleet.row.containers"),
+                    host.containers.to_string(),
+                    true,
+                ),
+                (
+                    self.tr("fleet.row.failed_services"),
+                    host.failed_services.to_string(),
+                    true,
+                ),
             ];
             if host.host.identity_conflict {
                 rows.push((
-                    "Warning",
-                    "two agent instances reported the same boot".to_string(),
+                    self.tr("fleet.row.warning"),
+                    self.tr("fleet.row.identity_conflict").to_string(),
                     false,
                 ));
             }
@@ -608,14 +628,24 @@ impl HardwareScopeApp {
                 .text_size(px(9.5))
                 .text_color(theme.text_faint)
                 .child(SharedString::from(format!(
-                    "pending {} · running {} · interrupted {}",
+                    "{} {} · {} {} · {} {}",
+                    self.tr("fleet.count.pending"),
                     count(&states, "pending"),
+                    self.tr("fleet.count.running"),
                     count(&states, "running"),
+                    self.tr("fleet.count.interrupted"),
                     count(&states, "interrupted")
                 )))
                 .child(SharedString::from(format!(
-                    "grants valid {} · missing {} · invalid {} · not configured {}",
-                    grants.valid, grants.no_grant, grants.invalid, grants.not_configured
+                    "{} {} · {} {} · {} {} · {} {}",
+                    self.tr("fleet.count.grants"),
+                    grants.valid,
+                    self.tr("fleet.count.missing"),
+                    grants.no_grant,
+                    self.tr("fleet.count.invalid"),
+                    grants.invalid,
+                    self.tr("fleet.count.unconfigured"),
+                    grants.not_configured
                 )));
             let alerts = self
                 .fleet
@@ -718,7 +748,9 @@ impl HardwareScopeApp {
             .fleet
             .export_investigation_evidence(directory.as_deref())
         {
-            Ok(path) => self.status_message = format!("Exported {}", path.display()),
+            Ok(path) => {
+                self.status_message = format!("{} {}", self.tr("history.exported"), path.display())
+            }
             Err(error) => self.status_message = error,
         }
     }

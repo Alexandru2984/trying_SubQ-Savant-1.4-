@@ -113,7 +113,7 @@ impl HardwareScopeApp {
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.text)
-                                    .child(format!("Package {}", package.id)),
+                                    .child(format!("{} {}", self.tr("cpu.package"), package.id)),
                             )
                             .child(
                                 div()
@@ -177,14 +177,14 @@ impl HardwareScopeApp {
                         theme,
                         "cpu.packages",
                         core.map(|(package, _)| package.to_string())
-                            .unwrap_or_else(|| "unavailable".to_string()),
+                            .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                         true,
                     ))
                     .child(kv(
                         theme,
                         "cpu.cores",
                         core.map(|(_, core)| core.id.to_string())
-                            .unwrap_or_else(|| "unavailable".to_string()),
+                            .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                         true,
                     ))
                     .child(kv(
@@ -192,7 +192,7 @@ impl HardwareScopeApp {
                         "cpu.numa_nodes",
                         core.and_then(|(_, core)| core.numa_node)
                             .map(|node| node.to_string())
-                            .unwrap_or_else(|| "unavailable".to_string()),
+                            .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                         true,
                     ))
                     .child(kv(
@@ -205,16 +205,21 @@ impl HardwareScopeApp {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         })
-                        .unwrap_or_else(|| "unavailable".to_string()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                         true,
                     ))
-                    .child(kv(theme, "overview.cpu_usage", percent_text(usage), true))
+                    .child(kv(
+                        theme,
+                        "overview.cpu_usage",
+                        percent_text(theme, usage),
+                        true,
+                    ))
                     .child(kv(
                         theme,
                         "overview.cpu_frequency",
                         live.and_then(|sample| sample.frequency_hz)
                             .map(|value| Unit::Hertz.format(value))
-                            .unwrap_or_else(|| "unavailable".to_string()),
+                            .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                         true,
                     ))
                     .child(div().pt_1().child(availability_badge(theme, availability))),
@@ -291,7 +296,7 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_size(px(10.0))
                             .text_color(theme.accent)
-                            .child(percent_text(residency.residency_percent)),
+                            .child(percent_text(theme, residency.residency_percent)),
                     )
                     .child(div().flex_1().child(bar(
                         theme,
@@ -374,7 +379,9 @@ impl HardwareScopeApp {
                                     state
                                         .exit_latency_us
                                         .map(|value| format!("{value} µs"))
-                                        .unwrap_or_else(|| "unavailable".to_string()),
+                                        .unwrap_or_else(|| {
+                                            self.tr("value.unavailable").to_string()
+                                        }),
                                 ),
                         )
                         .child(
@@ -383,7 +390,7 @@ impl HardwareScopeApp {
                                 .font_family(theme.mono_font.clone())
                                 .text_size(px(10.0))
                                 .text_color(theme.accent)
-                                .child(percent_text(state.residency_percent)),
+                                .child(percent_text(theme, state.residency_percent)),
                         )
                         .child(
                             div()
@@ -395,7 +402,9 @@ impl HardwareScopeApp {
                                     state
                                         .usage_delta
                                         .map(|value| value.to_string())
-                                        .unwrap_or_else(|| "unavailable".to_string()),
+                                        .unwrap_or_else(|| {
+                                            self.tr("value.unavailable").to_string()
+                                        }),
                                 ),
                         )
                         .child(div().flex_1()),
@@ -429,7 +438,7 @@ impl HardwareScopeApp {
                         .map(|value| {
                             format!("{} (+{})", value, throttle.package_delta.unwrap_or(0))
                         })
-                        .unwrap_or_else(|| "unavailable".to_string()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                 )),
             );
             let mut cores = div().flex().flex_wrap().gap_2();

@@ -589,7 +589,10 @@ impl HardwareScopeApp {
             "DejaVu Sans Mono",
         );
         let system_prefers_dark = system_prefers_dark();
-        let mut theme = Theme::resolved(settings.theme.resolve(system_prefers_dark));
+        let mut theme = Theme::resolved(
+            settings.theme.resolve(system_prefers_dark),
+            settings.language,
+        );
         theme.ui_font = ui_font.clone();
         theme.mono_font = mono_font.clone();
 
@@ -976,7 +979,7 @@ impl HardwareScopeApp {
         } else if disconnected {
             self.benchmark.running = false;
             self.benchmark.receiver = None;
-            self.benchmark.error = Some("benchmark worker exited unexpectedly".to_string());
+            self.benchmark.error = Some(self.tr("benchmarks.worker_lost").to_string());
             if let Some(handle) = self.benchmark.handle.take() {
                 let _ = handle.join();
             }
@@ -1070,9 +1073,7 @@ impl HardwareScopeApp {
                         self.ingest_incident_event(change.to_incident_event(at_ms));
                     }
                 }
-                None => {
-                    self.status_message = "Inventory refresh worker exited unexpectedly".to_string()
-                }
+                None => self.status_message = self.tr("system.inventory_lost").to_string(),
             }
             changed = true;
         }
@@ -1164,7 +1165,7 @@ impl HardwareScopeApp {
                 let _ = handle.join();
             }
             self.analysis.loading = false;
-            self.analysis.error = Some("historical query worker exited unexpectedly".to_string());
+            self.analysis.error = Some(self.tr("history.query_lost").to_string());
             changed = true;
         }
         if let Some(result) = received {
@@ -1188,7 +1189,7 @@ impl HardwareScopeApp {
             match receiver.try_recv() {
                 Ok(result) => local_result = Some(result),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    local_result = Some(Err("local inference worker exited".to_string()));
+                    local_result = Some(Err(self.tr("investigation.local_lost").to_string()));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
@@ -1310,12 +1311,12 @@ impl HardwareScopeApp {
             )
         }) else {
             self.investigation.firmware_message =
-                Some("Firmware context unavailable: incident not found.".into());
+                Some(self.tr("investigation.firmware_no_incident").into());
             return;
         };
         let Some(storage) = self.storage.as_ref() else {
             self.investigation.firmware_message =
-                Some("Firmware context unavailable: local history is not open.".into());
+                Some(self.tr("investigation.firmware_no_history").into());
             return;
         };
         // One hour of margin on each side keeps nearby firmware observations
@@ -1367,14 +1368,15 @@ impl HardwareScopeApp {
     /// the selected incident. Links are contextual; no causation is claimed.
     pub(crate) fn create_hypothesis_from_firmware_context(&mut self) {
         let Some(incident_id) = self.investigation.selected_incident.clone() else {
-            self.investigation.hypothesis_message = Some("Select an incident first.".into());
+            self.investigation.hypothesis_message =
+                Some(self.tr("investigation.select_first").into());
             return;
         };
         let observations = self.investigation.firmware_context.clone();
         let imports = self.investigation.firmware_imports.clone();
         if observations.is_empty() && imports.is_empty() {
             self.investigation.hypothesis_message =
-                Some("No firmware context is available to link.".into());
+                Some(self.tr("investigation.no_firmware_context").into());
             return;
         }
         let now = hardwarescope::model::unix_millis();
@@ -1393,12 +1395,15 @@ impl HardwareScopeApp {
             Some(storage) => storage
                 .save_hypothesis(&hypothesis)
                 .map_err(|error| error.to_string()),
-            None => Err("local history is not open".to_string()),
+            None => Err(self.tr("history.storage_missing").to_string()),
         };
         match save {
             Ok(()) => {
-                self.investigation.hypothesis_message =
-                    Some(format!("Created hypothesis {}.", hypothesis.id));
+                self.investigation.hypothesis_message = Some(format!(
+                    "{} {}.",
+                    self.tr("investigation.hypothesis_created"),
+                    hypothesis.id
+                ));
                 self.refresh_firmware_context();
             }
             Err(error) => self.investigation.hypothesis_message = Some(error),
@@ -1857,7 +1862,7 @@ impl HardwareScopeApp {
             self.health_ui.after = Some(id);
         }
         self.reload_health_profiles();
-        self.status_message = format!("Hardware health: {state:?}");
+        self.status_message = format!("{} {state:?}", self.tr("topology.health.state"));
     }
 
     pub(crate) fn reload_health_profiles(&mut self) {
@@ -1886,7 +1891,10 @@ impl HardwareScopeApp {
                 }
             }
             Err(error) => {
-                self.health_ui.message = Some(format!("Health history unavailable: {error}"));
+                self.health_ui.message = Some(format!(
+                    "{} {error}",
+                    self.tr("topology.health.history_failed")
+                ));
             }
         }
     }
@@ -1913,14 +1921,20 @@ impl HardwareScopeApp {
         let before_profile = match storage.load_health_profile(before) {
             Ok(profile) => profile,
             Err(error) => {
-                self.health_ui.message = Some(format!("Health profile unavailable: {error}"));
+                self.health_ui.message = Some(format!(
+                    "{} {error}",
+                    self.tr("topology.health.profile_failed")
+                ));
                 return;
             }
         };
         let after_profile = match storage.load_health_profile(after) {
             Ok(profile) => profile,
             Err(error) => {
-                self.health_ui.message = Some(format!("Health profile unavailable: {error}"));
+                self.health_ui.message = Some(format!(
+                    "{} {error}",
+                    self.tr("topology.health.profile_failed")
+                ));
                 return;
             }
         };
@@ -1944,10 +1958,17 @@ impl HardwareScopeApp {
                 "json",
                 json.as_bytes(),
             ) {
-                Ok(path) => self.status_message = format!("Exported {}", path.display()),
-                Err(error) => self.status_message = format!("Export failed: {error}"),
+                Ok(path) => {
+                    self.status_message =
+                        format!("{} {}", self.tr("history.exported"), path.display())
+                }
+                Err(error) => {
+                    self.status_message = format!("{} {error}", self.tr("history.export_failed"))
+                }
             },
-            Err(error) => self.status_message = format!("Export failed: {error}"),
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("history.export_failed"))
+            }
         }
     }
 
@@ -2108,7 +2129,9 @@ impl HardwareScopeApp {
                 self.status_message =
                     format!("{} {}", self.tr("investigation.exported"), path.display())
             }
-            Err(error) => self.status_message = format!("Export failed: {error}"),
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("history.export_failed"))
+            }
         }
     }
 
@@ -2614,7 +2637,10 @@ impl HardwareScopeApp {
     }
 
     fn refresh_theme(&mut self) {
-        let mut theme = Theme::resolved(self.settings.theme.resolve(self.system_prefers_dark));
+        let mut theme = Theme::resolved(
+            self.settings.theme.resolve(self.system_prefers_dark),
+            self.settings.language,
+        );
         theme.ui_font = self.ui_font.clone();
         theme.mono_font = self.mono_font.clone();
         self.theme = theme;
@@ -2739,7 +2765,7 @@ impl HardwareScopeApp {
         let mut commands: Vec<PaletteCommand> = Page::ALL
             .iter()
             .map(|page| PaletteCommand {
-                label: format!("Go to {}", self.tr(page.label_key())),
+                label: format!("{} {}", self.tr("palette.go_to"), self.tr(page.label_key())),
                 action: PaletteAction::Navigate(*page),
             })
             .collect();
@@ -2819,7 +2845,7 @@ impl HardwareScopeApp {
             return;
         }
         if let Err(error) = self.settings.save_to(&self.settings_path) {
-            self.status_message = format!("Could not save settings: {error}");
+            self.status_message = format!("{} {error}", self.tr("settings.save_failed"));
         }
     }
 
@@ -2910,6 +2936,7 @@ impl HardwareScopeApp {
 
     pub(crate) fn cycle_language(&mut self) {
         self.settings.language = self.settings.language.next();
+        self.refresh_theme();
         self.persist();
     }
 
@@ -3217,7 +3244,7 @@ impl HardwareScopeApp {
             return;
         }
         let sender = self.create_tray_channel();
-        match crate::ui::tray_service::start(sender) {
+        match crate::ui::tray_service::start(sender, self.lang()) {
             Ok(()) => {
                 self.tray_started = true;
                 self.status_message = self.tr("tray.enabled").to_string();
@@ -3591,12 +3618,18 @@ impl HardwareScopeApp {
             self.recording_status = status.clone();
             self.status_message = match status.state {
                 RecordingState::Failed => format!(
-                    "Recording failed: {}",
+                    "{} {}",
+                    self.tr("history.recording_failed"),
                     status
                         .error
-                        .unwrap_or_else(|| "unknown database error".to_string())
+                        .unwrap_or_else(|| self.tr("history.unknown_error").to_string())
                 ),
-                _ => format!("Recording saved ({} samples)", status.samples_written),
+                _ => format!(
+                    "{} ({} {})",
+                    self.tr("history.recording_saved"),
+                    status.samples_written,
+                    self.tr("history.sample_count")
+                ),
             };
             self.reload_sessions();
         } else if !self.profile_owned {
@@ -3805,7 +3838,9 @@ impl HardwareScopeApp {
                 self.reload_snapshots();
                 self.status_message = self.tr("snapshot.renamed").to_string();
             }
-            Some(Err(error)) => self.status_message = format!("Rename failed: {error}"),
+            Some(Err(error)) => {
+                self.status_message = format!("{} {error}", self.tr("snapshot.rename_failed"))
+            }
             None => self.status_message = self.tr("history.storage_missing").to_string(),
         }
     }
@@ -3817,14 +3852,18 @@ impl HardwareScopeApp {
         match storage.retention_preview(self.settings.recording_retention_days, unix_millis()) {
             Ok(preview) => {
                 self.status_message = format!(
-                    "{}: {} sessions, {} samples",
+                    "{}: {} {}, {} {}",
                     self.tr("history.retention_preview"),
                     preview.sessions.len(),
-                    preview.total_samples
+                    self.tr("history.session_count"),
+                    preview.total_samples,
+                    self.tr("history.sample_count")
                 );
                 self.retention_preview = Some(preview);
             }
-            Err(error) => self.status_message = format!("Retention preview failed: {error}"),
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("history.retention_failed"))
+            }
         }
     }
 
@@ -4067,7 +4106,8 @@ impl HardwareScopeApp {
                         feed.submit_marker("start", unix_millis());
                     }
                     Err(error) => {
-                        self.status_message = format!("Telemetry correlation unavailable: {error}")
+                        self.status_message =
+                            format!("{} {error}", self.tr("benchmarks.telemetry_failed"))
                     }
                 }
             }
@@ -4499,7 +4539,9 @@ impl HardwareScopeApp {
                 self.benchmark.results.clear();
                 self.status_message = format!("{} {count}", self.tr("benchmarks.deleted"));
             }
-            Err(error) => self.status_message = format!("Delete failed: {error}"),
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("history.delete_failed"))
+            }
         }
     }
 
@@ -4547,7 +4589,7 @@ impl HardwareScopeApp {
             }
         };
         let Some(payload) = payload else {
-            self.status_message = "Could not serialize benchmark results".to_string();
+            self.status_message = self.tr("benchmarks.serialize_failed").to_string();
             return;
         };
         let extension = if format == ReportFormat::Json {
@@ -4556,8 +4598,12 @@ impl HardwareScopeApp {
             "csv"
         };
         match export::publish_bytes(&directory, "benchmarks", extension, &payload) {
-            Ok(path) => self.status_message = format!("Exported {}", path.display()),
-            Err(error) => self.status_message = format!("Export failed: {error}"),
+            Ok(path) => {
+                self.status_message = format!("{} {}", self.tr("history.exported"), path.display())
+            }
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("history.export_failed"))
+            }
         }
     }
 
@@ -4765,8 +4811,12 @@ impl HardwareScopeApp {
             extension,
             &payload,
         ) {
-            Ok(path) => self.status_message = format!("Exported {}", path.display()),
-            Err(error) => self.status_message = format!("Export failed: {error}"),
+            Ok(path) => {
+                self.status_message = format!("{} {}", self.tr("history.exported"), path.display())
+            }
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("history.export_failed"))
+            }
         }
     }
 
@@ -4848,7 +4898,9 @@ impl HardwareScopeApp {
                 self.reload_snapshots();
                 self.status_message = self.tr("snapshot.saved").to_string();
             }
-            Some(Err(error)) => self.status_message = format!("Snapshot failed: {error}"),
+            Some(Err(error)) => {
+                self.status_message = format!("{} {error}", self.tr("snapshot.save_failed"))
+            }
             None => self.status_message = self.tr("history.storage_missing").to_string(),
         }
     }
@@ -4974,7 +5026,9 @@ impl HardwareScopeApp {
                 self.reload_snapshots();
                 self.status_message = self.tr("snapshot.deleted").to_string();
             }
-            Some(Err(error)) => self.status_message = format!("Delete failed: {error}"),
+            Some(Err(error)) => {
+                self.status_message = format!("{} {error}", self.tr("history.delete_failed"))
+            }
             None => self.status_message = self.tr("history.storage_missing").to_string(),
         }
     }
@@ -5013,8 +5067,12 @@ impl HardwareScopeApp {
             extension,
             &payload,
         ) {
-            Ok(path) => self.status_message = format!("Exported {}", path.display()),
-            Err(error) => self.status_message = format!("Export failed: {error}"),
+            Ok(path) => {
+                self.status_message = format!("{} {}", self.tr("history.exported"), path.display())
+            }
+            Err(error) => {
+                self.status_message = format!("{} {error}", self.tr("history.export_failed"))
+            }
         }
     }
 
@@ -5106,7 +5164,9 @@ impl HardwareScopeApp {
                     path.display()
                 ))
             }
-            Err(error) => self.report.message = Some(format!("Could not save report: {error}")),
+            Err(error) => {
+                self.report.message = Some(format!("{} {error}", self.tr("reports.save_failed")))
+            }
         }
     }
 
@@ -5118,7 +5178,7 @@ impl HardwareScopeApp {
         self.refresh_theme();
         self.apply_sampling_config();
         self.persist();
-        self.status_message = "HardwareScope settings reset".to_string();
+        self.status_message = self.tr("settings.reset_done").to_string();
     }
 
     pub(crate) fn add_alert(&mut self) {

@@ -194,7 +194,7 @@ pub fn interactive_chart(
             .justify_center()
             .text_size(px(10.5))
             .text_color(theme.text_faint)
-            .child("No samples in the selected window");
+            .child(theme.tr("chart.no_samples"));
     };
     let range = visible_range(full, &view);
     let values = value_bounds(&series, range);
@@ -215,8 +215,8 @@ pub fn interactive_chart(
                     Some(point) => point
                         .value
                         .map(|value| series.unit.format(value))
-                        .unwrap_or_else(|| "unavailable".to_string()),
-                    None => "no data".to_string(),
+                        .unwrap_or_else(|| theme.tr("value.unavailable").to_string()),
+                    None => theme.tr("chart.no_data").to_string(),
                 };
                 (series.label.to_string(), text, series.color)
             })
@@ -358,7 +358,11 @@ pub fn interactive_chart(
                 .gap_1()
                 .child(event_chip(
                     theme,
-                    if view.frozen { "LIVE" } else { "FREEZE" },
+                    if view.frozen {
+                        theme.tr("chip.live")
+                    } else {
+                        theme.tr("chip.freeze")
+                    },
                     format!("chart-{selector}-freeze"),
                     ChartEvent::ToggleFreeze { full },
                     Rc::clone(&callback),
@@ -393,7 +397,7 @@ pub fn interactive_chart(
                 ))
                 .child(event_chip(
                     theme,
-                    "RESET",
+                    theme.tr("chip.reset"),
                     format!("chart-{selector}-reset"),
                     ChartEvent::Reset,
                     callback,

@@ -30,16 +30,16 @@ impl CompactWindow {
     }
 }
 
-fn percent(value: Option<f64>) -> String {
+fn percent(theme: &Theme, value: Option<f64>) -> String {
     value
         .map(|value| format!("{value:.1} %"))
-        .unwrap_or_else(|| "unavailable".to_string())
+        .unwrap_or_else(|| theme.tr("value.unavailable").to_string())
 }
 
-fn rate(value: Option<f64>) -> String {
+fn rate(theme: &Theme, value: Option<f64>) -> String {
     value
         .map(|value| Unit::BytesPerSecond.format(value))
-        .unwrap_or_else(|| "unavailable".to_string())
+        .unwrap_or_else(|| theme.tr("value.unavailable").to_string())
 }
 
 fn compact_row(theme: &Theme, label: &'static str, value: String, color: Rgba) -> impl IntoElement {
@@ -95,7 +95,7 @@ impl Render for CompactWindow {
                 CompactMetric::Cpu => (
                     format!(
                         "{} · {}",
-                        percent(app.snapshot.cpu.total_usage_percent),
+                        percent(&theme, app.snapshot.cpu.total_usage_percent),
                         app.temperature_text(cpu_temperature)
                     ),
                     theme.chart_cpu,
@@ -103,17 +103,20 @@ impl Render for CompactWindow {
                 CompactMetric::Gpu => (
                     format!(
                         "{} · {}",
-                        percent(gpu.and_then(|sample| sample.utilization_percent)),
+                        percent(&theme, gpu.and_then(|sample| sample.utilization_percent)),
                         app.temperature_text(gpu.and_then(|sample| sample.temperature_c))
                     ),
                     theme.chart_gpu,
                 ),
-                CompactMetric::Memory => (percent(memory), theme.chart_memory),
-                CompactMetric::Network => {
-                    (format!("↓ {} ↑ {}", rate(rx), rate(tx)), theme.chart_rx)
+                CompactMetric::Memory => (percent(&theme, memory), theme.chart_memory),
+                CompactMetric::Network => (
+                    format!("↓ {} ↑ {}", rate(&theme, rx), rate(&theme, tx)),
+                    theme.chart_rx,
+                ),
+                CompactMetric::Storage => {
+                    (percent(&theme, app.storage_utilization()), theme.chart_disk)
                 }
-                CompactMetric::Storage => (percent(app.storage_utilization()), theme.chart_disk),
-                CompactMetric::Battery => (percent(battery), theme.warning),
+                CompactMetric::Battery => (percent(&theme, battery), theme.warning),
             };
             rows = rows.child(compact_row(
                 &theme,
@@ -145,7 +148,7 @@ impl Render for CompactWindow {
                     )
                     .child(tagged_chip(
                         &theme,
-                        "CLOSE",
+                        theme.tr("chip.close"),
                         "compact-close",
                         false,
                         cx.listener(|_app, _, window, cx| {

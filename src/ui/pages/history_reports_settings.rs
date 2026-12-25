@@ -81,7 +81,7 @@ impl HardwareScopeApp {
                     )))
                     .child(tagged_chip(
                         theme,
-                        "OPEN",
+                        self.tr("chip.open"),
                         format!("open-{id}"),
                         self.analysis.session_id == Some(id),
                         cx.listener(move |app, _, _, cx| {
@@ -91,7 +91,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "NAME",
+                        self.tr("chip.name"),
                         format!("name-{id}"),
                         self.view
                             .session_edit
@@ -105,7 +105,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "DESC",
+                        self.tr("chip.description"),
                         format!("desc-{id}"),
                         self.view.session_edit.as_ref().is_some_and(|edit| {
                             edit.id == id && edit.field == SessionField::Description
@@ -139,7 +139,7 @@ impl HardwareScopeApp {
                         if self.session_delete_armed == Some(id) {
                             self.tr("history.confirm_delete")
                         } else {
-                            "DEL"
+                            self.tr("chip.delete")
                         },
                         format!("del-{id}"),
                         self.session_delete_armed == Some(id),
@@ -283,10 +283,12 @@ impl HardwareScopeApp {
                                         .text_size(px(10.0))
                                         .text_color(theme.text_muted)
                                         .child(format!(
-                                            "{}: {} sessions · {} samples",
+                                            "{}: {} {} · {} {}",
                                             self.tr("history.eligible"),
                                             preview.sessions.len(),
-                                            preview.total_samples
+                                            self.tr("history.session_count"),
+                                            preview.total_samples,
+                                            self.tr("history.sample_count")
                                         )),
                                 )
                                 .child(tagged_chip(
@@ -407,7 +409,7 @@ impl HardwareScopeApp {
                             .gap_2()
                             .child(chip(
                                 theme,
-                                "PREV",
+                                self.tr("chip.previous"),
                                 false,
                                 cx.listener(|app, _, _, cx| {
                                     app.view.history_page = app.view.history_page.saturating_sub(1);
@@ -416,7 +418,7 @@ impl HardwareScopeApp {
                             ))
                             .child(chip(
                                 theme,
-                                "NEXT",
+                                self.tr("chip.next"),
                                 false,
                                 cx.listener(|app, _, _, cx| {
                                     app.view.history_page = app.view.history_page.saturating_add(1);
@@ -775,7 +777,7 @@ impl HardwareScopeApp {
                     )
                     .child(tagged_chip(
                         theme,
-                        "METRIC",
+                        self.tr("chip.metric"),
                         format!("alert-metric-{index}"),
                         false,
                         cx.listener(move |app, _, _, cx| {

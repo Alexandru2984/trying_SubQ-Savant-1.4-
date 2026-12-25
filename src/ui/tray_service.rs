@@ -5,12 +5,16 @@
 
 use std::sync::mpsc::Sender;
 
+use hardwarescope::config::Language;
+use hardwarescope::i18n::t;
 use hardwarescope::tray::TrayAction;
 use ksni::blocking::TrayMethods as _;
 
 pub struct HardwareScopeTray {
     sender: Sender<TrayAction>,
     paused: bool,
+    /// Language at the time the tray was started.
+    language: Language,
 }
 
 impl ksni::Tray for HardwareScopeTray {
@@ -30,7 +34,7 @@ impl ksni::Tray for HardwareScopeTray {
         use ksni::menu::*;
         vec![
             StandardItem {
-                label: "Open HardwareScope".to_string(),
+                label: t(self.language, "tray.menu.open").to_string(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.sender.send(TrayAction::Open);
                 }),
@@ -39,9 +43,9 @@ impl ksni::Tray for HardwareScopeTray {
             .into(),
             StandardItem {
                 label: if self.paused {
-                    "Resume monitoring".to_string()
+                    t(self.language, "tray.menu.resume").to_string()
                 } else {
-                    "Pause monitoring".to_string()
+                    t(self.language, "tray.menu.pause").to_string()
                 },
                 activate: Box::new(|this: &mut Self| {
                     let action = if this.paused {
@@ -56,7 +60,7 @@ impl ksni::Tray for HardwareScopeTray {
             }
             .into(),
             StandardItem {
-                label: "Minimize to tray".to_string(),
+                label: t(self.language, "tray.menu.minimize").to_string(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.sender.send(TrayAction::MinimizeToTray);
                 }),
@@ -65,7 +69,7 @@ impl ksni::Tray for HardwareScopeTray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Exit".to_string(),
+                label: t(self.language, "tray.menu.exit").to_string(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.sender.send(TrayAction::Exit);
                 }),
@@ -79,13 +83,14 @@ impl ksni::Tray for HardwareScopeTray {
 /// Start the tray on a dedicated thread. Returns once the thread is created;
 /// registration errors are reported on the app's status line by the caller's
 /// channel when possible, and never crash the application.
-pub fn start(sender: Sender<TrayAction>) -> Result<(), String> {
+pub fn start(sender: Sender<TrayAction>, language: Language) -> Result<(), String> {
     std::thread::Builder::new()
         .name("hardwarescope-tray".to_string())
         .spawn(move || {
             let tray = HardwareScopeTray {
                 sender: sender.clone(),
                 paused: false,
+                language,
             };
             match tray.spawn() {
                 Ok(_handle) => {
@@ -130,6 +135,7 @@ mod tests {
         let mut tray = HardwareScopeTray {
             sender,
             paused: false,
+            language: Language::Romanian,
         };
         for item in standard_items(&tray) {
             (item.activate)(&mut tray);

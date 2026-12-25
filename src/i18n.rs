@@ -67,6 +67,62 @@ mod tests {
     }
 
     #[test]
+    fn keys_used_by_the_interface_exist() {
+        fn sources(directory: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(directory).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, files);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![root.join("app.rs")];
+        sources(&root.join("app"), &mut files);
+        sources(&root.join("ui"), &mut files);
+        let english = parse(ENGLISH_JSON);
+        let mut used = 0;
+        let mut missing = Vec::new();
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for call in text.split("tr(\"").skip(1) {
+                let key = call.split('"').next().unwrap_or_default();
+                used += 1;
+                if !english.contains_key(key) {
+                    missing.push(format!("{}: {key}", file.display()));
+                }
+            }
+        }
+        assert!(used > 500, "only {used} keys were found in the sources");
+        // Keys that reach the interface through a `label_key` or `title_key`.
+        for (file, prefix) in [
+            ("topology.rs", "topology."),
+            ("pcie_link.rs", "investigation.event."),
+            ("network_state.rs", "investigation.event."),
+            ("usb_state.rs", "investigation.event."),
+            ("filesystem_state.rs", "investigation.event."),
+            ("battery_state.rs", "investigation.event."),
+            ("bench_suite.rs", "benchmarks.incompatible."),
+        ] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let mut found = false;
+            for arm in text.split("=> \"").skip(1) {
+                let key = arm.split('"').next().unwrap_or_default();
+                if key.starts_with(prefix) {
+                    found = true;
+                    if !english.contains_key(key) {
+                        missing.push(format!("{file}: {key}"));
+                    }
+                }
+            }
+            assert!(found, "no {prefix} keys in {file}");
+        }
+        assert!(missing.is_empty(), "unknown keys: {missing:?}");
+    }
+
+    #[test]
     fn translations_are_non_empty() {
         for language in [Language::English, Language::Romanian] {
             for (key, value) in table(language) {

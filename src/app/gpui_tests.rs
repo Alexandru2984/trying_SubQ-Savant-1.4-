@@ -50,7 +50,7 @@ fn test_app_with_inventory(
     let available = cx.text_system().all_font_names();
     let ui_font = pick_font(&available, &["DejaVu Sans"], "DejaVu Sans");
     let mono_font = pick_font(&available, &["DejaVu Sans Mono"], "DejaVu Sans Mono");
-    let mut theme = Theme::resolved(settings.theme.resolve(true));
+    let mut theme = Theme::resolved(settings.theme.resolve(true), settings.language);
     theme.ui_font = ui_font.clone();
     theme.mono_font = mono_font.clone();
     let topology = hardwarescope::topology::build(&inventory, &snapshot);
@@ -1894,6 +1894,20 @@ async fn graphical_restart_restores_persisted_state(cx: &mut TestAppContext) {
     assert!(app2.read_with(_cx2, |app, _| app.settings.language == Language::Romanian));
     assert!(app2.read_with(_cx2, |app, _| !app.sessions.is_empty()));
     assert!(app2.read_with(_cx2, |app, _| !app.saved_snapshots.is_empty()));
+}
+
+#[gpui::test]
+async fn component_text_follows_the_selected_language(cx: &mut TestAppContext) {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        assert_eq!(app.theme.tr("value.unavailable"), "unavailable");
+        app.cycle_language();
+        assert_eq!(app.theme.tr("value.unavailable"), "indisponibil");
+    });
 }
 
 #[gpui::test]

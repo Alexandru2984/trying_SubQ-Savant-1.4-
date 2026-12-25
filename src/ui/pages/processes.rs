@@ -19,7 +19,7 @@ impl HardwareScopeApp {
                     battery
                         .capacity_percent
                         .map(|v| format!("{v:.1} %"))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -27,7 +27,7 @@ impl HardwareScopeApp {
                     battery
                         .health_percent_estimate
                         .map(|v| format!("{v:.1} %"))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -35,7 +35,7 @@ impl HardwareScopeApp {
                     battery
                         .time_remaining_s
                         .map(duration_text)
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -43,7 +43,7 @@ impl HardwareScopeApp {
                     battery
                         .power_w
                         .map(|v| Unit::Watts.format(v))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -51,7 +51,7 @@ impl HardwareScopeApp {
                     battery
                         .voltage_v
                         .map(|v| Unit::Volts.format(v))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -59,7 +59,7 @@ impl HardwareScopeApp {
                     battery
                         .current_a
                         .map(|v| Unit::Amperes.format(v))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -67,7 +67,7 @@ impl HardwareScopeApp {
                     battery
                         .cycle_count
                         .map(|v| v.to_string())
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -81,7 +81,7 @@ impl HardwareScopeApp {
                                 self.tr("power.offline").to_string()
                             }
                         })
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     false,
                 ),
                 (
@@ -154,7 +154,7 @@ impl HardwareScopeApp {
                                 domain
                                     .average_power_w
                                     .map(|v| Unit::Watts.format(v))
-                                    .unwrap_or_else(|| "unavailable".into()),
+                                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                             ),
                     )
                     .child(
@@ -240,7 +240,10 @@ impl HardwareScopeApp {
             format!(
                 "{}: {}",
                 self.tr("energy.domain"),
-                self.energy.domain.as_deref().unwrap_or("all")
+                self.energy
+                    .domain
+                    .as_deref()
+                    .unwrap_or(self.tr("value.all"))
             ),
             "energy-domain-filter",
             self.energy.domain.is_some(),
@@ -512,10 +515,15 @@ impl HardwareScopeApp {
                     .text_color(theme.text_faint)
                     .child(SharedString::from(match latest_recovery {
                         Some(window) => format!(
-                            "last recovery {} ms · drop {:.1} °C · settled {}",
-                            window.duration_ms, window.drop_c, window.settled
+                            "{} {} ms · {} {:.1} °C · {} {}",
+                            self.tr("thermal.recovery.last"),
+                            window.duration_ms,
+                            self.tr("thermal.recovery.drop"),
+                            window.drop_c,
+                            self.tr("thermal.recovery.settled"),
+                            self.tr(if window.settled { "common.yes" } else { "common.no" })
                         ),
-                        None => "no recovery window observed".to_string(),
+                        None => self.tr("thermal.no_recovery").to_string(),
                     })),
             )
             .child(interactive_chart(
@@ -607,18 +615,59 @@ impl HardwareScopeApp {
             QueryState::Ready => {
                 if let Some(report) = &self.battery.report {
                     let capacity = &report.capacity;
-                    body = body.child(div().text_size(px(9.5)).font_family(theme.mono_font.clone()).text_color(theme.text_faint).child(SharedString::from(format!(
-                        "full {} Wh -> {} Wh · design {} Wh · observed change {} · design ratio {}",
-                        capacity.earliest_full_wh.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
-                        capacity.latest_full_wh.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
-                        capacity.design_wh.map(|v| format!("{v:.2}")).unwrap_or_else(|| "-".into()),
-                        capacity.observed_change_percent.map(|v| format!("{v:+.2}%")).unwrap_or_else(|| "-".into()),
-                        capacity.design_ratio_percent.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "-".into())
-                    ))));
-                    body = body.child(div().text_size(px(9.5)).text_color(theme.text_faint).child(SharedString::from(match &report.runtime {
-                        Ok(estimate) => format!("runtime estimate {:.0} min at {:.2} W ({} samples, variability {:.1}%)", estimate.minutes, estimate.discharge_watts, estimate.observations, estimate.variability_percent),
-                        Err(refusal) => format!("runtime estimate refused: {}", refusal.slug()),
-                    })));
+                    body = body.child(
+                        div()
+                            .text_size(px(9.5))
+                            .font_family(theme.mono_font.clone())
+                            .text_color(theme.text_faint)
+                            .child(SharedString::from(format!(
+                                "{} {} Wh -> {} Wh · {} {} Wh · {} {} · {} {}",
+                                self.tr("battery.capacity.full"),
+                                capacity
+                                    .earliest_full_wh
+                                    .map(|v| format!("{v:.2}"))
+                                    .unwrap_or_else(|| "-".into()),
+                                capacity
+                                    .latest_full_wh
+                                    .map(|v| format!("{v:.2}"))
+                                    .unwrap_or_else(|| "-".into()),
+                                self.tr("battery.capacity.design"),
+                                capacity
+                                    .design_wh
+                                    .map(|v| format!("{v:.2}"))
+                                    .unwrap_or_else(|| "-".into()),
+                                self.tr("battery.capacity.change"),
+                                capacity
+                                    .observed_change_percent
+                                    .map(|v| format!("{v:+.2}%"))
+                                    .unwrap_or_else(|| "-".into()),
+                                self.tr("battery.capacity.ratio"),
+                                capacity
+                                    .design_ratio_percent
+                                    .map(|v| format!("{v:.2}%"))
+                                    .unwrap_or_else(|| "-".into())
+                            ))),
+                    );
+                    body = body.child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                        SharedString::from(match &report.runtime {
+                            Ok(estimate) => format!(
+                                "{} {:.0} min {} {:.2} W ({} {}, {} {:.1}%)",
+                                self.tr("battery.runtime.estimate"),
+                                estimate.minutes,
+                                self.tr("battery.runtime.at"),
+                                estimate.discharge_watts,
+                                estimate.observations,
+                                self.tr("battery.runtime.samples"),
+                                self.tr("battery.runtime.variability"),
+                                estimate.variability_percent
+                            ),
+                            Err(refusal) => format!(
+                                "{}: {}",
+                                self.tr("battery.runtime.refused"),
+                                refusal.slug()
+                            ),
+                        }),
+                    ));
                     let points: Vec<hardwarescope::history::SeriesPoint> = capacity
                         .points
                         .iter()
@@ -644,7 +693,7 @@ impl HardwareScopeApp {
                             theme,
                             "battery-analytics-chart",
                             vec![ChartSeries::new(
-                                "full-charge Wh".to_string(),
+                                self.tr("battery.full_charge_wh").to_string(),
                                 points,
                                 theme.accent,
                                 Unit::Text,
@@ -721,7 +770,7 @@ impl HardwareScopeApp {
                             .text_color(theme.text_muted)
                             .child(
                                 info.and_then(|i| i.operational_state.clone())
-                                    .unwrap_or_else(|| "unknown".into()),
+                                    .unwrap_or_else(|| self.tr("network.state_unknown").into()),
                             ),
                     )
                     .child(
@@ -732,7 +781,7 @@ impl HardwareScopeApp {
                             .child(
                                 info.and_then(|i| i.speed_mbps)
                                     .map(|speed| format!("{speed} Mb/s"))
-                                    .unwrap_or_else(|| "unavailable".into()),
+                                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                             ),
                     )
                     .child(
@@ -756,14 +805,20 @@ impl HardwareScopeApp {
                                         .font_family(theme.mono_font.clone())
                                         .text_size(px(10.5))
                                         .text_color(theme.chart_rx)
-                                        .child(format!("↓ {}", rate_text(sample.rx_bytes_per_sec))),
+                                        .child(format!(
+                                            "↓ {}",
+                                            rate_text(theme, sample.rx_bytes_per_sec)
+                                        )),
                                 )
                                 .child(
                                     div()
                                         .font_family(theme.mono_font.clone())
                                         .text_size(px(10.5))
                                         .text_color(theme.chart_tx)
-                                        .child(format!("↑ {}", rate_text(sample.tx_bytes_per_sec))),
+                                        .child(format!(
+                                            "↑ {}",
+                                            rate_text(theme, sample.tx_bytes_per_sec)
+                                        )),
                                 ),
                         ),
                     )
@@ -786,12 +841,46 @@ impl HardwareScopeApp {
             .flex()
             .flex_col()
             .gap_5()
-            .child(page_header(theme, self.tr("nav.network"), "Throughput uses /proc/net/dev deltas. Virtual interfaces are never summed with physical ones."))
+            .child(page_header(
+                theme,
+                self.tr("nav.network"),
+                self.tr("network.subtitle"),
+            ))
             .child(
-                panel(theme).p_4().flex().items_center().gap_6()
+                panel(theme)
+                    .p_4()
+                    .flex()
+                    .items_center()
+                    .gap_6()
                     .child(section_title(theme, self.tr("network.aggregate")))
-                    .child(div().flex().items_center().gap_2().child(div().size(px(5.0)).rounded_full().bg(theme.chart_rx)).child(div().font_family(theme.mono_font.clone()).text_size(px(11.0)).text_color(theme.text).child(rate_text(rx))))
-                    .child(div().flex().items_center().gap_2().child(div().size(px(5.0)).rounded_full().bg(theme.chart_tx)).child(div().font_family(theme.mono_font.clone()).text_size(px(11.0)).text_color(theme.text).child(rate_text(tx))))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(5.0)).rounded_full().bg(theme.chart_rx))
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text)
+                                    .child(rate_text(theme, rx)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(5.0)).rounded_full().bg(theme.chart_tx))
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text)
+                                    .child(rate_text(theme, tx)),
+                            ),
+                    )
                     .child(div().flex_1())
                     .child(chip(theme, self.tr("network.physical"), true, |_, _, _| {})),
             )
@@ -886,7 +975,7 @@ impl HardwareScopeApp {
                     ))
                     .child(chip(
                         theme,
-                        "NAME",
+                        self.tr("chip.name"),
                         sort == ProcessSort::Name,
                         cx.listener(|app, _, _, cx| {
                             app.view.activate_process_sort(ProcessSort::Name);
@@ -904,7 +993,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "TREE",
+                        self.tr("chip.tree"),
                         "process-tree",
                         self.view.process_tree,
                         cx.listener(|app, _, _, cx| {
@@ -980,7 +1069,7 @@ impl HardwareScopeApp {
                             process
                                 .threads
                                 .map(|v| v.to_string())
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
@@ -988,20 +1077,22 @@ impl HardwareScopeApp {
                             process
                                 .ppid
                                 .map(|v| v.to_string())
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         )),
                 );
                 if let Some(info) = &self.cgroup_info {
                     let memory = |value: Option<u64>| {
                         value
                             .map(|v| Unit::Bytes.format(v as f64))
-                            .unwrap_or_else(|| "unavailable".into())
+                            .unwrap_or_else(|| self.tr("value.unavailable").into())
                     };
                     body = body
                         .child(kv_value(
                             theme,
                             "cgroup v2",
-                            info.path.clone().unwrap_or_else(|| "unavailable".into()),
+                            info.path
+                                .clone()
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
@@ -1013,25 +1104,25 @@ impl HardwareScopeApp {
                             "memory.max",
                             info.memory_max_bytes
                                 .map(|v| Unit::Bytes.format(v as f64))
-                                .unwrap_or_else(|| "unlimited / unavailable".into()),
+                                .unwrap_or_else(|| self.tr("processes.cgroup.unlimited").into()),
                         ))
                         .child(kv_value(
                             theme,
-                            "memory usage",
+                            self.tr("processes.cgroup.memory_usage"),
                             hardwarescope::platform::linux::cgroup::memory_usage_percent(info)
                                 .map(|v| format!("{v:.1} %"))
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
-                            "CPU throttled",
+                            self.tr("processes.cgroup.throttled"),
                             hardwarescope::platform::linux::cgroup::cpu_throttle_percent(&info.cpu)
                                 .map(|v| format!("{v:.1} %"))
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
-                            "io read/write",
+                            self.tr("processes.cgroup.io"),
                             format!(
                                 "{} / {}",
                                 memory(info.io_read_bytes),
@@ -1040,18 +1131,18 @@ impl HardwareScopeApp {
                         ))
                         .child(kv_value(
                             theme,
-                            "pressure mem/cpu/io",
+                            self.tr("processes.cgroup.pressure"),
                             format!(
                                 "{} / {} / {}",
                                 info.memory_pressure_some_avg10
                                     .map(|v| format!("{v:.2} %"))
-                                    .unwrap_or_else(|| "unavailable".into()),
+                                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                                 info.cpu_pressure_some_avg10
                                     .map(|v| format!("{v:.2} %"))
-                                    .unwrap_or_else(|| "unavailable".into()),
+                                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                                 info.io_pressure_some_avg10
                                     .map(|v| format!("{v:.2} %"))
-                                    .unwrap_or_else(|| "unavailable".into()),
+                                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                             ),
                         ))
                         .child(availability_badge(theme, info.availability));
@@ -1124,13 +1215,13 @@ impl HardwareScopeApp {
                             .child(
                                 latest
                                     .map(|value| format!("{value:.1} %"))
-                                    .unwrap_or_else(|| "unavailable".into()),
+                                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                             ),
                     )
                     .child(div().flex_1())
                     .child(tagged_chip(
                         theme,
-                        "UNPIN",
+                        self.tr("chip.unpin"),
                         format!("unpin-{index}"),
                         false,
                         cx.listener(move |app, _, _, cx| {

@@ -13,17 +13,29 @@ impl HardwareScopeApp {
             ("memory.total", self.size_text(memory.total_bytes), false),
             (
                 "memory.available",
-                bytes_text(memory.available_bytes),
+                bytes_text(theme, memory.available_bytes),
                 false,
             ),
-            ("memory.used", bytes_text(memory.used_bytes), false),
-            ("memory.free", bytes_text(memory.free_bytes), false),
-            ("memory.cached", bytes_text(memory.cached_bytes), false),
-            ("memory.buffers", bytes_text(memory.buffers_bytes), false),
-            ("memory.shared", bytes_text(memory.shared_bytes), false),
+            ("memory.used", bytes_text(theme, memory.used_bytes), false),
+            ("memory.free", bytes_text(theme, memory.free_bytes), false),
+            (
+                "memory.cached",
+                bytes_text(theme, memory.cached_bytes),
+                false,
+            ),
+            (
+                "memory.buffers",
+                bytes_text(theme, memory.buffers_bytes),
+                false,
+            ),
+            (
+                "memory.shared",
+                bytes_text(theme, memory.shared_bytes),
+                false,
+            ),
             (
                 "memory.reclaimable",
-                bytes_text(memory.reclaimable_bytes),
+                bytes_text(theme, memory.reclaimable_bytes),
                 false,
             ),
             (
@@ -33,15 +45,15 @@ impl HardwareScopeApp {
             ),
             (
                 "memory.swap_used",
-                bytes_text(memory.swap_used_bytes),
+                bytes_text(theme, memory.swap_used_bytes),
                 false,
             ),
             (
                 "memory.swap_activity",
                 format!(
                     "in {} · out {}",
-                    rate_text(memory.swap_in_bytes_per_sec),
-                    rate_text(memory.swap_out_bytes_per_sec)
+                    rate_text(theme, memory.swap_in_bytes_per_sec),
+                    rate_text(theme, memory.swap_out_bytes_per_sec)
                 ),
                 true,
             ),
@@ -50,7 +62,7 @@ impl HardwareScopeApp {
                 memory
                     .pressure_some_avg10
                     .map(|v| format!("{v:.2} %"))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
@@ -58,15 +70,15 @@ impl HardwareScopeApp {
                 memory
                     .pressure_full_avg10
                     .map(|v| format!("{v:.2} %"))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "memory.anonymous",
-                bytes_text(memory.anonymous_bytes),
+                bytes_text(theme, memory.anonymous_bytes),
                 false,
             ),
-            ("memory.slab", bytes_text(memory.slab_bytes), false),
+            ("memory.slab", bytes_text(theme, memory.slab_bytes), false),
             (
                 "memory.hugepages",
                 format!(
@@ -74,12 +86,12 @@ impl HardwareScopeApp {
                     memory
                         .hugepages_total
                         .map(|v| v.to_string())
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     memory
                         .hugepages_free
                         .map(|v| v.to_string())
-                        .unwrap_or_else(|| "unavailable".into()),
-                    bytes_text(memory.hugepage_size_bytes)
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
+                    bytes_text(theme, memory.hugepage_size_bytes)
                 ),
                 true,
             ),
@@ -90,11 +102,11 @@ impl HardwareScopeApp {
                     memory
                         .minor_faults_per_sec
                         .map(|v| format!("{v:.0}"))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     memory
                         .major_faults_per_sec
                         .map(|v| format!("{v:.1}"))
-                        .unwrap_or_else(|| "unavailable".into())
+                        .unwrap_or_else(|| self.tr("value.unavailable").into())
                 ),
                 true,
             ),
@@ -103,7 +115,7 @@ impl HardwareScopeApp {
                 memory
                     .zswap_enabled
                     .map(|enabled| if enabled { "enabled" } else { "disabled" })
-                    .unwrap_or("unavailable")
+                    .unwrap_or(self.tr("value.unavailable"))
                     .to_string(),
                 false,
             ),
@@ -127,13 +139,13 @@ impl HardwareScopeApp {
                         div()
                             .flex()
                             .justify_between()
-                            .child(section_title(theme, "Physical memory"))
+                            .child(section_title(theme, self.tr("memory.physical_title")))
                             .child(
                                 div()
                                     .font_family(theme.mono_font.clone())
                                     .text_size(px(11.0))
                                     .text_color(theme.text)
-                                    .child(percent_text(percent)),
+                                    .child(percent_text(theme, percent)),
                             ),
                     )
                     .child(bar(theme, percent.map(|v| v / 100.0), theme.chart_memory))
@@ -141,13 +153,13 @@ impl HardwareScopeApp {
                         div()
                             .flex()
                             .justify_between()
-                            .child(section_title(theme, "Swap"))
+                            .child(section_title(theme, self.tr("memory.swap_title")))
                             .child(
                                 div()
                                     .font_family(theme.mono_font.clone())
                                     .text_size(px(11.0))
                                     .text_color(theme.text)
-                                    .child(percent_text(self.swap_percent())),
+                                    .child(percent_text(theme, self.swap_percent())),
                             ),
                     )
                     .child(bar(
@@ -184,14 +196,20 @@ impl HardwareScopeApp {
                                     .w(px(120.0))
                                     .text_size(px(10.0))
                                     .text_color(theme.text_muted)
-                                    .child(format!("disk {}", bytes_text(device.disksize_bytes))),
+                                    .child(format!(
+                                        "disk {}",
+                                        bytes_text(theme, device.disksize_bytes)
+                                    )),
                             )
                             .child(
                                 div()
                                     .w(px(120.0))
                                     .text_size(px(10.0))
                                     .text_color(theme.text_muted)
-                                    .child(format!("orig {}", bytes_text(device.original_bytes))),
+                                    .child(format!(
+                                        "orig {}",
+                                        bytes_text(theme, device.original_bytes)
+                                    )),
                             )
                             .child(
                                 div()
@@ -200,14 +218,17 @@ impl HardwareScopeApp {
                                     .text_color(theme.text_muted)
                                     .child(format!(
                                         "compr {}",
-                                        bytes_text(device.compressed_bytes)
+                                        bytes_text(theme, device.compressed_bytes)
                                     )),
                             )
                             .child(
                                 div()
                                     .text_size(px(10.0))
                                     .text_color(theme.text_faint)
-                                    .child(format!("mem {}", bytes_text(device.memory_used_bytes))),
+                                    .child(format!(
+                                        "mem {}",
+                                        bytes_text(theme, device.memory_used_bytes)
+                                    )),
                             ),
                     );
                 }
@@ -219,35 +240,36 @@ impl HardwareScopeApp {
                     list = list.child(empty_state(theme, self.tr("common.unsupported")));
                 }
                 for node in &memory.numa_nodes {
-                    list = list.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_4()
-                            .py_1()
-                            .border_b_1()
-                            .border_color(theme.border)
-                            .child(
-                                div()
-                                    .w(px(80.0))
-                                    .font_family(theme.mono_font.clone())
-                                    .text_size(px(10.5))
-                                    .text_color(theme.accent)
-                                    .child(format!("node{}", node.node)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.text)
-                                    .child(format!("{} total", bytes_text(Some(node.total_bytes)))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.text_muted)
-                                    .child(format!("{} free", bytes_text(Some(node.free_bytes)))),
-                            ),
-                    );
+                    list =
+                        list.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .w(px(80.0))
+                                        .font_family(theme.mono_font.clone())
+                                        .text_size(px(10.5))
+                                        .text_color(theme.accent)
+                                        .child(format!("node{}", node.node)),
+                                )
+                                .child(div().text_size(px(10.5)).text_color(theme.text).child(
+                                    format!("{} total", bytes_text(theme, Some(node.total_bytes))),
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(theme.text_muted)
+                                        .child(format!(
+                                            "{} free",
+                                            bytes_text(theme, Some(node.free_bytes))
+                                        )),
+                                ),
+                        );
                 }
                 list
             }))
@@ -278,56 +300,56 @@ impl HardwareScopeApp {
                 "system.manufacturer",
                 dmi.system_vendor
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
                 "system.model",
                 dmi.system_model
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
                 "system.board",
                 dmi.board_name
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
                 "system.board_version",
                 dmi.board_version
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
                 "system.bios",
                 dmi.bios_vendor
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
                 "system.firmware_version",
                 dmi.bios_version
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "system.firmware_date",
                 dmi.bios_date
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 "system.boot_mode",
                 dmi.boot_mode
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
         ];
@@ -335,25 +357,48 @@ impl HardwareScopeApp {
             .flex()
             .flex_col()
             .gap_5()
-            .child(page_header(theme, self.tr("nav.motherboard"), "DMI/SMBIOS fields are read from /sys/class/dmi/id. Serial numbers and machine identifiers are never read."))
-            .child(self.kv_panel(theme, "system.board", rows))
-            .child(self.panel_with(
+            .child(page_header(
                 theme,
-                "nav.graphics",
-                None,
-                {
-                    let mut list = div().flex().flex_col();
-                    for gpu in &self.inventory.gpus {
-                        list = list.child(
-                            div().flex().items_center().gap_3().py_1().border_b_1().border_color(theme.border)
-                                .child(div().font_family(theme.mono_font.clone()).text_size(px(10.5)).text_color(theme.accent).child(gpu.id.clone()))
-                                .child(div().text_size(px(11.0)).text_color(theme.text).child(gpu.name.clone()))
-                                .child(div().text_size(px(10.0)).text_color(theme.text_faint).child(gpu.driver.clone().unwrap_or_else(|| "driver unavailable".into()))),
-                        );
-                    }
-                    list
-                },
+                self.tr("nav.motherboard"),
+                self.tr("motherboard.subtitle"),
             ))
+            .child(self.kv_panel(theme, "system.board", rows))
+            .child(self.panel_with(theme, "nav.graphics", None, {
+                let mut list = div().flex().flex_col();
+                for gpu in &self.inventory.gpus {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font.clone())
+                                    .text_size(px(10.5))
+                                    .text_color(theme.accent)
+                                    .child(gpu.id.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text)
+                                    .child(gpu.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_faint)
+                                    .child(gpu.driver.clone().unwrap_or_else(|| {
+                                        self.tr("gpu.driver_unavailable").into()
+                                    })),
+                            ),
+                    );
+                }
+                list
+            }))
             .child(self.device_inventory_panel(theme, cx))
     }
 
@@ -670,7 +715,7 @@ impl HardwareScopeApp {
                                         device
                                             .size_bytes
                                             .map(|v| Unit::Bytes.format(v as f64))
-                                            .unwrap_or_else(|| "unavailable".into()),
+                                            .unwrap_or_else(|| self.tr("value.unavailable").into()),
                                     ),
                             )
                             .child(
@@ -756,17 +801,23 @@ impl HardwareScopeApp {
             let rows = vec![
                 (
                     "storage.model",
-                    disk.model.clone().unwrap_or_else(|| "unavailable".into()),
+                    disk.model
+                        .clone()
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     false,
                 ),
                 (
                     "storage.transport",
                     disk.transport
                         .clone()
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
-                ("storage.capacity", bytes_text(disk.size_bytes), false),
+                (
+                    "storage.capacity",
+                    bytes_text(theme, disk.size_bytes),
+                    false,
+                ),
                 (
                     "storage.block_size",
                     format!(
@@ -791,7 +842,7 @@ impl HardwareScopeApp {
                             }
                         })
                         .map(|key| self.tr(key).to_string())
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     false,
                 ),
                 (
@@ -804,17 +855,17 @@ impl HardwareScopeApp {
                                 "no".to_string()
                             }
                         })
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     false,
                 ),
                 (
                     "storage.read",
-                    rate_text(activity.and_then(|a| a.read_bytes_per_sec)),
+                    rate_text(theme, activity.and_then(|a| a.read_bytes_per_sec)),
                     true,
                 ),
                 (
                     "storage.write",
-                    rate_text(activity.and_then(|a| a.write_bytes_per_sec)),
+                    rate_text(theme, activity.and_then(|a| a.write_bytes_per_sec)),
                     true,
                 ),
                 (
@@ -824,11 +875,11 @@ impl HardwareScopeApp {
                         activity
                             .and_then(|a| a.read_iops)
                             .map(|v| format!("{v:.0}"))
-                            .unwrap_or_else(|| "unavailable".into()),
+                            .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         activity
                             .and_then(|a| a.write_iops)
                             .map(|v| format!("{v:.0}"))
-                            .unwrap_or_else(|| "unavailable".into())
+                            .unwrap_or_else(|| self.tr("value.unavailable").into())
                     ),
                     true,
                 ),
@@ -837,7 +888,7 @@ impl HardwareScopeApp {
                     activity
                         .and_then(|a| a.average_latency_ms)
                         .map(|v| format!("{v:.2} ms"))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -845,7 +896,7 @@ impl HardwareScopeApp {
                     activity
                         .and_then(|a| a.queue_depth)
                         .map(|v| v.to_string())
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -943,7 +994,7 @@ impl HardwareScopeApp {
             .child(div().w(px(8.0)))
             .child(chip(
                 theme,
-                "CHIP",
+                self.tr("chip.sensor_chip"),
                 sort == SensorSort::Chip,
                 cx.listener(|app, _, _, cx| {
                     app.view.sensor_sort = SensorSort::Chip;
@@ -952,7 +1003,7 @@ impl HardwareScopeApp {
             ))
             .child(chip(
                 theme,
-                "LABEL",
+                self.tr("chip.label"),
                 sort == SensorSort::Label,
                 cx.listener(|app, _, _, cx| {
                     app.view.sensor_sort = SensorSort::Label;
@@ -961,7 +1012,7 @@ impl HardwareScopeApp {
             ))
             .child(chip(
                 theme,
-                "TYPE",
+                self.tr("chip.type"),
                 sort == SensorSort::Category,
                 cx.listener(|app, _, _, cx| {
                     app.view.sensor_sort = SensorSort::Category;
@@ -970,7 +1021,7 @@ impl HardwareScopeApp {
             ))
             .child(chip(
                 theme,
-                "VALUE",
+                self.tr("chip.value"),
                 sort == SensorSort::Value,
                 cx.listener(|app, _, _, cx| {
                     app.view.sensor_sort = SensorSort::Value;
@@ -1039,26 +1090,34 @@ impl HardwareScopeApp {
                             .text_color(theme.text_muted)
                             .child(entry.chip.clone()),
                     )
+                    .child(div().w(px(90.0)).child(format!(
+                        "{} {}",
+                        entry.sensors,
+                        self.tr("sensors.count.sensors")
+                    )))
+                    .child(div().w(px(90.0)).child(format!(
+                        "{} {}",
+                        entry.available,
+                        self.tr("sensors.count.available")
+                    )))
                     .child(
                         div()
-                            .w(px(90.0))
-                            .child(format!("{} sensors", entry.sensors)),
+                            .w(px(70.0))
+                            .child(format!("{} {age}", self.tr("sensors.count.age"))),
                     )
-                    .child(
-                        div()
-                            .w(px(90.0))
-                            .child(format!("{} available", entry.available)),
-                    )
-                    .child(div().w(px(70.0)).child(format!("age {age}")))
                     .child(div().w(px(90.0)).child(if entry.fresh {
-                        "fresh"
+                        self.tr("sensors.fresh")
                     } else {
-                        "stale/unsampled"
+                        self.tr("sensors.stale_unsampled")
                     }))
-                    .child(div().w(px(70.0)).child(format!("{} src", entry.sources)))
+                    .child(div().w(px(70.0)).child(format!(
+                        "{} {}",
+                        entry.sources,
+                        self.tr("sensors.count.sources")
+                    )))
                     .child(tagged_chip(
                         theme,
-                        "FILTER",
+                        self.tr("chip.filter"),
                         format!("chip-filter-{chip_name}"),
                         active,
                         cx.listener(move |app, _, _, cx| {
@@ -1077,7 +1136,7 @@ impl HardwareScopeApp {
         if self.view.sensor_chip_filter.is_some() {
             discovery = discovery.child(tagged_chip(
                 theme,
-                "CLEAR FILTER",
+                self.tr("chip.clear_filter"),
                 "chip-filter-clear",
                 true,
                 cx.listener(|app, _, _, cx| {
@@ -1134,40 +1193,42 @@ impl HardwareScopeApp {
         for (chip, list) in groups {
             let collapsed = self.settings.collapsed_sensor_groups.contains(&chip);
             let group_chip = chip.clone();
-            table = table.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .py_2()
-                    .mt_2()
-                    .border_b_1()
-                    .border_color(theme.border_strong)
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent)
-                            .child(chip.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .text_color(theme.text_faint)
-                            .child(format!("{} sensors", list.len())),
-                    )
-                    .child(div().flex_1())
-                    .child(tagged_chip(
-                        theme,
-                        if collapsed { "EXPAND" } else { "COLLAPSE" },
-                        format!("group-{chip}"),
-                        collapsed,
-                        cx.listener(move |app, _, _, cx| {
-                            app.toggle_sensor_group(&group_chip);
-                            cx.notify();
-                        }),
-                    )),
-            );
+            table =
+                table.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .py_2()
+                        .mt_2()
+                        .border_b_1()
+                        .border_color(theme.border_strong)
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent)
+                                .child(chip.clone()),
+                        )
+                        .child(div().text_size(px(9.5)).text_color(theme.text_faint).child(
+                            format!("{} {}", list.len(), self.tr("sensors.count.sensors")),
+                        ))
+                        .child(div().flex_1())
+                        .child(tagged_chip(
+                            theme,
+                            if collapsed {
+                                self.tr("chip.expand")
+                            } else {
+                                self.tr("chip.collapse")
+                            },
+                            format!("group-{chip}"),
+                            collapsed,
+                            cx.listener(move |app, _, _, cx| {
+                                app.toggle_sensor_group(&group_chip);
+                                cx.notify();
+                            }),
+                        )),
+                );
             if !collapsed {
                 for sensor in list {
                     table = table.child(self.sensor_row(theme, sensor, cx));
@@ -1179,7 +1240,11 @@ impl HardwareScopeApp {
             .flex()
             .flex_col()
             .gap_4()
-            .child(page_header(theme, self.tr("nav.sensors"), "Values are normalized from hwmon/thermal interfaces. Unavailable readings are never displayed as zero."))
+            .child(page_header(
+                theme,
+                self.tr("nav.sensors"),
+                self.tr("sensors.subtitle"),
+            ))
             .child(toolbar)
             .child(discovery_panel)
             .when_some(self.view.selected_sensor.clone(), |this, id| {
@@ -1199,7 +1264,7 @@ impl HardwareScopeApp {
                 .p_4()
                 .text_size(px(11.0))
                 .text_color(theme.text_muted)
-                .child("The selected sensor is no longer present")
+                .child(self.tr("sensors.selected_missing"))
                 .into_any_element();
         };
         let stats = self.sensor_stats.get(id);
@@ -1249,7 +1314,7 @@ impl HardwareScopeApp {
                     )
                     .child(tagged_chip(
                         theme,
-                        "CLOSE",
+                        self.tr("chip.close"),
                         "inspect-close",
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -1265,7 +1330,7 @@ impl HardwareScopeApp {
                     .gap_2()
                     .child(tagged_chip(
                         theme,
-                        "FAVORITE",
+                        self.tr("chip.favorite"),
                         "inspect-fav",
                         favorite,
                         cx.listener(move |app, _, _, cx| {
@@ -1275,7 +1340,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "HIDE",
+                        self.tr("chip.hide"),
                         "inspect-hide",
                         hidden,
                         cx.listener(move |app, _, _, cx| {
@@ -1285,7 +1350,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "RESET STATS",
+                        self.tr("chip.reset_stats"),
                         "inspect-reset",
                         false,
                         cx.listener(move |app, _, _, cx| {
@@ -1295,7 +1360,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "COPY",
+                        self.tr("chip.copy"),
                         "inspect-copy",
                         false,
                         cx.listener(move |app, _, _, cx| {
@@ -1305,7 +1370,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "CREATE ALERT",
+                        self.tr("chip.create_alert"),
                         "inspect-alert",
                         mapping.is_some(),
                         cx.listener(move |app, _, _, cx| {
@@ -1352,7 +1417,7 @@ impl HardwareScopeApp {
                         stats
                             .and_then(|stats| stats.min)
                             .map(|value| sensor.unit.format(value))
-                            .unwrap_or_else(|| "unavailable".into()),
+                            .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         true,
                     ))
                     .child(kv(
@@ -1361,7 +1426,7 @@ impl HardwareScopeApp {
                         stats
                             .and_then(|stats| stats.max)
                             .map(|value| sensor.unit.format(value))
-                            .unwrap_or_else(|| "unavailable".into()),
+                            .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         true,
                     ))
                     .child(kv(
@@ -1370,7 +1435,7 @@ impl HardwareScopeApp {
                         stats
                             .and_then(|stats| stats.average())
                             .map(|value| sensor.unit.format(value))
-                            .unwrap_or_else(|| "unavailable".into()),
+                            .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         true,
                     ))
                     .child(kv(
@@ -1546,7 +1611,11 @@ impl HardwareScopeApp {
                         app.toggle_hidden_sensor(&sensor_hidden);
                         cx.notify();
                     }))
-                    .child(if hidden { "SHOW" } else { "HIDE" }),
+                    .child(if hidden {
+                        self.tr("chip.show")
+                    } else {
+                        self.tr("chip.hide")
+                    }),
             )
     }
 

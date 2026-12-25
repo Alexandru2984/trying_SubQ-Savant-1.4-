@@ -58,7 +58,7 @@ impl HardwareScopeApp {
                         )
                         .child(tagged_chip(
                             theme,
-                            "PIN",
+                            self.tr("chip.pin"),
                             format!("dash-pin-{index}"),
                             pinned,
                             cx.listener(move |app, _, _, cx| {
@@ -142,7 +142,7 @@ impl HardwareScopeApp {
                 row = row
                     .child(tagged_chip(
                         theme,
-                        "NEW",
+                        self.tr("chip.new"),
                         "ws-new",
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -152,7 +152,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "DUP",
+                        self.tr("chip.duplicate"),
                         "ws-dup",
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -162,7 +162,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "REN",
+                        self.tr("chip.rename"),
                         "ws-ren",
                         false,
                         cx.listener(|app, _, window, cx| {
@@ -173,7 +173,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "DEL",
+                        self.tr("chip.delete"),
                         "ws-del",
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -247,7 +247,11 @@ impl HardwareScopeApp {
                     ))
                     .child(chip(
                         theme,
-                        if compact { "COMPACT" } else { "COMFORTABLE" },
+                        if compact {
+                            self.tr("chip.compact")
+                        } else {
+                            self.tr("chip.comfortable")
+                        },
                         compact,
                         cx.listener(|app, _, _, cx| {
                             app.cycle_dashboard_density();
@@ -265,7 +269,7 @@ impl HardwareScopeApp {
                     ))
                     .child(tagged_chip(
                         theme,
-                        "COMPACT WINDOW",
+                        self.tr("chip.compact_window"),
                         "compact-open",
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -410,7 +414,7 @@ impl HardwareScopeApp {
         let (label, value, availability, accent) = match card {
             DashboardCard::CpuUsage => (
                 self.tr("overview.cpu_usage"),
-                percent_text(self.snapshot.cpu.total_usage_percent),
+                percent_text(theme, self.snapshot.cpu.total_usage_percent),
                 availability_of(self.snapshot.cpu.total_usage_percent),
                 theme.chart_cpu,
             ),
@@ -436,13 +440,13 @@ impl HardwareScopeApp {
             }
             DashboardCard::MemoryUsage => (
                 self.tr("overview.memory_usage"),
-                percent_text(self.memory_percent()),
+                percent_text(theme, self.memory_percent()),
                 availability_of(self.memory_percent()),
                 theme.chart_memory,
             ),
             DashboardCard::SwapUsage => (
                 self.tr("overview.swap_usage"),
-                percent_text(self.swap_percent()),
+                percent_text(theme, self.swap_percent()),
                 availability_of(self.swap_percent()),
                 theme.chart_memory,
             ),
@@ -450,7 +454,7 @@ impl HardwareScopeApp {
                 let value = gpu.and_then(|sample| sample.utilization_percent);
                 (
                     self.tr("overview.gpu_usage"),
-                    percent_text(value),
+                    percent_text(theme, value),
                     availability_of(value),
                     theme.chart_gpu,
                 )
@@ -477,7 +481,7 @@ impl HardwareScopeApp {
             }
             DashboardCard::Network => (
                 self.tr("overview.network"),
-                format!("RX {} · TX {}", rate_text(rx), rate_text(tx)),
+                format!("RX {} · TX {}", rate_text(theme, rx), rate_text(theme, tx)),
                 availability_of(rx.or(tx)),
                 theme.chart_rx,
             ),
@@ -485,7 +489,7 @@ impl HardwareScopeApp {
                 let value = self.storage_utilization();
                 (
                     self.tr("overview.storage_activity"),
-                    percent_text(value),
+                    percent_text(theme, value),
                     availability_of(value),
                     theme.chart_disk,
                 )
@@ -559,7 +563,7 @@ impl HardwareScopeApp {
                 self.tr("nav.processor"),
                 cpu.model_name
                     .clone()
-                    .unwrap_or_else(|| "unavailable".to_string()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                 format!(
                     "{} cores · {} threads",
                     cpu.physical_cores, cpu.logical_processors
@@ -589,21 +593,33 @@ impl HardwareScopeApp {
             ),
             (
                 self.tr("nav.storage"),
-                format!("{} physical devices", storage_devices.len()),
+                format!(
+                    "{} {}",
+                    storage_devices.len(),
+                    self.tr("overview.physical_devices")
+                ),
                 self.size_text(storage_capacity),
             ),
             (
                 self.tr("nav.network"),
-                format!("{} physical interfaces", physical_interfaces.len()),
+                format!(
+                    "{} {}",
+                    physical_interfaces.len(),
+                    self.tr("overview.physical_interfaces")
+                ),
                 if physical_interfaces.is_empty() {
-                    "unavailable".to_string()
+                    self.tr("value.unavailable").to_string()
                 } else {
                     physical_interfaces.join(", ")
                 },
             ),
             (
                 self.tr("nav.sensors"),
-                format!("{} hwmon chips", self.inventory.sensor_chips.len()),
+                format!(
+                    "{} {}",
+                    self.inventory.sensor_chips.len(),
+                    self.tr("overview.hwmon_chips")
+                ),
                 sensor_chips.join(", "),
             ),
             (
@@ -612,12 +628,12 @@ impl HardwareScopeApp {
                     .dmi
                     .board_name
                     .clone()
-                    .unwrap_or_else(|| "unavailable".to_string()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
                 self.inventory
                     .dmi
                     .bios_version
                     .clone()
-                    .unwrap_or_else(|| "unavailable".to_string()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").to_string()),
             ),
         ];
         let mut grid = div().flex().flex_wrap().gap_3();
@@ -668,35 +684,43 @@ impl HardwareScopeApp {
                 self.tr("cpu.model"),
                 cpu.model_name
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (
                 self.tr("cpu.vendor"),
-                cpu.vendor.clone().unwrap_or_else(|| "unavailable".into()),
+                cpu.vendor
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 false,
             ),
             (self.tr("cpu.architecture"), cpu.architecture.clone(), true),
             (
                 self.tr("cpu.family"),
-                cpu.family.clone().unwrap_or_else(|| "unavailable".into()),
+                cpu.family
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 self.tr("cpu.model_id"),
-                cpu.model.clone().unwrap_or_else(|| "unavailable".into()),
+                cpu.model
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 self.tr("cpu.stepping"),
-                cpu.stepping.clone().unwrap_or_else(|| "unavailable".into()),
+                cpu.stepping
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 self.tr("cpu.microcode"),
                 cpu.microcode
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
@@ -718,7 +742,7 @@ impl HardwareScopeApp {
             (
                 self.tr("cpu.numa_nodes"),
                 if cpu.numa_nodes.is_empty() {
-                    "unavailable".into()
+                    self.tr("value.unavailable").into()
                 } else {
                     cpu.numa_nodes
                         .iter()
@@ -732,26 +756,28 @@ impl HardwareScopeApp {
                 self.tr("cpu.frequency_driver"),
                 cpu.frequency_driver
                     .clone()
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 self.tr("cpu.governor"),
-                cpu.governor.clone().unwrap_or_else(|| "unavailable".into()),
+                cpu.governor
+                    .clone()
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 self.tr("cpu.min_frequency"),
                 cpu.min_frequency_hz
                     .map(|v| Unit::Hertz.format(v))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
                 self.tr("cpu.max_frequency"),
                 cpu.max_frequency_hz
                     .map(|v| Unit::Hertz.format(v))
-                    .unwrap_or_else(|| "unavailable".into()),
+                    .unwrap_or_else(|| self.tr("value.unavailable").into()),
                 true,
             ),
             (
@@ -759,13 +785,13 @@ impl HardwareScopeApp {
                 if cpu.virtualization_supported {
                     "yes".into()
                 } else {
-                    "unavailable".into()
+                    self.tr("value.unavailable").into()
                 },
                 false,
             ),
         ];
         let cache_rows = if cpu.caches.is_empty() {
-            empty_state(theme, "No cache hierarchy reported").into_any_element()
+            empty_state(theme, self.tr("cpu.no_caches")).into_any_element()
         } else {
             let mut list = div().flex().flex_col();
             for cache in &cpu.caches {
@@ -795,7 +821,7 @@ impl HardwareScopeApp {
                                     cache
                                         .size_bytes
                                         .map(|size| Unit::Bytes.format(size as f64))
-                                        .unwrap_or_else(|| "unavailable".into()),
+                                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                                 ),
                         )
                         .child(
@@ -807,7 +833,7 @@ impl HardwareScopeApp {
                                     cache
                                         .shared_cpu_list
                                         .clone()
-                                        .unwrap_or_else(|| "unavailable".into())
+                                        .unwrap_or_else(|| self.tr("value.unavailable").into())
                                 )),
                         ),
                 );
@@ -843,7 +869,7 @@ impl HardwareScopeApp {
                             .font_family(theme.mono_font.clone())
                             .text_size(px(10.5))
                             .text_color(theme.text)
-                            .child(percent_text(value)),
+                            .child(percent_text(theme, value)),
                     )
                     .child(
                         div()
@@ -862,7 +888,7 @@ impl HardwareScopeApp {
         }
 
         let flags = if cpu.flags.is_empty() {
-            "unavailable".to_string()
+            self.tr("value.unavailable").to_string()
         } else {
             format!(
                 "{} ({} total)",
@@ -899,7 +925,7 @@ impl HardwareScopeApp {
                 "cpu.per_core",
                 Some(format!(
                     "avg {}",
-                    percent_text(self.snapshot.cpu.total_usage_percent)
+                    percent_text(theme, self.snapshot.cpu.total_usage_percent)
                 )),
                 cores,
             ))
@@ -919,14 +945,14 @@ impl HardwareScopeApp {
                             "runnable",
                             load.runnable
                                 .map(|v| v.to_string())
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
                             "threads",
                             load.total_threads
                                 .map(|v| v.to_string())
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         )),
                 ),
             )
@@ -956,38 +982,40 @@ impl HardwareScopeApp {
             let rows = vec![
                 (
                     "gpu.driver",
-                    gpu.driver.clone().unwrap_or_else(|| "unavailable".into()),
+                    gpu.driver
+                        .clone()
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
                     "gpu.driver_version",
                     gpu.driver_version
                         .clone()
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
                     "gpu.dedicated_memory",
-                    bytes_text(gpu.dedicated_memory_bytes),
+                    bytes_text(theme, gpu.dedicated_memory_bytes),
                     false,
                 ),
                 (
                     "gpu.shared_memory",
-                    bytes_text(gpu.shared_memory_bytes),
+                    bytes_text(theme, gpu.shared_memory_bytes),
                     false,
                 ),
                 (
                     "gpu.pcie_link",
                     gpu.pcie_link
                         .clone()
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
                     "gpu.performance_state",
                     sample
                         .and_then(|s| s.performance_state.clone())
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -995,7 +1023,7 @@ impl HardwareScopeApp {
                     sample
                         .and_then(|s| s.graphics_clock_hz)
                         .map(|v| Unit::Hertz.format(v))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -1003,7 +1031,7 @@ impl HardwareScopeApp {
                     sample
                         .and_then(|s| s.memory_clock_hz)
                         .map(|v| Unit::Hertz.format(v))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -1026,7 +1054,7 @@ impl HardwareScopeApp {
                     sample
                         .and_then(|s| s.power_watts)
                         .map(|v| Unit::Watts.format(v))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -1034,7 +1062,7 @@ impl HardwareScopeApp {
                     sample
                         .and_then(|s| s.fan_rpm)
                         .map(|v| Unit::Rpm.format(v))
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     true,
                 ),
                 (
@@ -1042,9 +1070,13 @@ impl HardwareScopeApp {
                     sample
                         .and_then(|s| s.vram_used_bytes.zip(s.vram_total_bytes))
                         .map(|(used, total)| {
-                            format!("{} / {}", bytes_text(Some(used)), bytes_text(Some(total)))
+                            format!(
+                                "{} / {}",
+                                bytes_text(theme, Some(used)),
+                                bytes_text(theme, Some(total))
+                            )
                         })
-                        .unwrap_or_else(|| "unavailable".into()),
+                        .unwrap_or_else(|| self.tr("value.unavailable").into()),
                     false,
                 ),
             ];
@@ -1100,7 +1132,7 @@ impl HardwareScopeApp {
                                             .text_size(px(10.0))
                                             .text_color(theme.text_muted)
                                             .child("GPU")
-                                            .child(percent_text(utilization)),
+                                            .child(percent_text(theme, utilization)),
                                     )
                                     .child(bar(
                                         theme,
@@ -1121,7 +1153,7 @@ impl HardwareScopeApp {
                                             .text_size(px(10.0))
                                             .text_color(theme.text_muted)
                                             .child("MEM")
-                                            .child(percent_text(memory_utilization)),
+                                            .child(percent_text(theme, memory_utilization)),
                                     )
                                     .child(bar(
                                         theme,

@@ -4,7 +4,7 @@
 //! semantic roles so every component adapts without per-page conditionals.
 
 use gpui::{Rgba, SharedString, rgb};
-use hardwarescope::config::ResolvedTheme;
+use hardwarescope::config::{Language, ResolvedTheme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -15,6 +15,8 @@ pub enum ThemeMode {
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub mode: ThemeMode,
+    /// Language of the text drawn by components that only receive the theme.
+    pub language: Language,
     /// Font family resolved from the fonts actually installed on the system.
     pub ui_font: SharedString,
     pub mono_font: SharedString,
@@ -41,9 +43,14 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn dark() -> Self {
+    pub fn tr(&self, key: &'static str) -> &'static str {
+        hardwarescope::i18n::t(self.language, key)
+    }
+
+    pub fn dark(language: Language) -> Self {
         Self {
             mode: ThemeMode::Dark,
+            language,
             ui_font: SharedString::new_static("DejaVu Sans"),
             mono_font: SharedString::new_static("DejaVu Sans Mono"),
             bg: rgb(0x0d1117),
@@ -69,9 +76,10 @@ impl Theme {
         }
     }
 
-    pub fn light() -> Self {
+    pub fn light(language: Language) -> Self {
         Self {
             mode: ThemeMode::Light,
+            language,
             ui_font: SharedString::new_static("DejaVu Sans"),
             mono_font: SharedString::new_static("DejaVu Sans Mono"),
             bg: rgb(0xf4f6f9),
@@ -97,10 +105,10 @@ impl Theme {
         }
     }
 
-    pub fn resolved(theme: ResolvedTheme) -> Self {
+    pub fn resolved(theme: ResolvedTheme, language: Language) -> Self {
         match theme {
-            ResolvedTheme::Dark => Self::dark(),
-            ResolvedTheme::Light => Self::light(),
+            ResolvedTheme::Dark => Self::dark(language),
+            ResolvedTheme::Light => Self::light(language),
         }
     }
 
@@ -138,7 +146,10 @@ mod tests {
 
     #[test]
     fn primary_text_meets_wcag_aa_contrast_in_both_themes() {
-        for theme in [Theme::dark(), Theme::light()] {
+        for theme in [
+            Theme::dark(Language::English),
+            Theme::light(Language::English),
+        ] {
             for (foreground, background, name) in [
                 (theme.text, theme.bg, "text/bg"),
                 (theme.text, theme.surface, "text/surface"),
@@ -158,8 +169,8 @@ mod tests {
 
     #[test]
     fn palettes_differ_but_define_every_role() {
-        let dark = Theme::dark();
-        let light = Theme::light();
+        let dark = Theme::dark(Language::English);
+        let light = Theme::light(Language::English);
         assert!(dark.is_dark());
         assert!(!light.is_dark());
         assert_ne!(dark.bg, light.bg);

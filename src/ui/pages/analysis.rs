@@ -131,7 +131,10 @@ impl HardwareScopeApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(section_title(theme, format!("Recording #{session}")))
+                            .child(section_title(
+                                theme,
+                                format!("{} #{session}", self.tr("history.recording_number")),
+                            ))
                             .when(
                                 analysis.compare_session_id.is_some()
                                     && analysis.selected_metric.is_some(),
@@ -174,7 +177,7 @@ impl HardwareScopeApp {
                     )
                     .child(tagged_chip(
                         theme,
-                        "CLOSE",
+                        self.tr("chip.close"),
                         "history-analysis-close".to_string(),
                         false,
                         cx.listener(|app, _, _, cx| {
@@ -206,14 +209,14 @@ impl HardwareScopeApp {
             .when_some(self.selected_range_statistics(), |this, stats| {
                 let value = |v: Option<f64>| {
                     v.map(|v| format!("{v:.4}"))
-                        .unwrap_or_else(|| "unavailable".into())
+                        .unwrap_or_else(|| self.tr("value.unavailable").into())
                 };
                 this.child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(section_title(theme, "Selected range (exact)"))
+                        .child(section_title(theme, self.tr("analysis.selected_range")))
                         .child(
                             div()
                                 .flex()
@@ -222,13 +225,41 @@ impl HardwareScopeApp {
                                 .text_size(px(9.5))
                                 .font_family(theme.mono_font.clone())
                                 .text_color(theme.text_muted)
-                                .child(format!("samples {}", stats.samples))
-                                .child(format!("valid {}", stats.valid))
-                                .child(format!("missing {}", stats.missing))
-                                .child(format!("min {}", value(stats.min)))
-                                .child(format!("max {}", value(stats.max)))
-                                .child(format!("mean {}", value(stats.mean)))
-                                .child(format!("median {}", value(stats.median)))
+                                .child(format!(
+                                    "{} {}",
+                                    self.tr("analysis.stat.samples"),
+                                    stats.samples
+                                ))
+                                .child(format!(
+                                    "{} {}",
+                                    self.tr("analysis.stat.valid"),
+                                    stats.valid
+                                ))
+                                .child(format!(
+                                    "{} {}",
+                                    self.tr("analysis.stat.missing"),
+                                    stats.missing
+                                ))
+                                .child(format!(
+                                    "{} {}",
+                                    self.tr("analysis.stat.min"),
+                                    value(stats.min)
+                                ))
+                                .child(format!(
+                                    "{} {}",
+                                    self.tr("analysis.stat.max"),
+                                    value(stats.max)
+                                ))
+                                .child(format!(
+                                    "{} {}",
+                                    self.tr("analysis.stat.mean"),
+                                    value(stats.mean)
+                                ))
+                                .child(format!(
+                                    "{} {}",
+                                    self.tr("analysis.stat.median"),
+                                    value(stats.median)
+                                ))
                                 .child(format!("p95 {}", value(stats.p95)))
                                 .child(format!("p99 {}", value(stats.p99))),
                         )
@@ -236,7 +267,7 @@ impl HardwareScopeApp {
                             div()
                                 .text_size(px(9.0))
                                 .text_color(theme.text_faint)
-                                .child("Zoom or pan the chart to change the selection."),
+                                .child(self.tr("analysis.selection_hint")),
                         ),
                 )
             })
@@ -259,7 +290,7 @@ impl HardwareScopeApp {
                             summary
                                 .min
                                 .map(|v| Unit::Count.format(v))
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
@@ -267,7 +298,7 @@ impl HardwareScopeApp {
                             summary
                                 .max
                                 .map(|v| Unit::Count.format(v))
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         ))
                         .child(kv_value(
                             theme,
@@ -275,7 +306,7 @@ impl HardwareScopeApp {
                             summary
                                 .average
                                 .map(|v| format!("{v:.4}"))
-                                .unwrap_or_else(|| "unavailable".into()),
+                                .unwrap_or_else(|| self.tr("value.unavailable").into()),
                         )),
                 )
             })
@@ -350,7 +381,7 @@ impl HardwareScopeApp {
                     .child(extra_choices),
             )
             .when_some(analysis.compare_summary.clone(), |this, summary| {
-                let rows = comparison_rows(analysis.summary.as_ref(), &summary);
+                let rows = comparison_rows(theme, analysis.summary.as_ref(), &summary);
                 let mut table = div().flex().flex_col().gap_1();
                 table = table.child(
                     div()
@@ -511,7 +542,7 @@ impl HardwareScopeApp {
             )
             .child(list)
             .when(commands.is_empty(), |this| {
-                this.child(empty_state(theme, "No matching commands"))
+                this.child(empty_state(theme, self.tr("palette.no_match")))
             })
     }
 }

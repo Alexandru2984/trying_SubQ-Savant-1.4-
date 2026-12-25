@@ -348,7 +348,7 @@ impl HardwareScopeApp {
             let value = |value: Option<f64>| {
                 value
                     .map(|value| format!("{value:.3}"))
-                    .unwrap_or_else(|| "unavailable".to_string())
+                    .unwrap_or_else(|| self.tr("value.unavailable").to_string())
             };
             statistics = statistics.child(
                 div()
@@ -446,7 +446,7 @@ impl HardwareScopeApp {
                     .gap_2()
                     .child(section_title(
                         theme,
-                        "Benchmark telemetry windows".to_string(),
+                        self.tr("investigation.benchmark_windows").to_string(),
                     ))
                     .child(badge(theme, window.label.clone(), theme.accent))
                     .child(
