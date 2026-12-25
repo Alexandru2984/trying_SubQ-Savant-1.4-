@@ -11,20 +11,20 @@
 //! impersonating the original.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::crypto::{CryptoError, hex_encode, random_bytes};
 use super::protocol::now_ms;
+use crate::file_io::{PRIVATE_MODE, PrivateFileError, read_private, write_atomic};
 
 /// Prefix of a stable host identifier.
 pub const HOST_ID_PREFIX: &str = "h_";
 /// Prefix of a per-process agent instance identifier.
 pub const INSTANCE_ID_PREFIX: &str = "i_";
 const HOST_RANDOM_BYTES: usize = 16;
-const FILE_MODE: u32 = 0o600;
+const MAX_IDENTITY_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
@@ -34,7 +34,7 @@ pub enum IdentityError {
     Write(PathBuf, std::io::Error),
     #[error("identity file is malformed: {0}")]
     Malformed(String),
-    #[error("identity file {0} has insecure permissions {1:o}; expected 0600 or stricter")]
+    #[error("private file {0} has insecure permissions {1:o}; expected 0600 or stricter")]
     InsecurePermissions(PathBuf, u32),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
@@ -83,9 +83,12 @@ impl HostIdentity {
 
     /// Load an existing identity file.
     pub fn load(path: &Path) -> Result<Self, IdentityError> {
-        check_permissions(path)?;
-        let text =
-            fs::read_to_string(path).map_err(|error| IdentityError::Read(path.into(), error))?;
+        let text = read_private(path, MAX_IDENTITY_BYTES).map_err(|error| match error {
+            PrivateFileError::Io(error) => IdentityError::Read(path.into(), error),
+            PrivateFileError::Permissions(mode) => {
+                IdentityError::InsecurePermissions(path.into(), mode)
+            }
+        })?;
         let persisted: PersistedIdentity = serde_json::from_str(&text)
             .map_err(|error| IdentityError::Malformed(error.to_string()))?;
         if persisted.format != "hardwarescope.agent-identity" {
@@ -144,49 +147,13 @@ pub fn valid_host_id(value: &str) -> bool {
     rest.len() == HOST_RANDOM_BYTES * 2 && rest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn check_permissions(path: &Path) -> Result<(), IdentityError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata =
-            fs::metadata(path).map_err(|error| IdentityError::Read(path.into(), error))?;
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(IdentityError::InsecurePermissions(path.into(), mode));
-        }
-    }
-    Ok(())
-}
-
 /// Write a file readable only by the current user.
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), IdentityError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| IdentityError::Write(path.into(), error))?;
     }
-    let temporary = path.with_extension("tmp");
-    {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(FILE_MODE);
-        }
-        let mut file = options
-            .open(&temporary)
-            .map_err(|error| IdentityError::Write(path.into(), error))?;
-        file.write_all(contents)
-            .map_err(|error| IdentityError::Write(path.into(), error))?;
-        file.sync_all()
-            .map_err(|error| IdentityError::Write(path.into(), error))?;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&temporary, fs::Permissions::from_mode(FILE_MODE))
-            .map_err(|error| IdentityError::Write(path.into(), error))?;
-    }
-    fs::rename(&temporary, path).map_err(|error| IdentityError::Write(path.into(), error))
+    write_atomic(path, contents, PRIVATE_MODE)
+        .map_err(|error| IdentityError::Write(path.into(), error))
 }
 
 fn read_boot_id() -> String {

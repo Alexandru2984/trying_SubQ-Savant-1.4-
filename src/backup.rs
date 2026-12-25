@@ -170,12 +170,15 @@ fn validate_settings(path: &Path) -> Result<(), BackupError> {
     if !metadata.file_type().is_file() {
         return Err(BackupError::NotRegular(SETTINGS_NAME.to_string()));
     }
-    if metadata.len() > MAX_SETTINGS_BYTES {
-        return Err(BackupError::TooLarge {
-            name: SETTINGS_NAME.to_string(),
-        });
-    }
-    let bytes = std::fs::read(path)?;
+    let bytes = crate::file_io::read_regular(path, MAX_SETTINGS_BYTES).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::FileTooLarge {
+            BackupError::TooLarge {
+                name: SETTINGS_NAME.to_string(),
+            }
+        } else {
+            error.into()
+        }
+    })?;
     let mut settings: crate::config::Settings = serde_json::from_slice(&bytes)
         .map_err(|error| BackupError::InvalidSettings(error.to_string()))?;
     settings.validate();

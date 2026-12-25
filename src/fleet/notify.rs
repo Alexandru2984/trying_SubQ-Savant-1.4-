@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::protocol::EventSeverity;
+use crate::file_io::{PrivateFileError, read_private};
 
 /// Maximum notification payload size.
 pub const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
@@ -573,21 +574,13 @@ fn send_once(config: &NotificationConfig, payload: &[u8]) -> Result<u16, Notific
 }
 
 fn read_secret(path: &Path) -> Result<String, NotificationError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(path)
-            .map_err(|error| NotificationError::SecretRead(path.display().to_string(), error))?;
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(NotificationError::SecretPermissions(
-                path.display().to_string(),
-                mode,
-            ));
+    let secret = read_private(path, 4 * 1024).map_err(|error| {
+        let path = path.display().to_string();
+        match error {
+            PrivateFileError::Io(error) => NotificationError::SecretRead(path, error),
+            PrivateFileError::Permissions(mode) => NotificationError::SecretPermissions(path, mode),
         }
-    }
-    let secret = std::fs::read_to_string(path)
-        .map_err(|error| NotificationError::SecretRead(path.display().to_string(), error))?;
+    })?;
     let secret = secret.trim().to_string();
     if secret.is_empty() || secret.len() > 512 || secret.contains('\r') || secret.contains('\n') {
         return Err(NotificationError::SecretRead(

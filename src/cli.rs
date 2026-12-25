@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use hardwarescope::anomaly::AnomalyConfig;
-use hardwarescope::evidence::EvidenceBundle;
+use hardwarescope::evidence::{EvidenceBundle, MAX_COMPRESSED_BUNDLE_BYTES};
+use hardwarescope::file_io;
 use hardwarescope::inventory::{Sampler, SamplingConfig, collect_inventory};
 use hardwarescope::metrics::flatten_snapshot;
 use hardwarescope::model::snapshot::Inventory;
@@ -1278,18 +1279,8 @@ fn run_campaign(command: CampaignCommand) -> i32 {
             }
         },
         CampaignCommand::Import { file, json, .. } => {
-            let metadata = match std::fs::metadata(&file) {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    eprintln!("campaign import: {error}");
-                    return 2;
-                }
-            };
-            if metadata.len() > hardwarescope::campaign::MAX_CAMPAIGN_BYTES as u64 {
-                eprintln!("campaign import: file exceeds the campaign size limit");
-                return 2;
-            }
-            let bytes = match std::fs::read(&file) {
+            let limit = hardwarescope::campaign::MAX_CAMPAIGN_BYTES as u64;
+            let bytes = match file_io::read_regular(&file, limit) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     eprintln!("campaign import: {error}");
@@ -1380,9 +1371,15 @@ fn run_campaign(command: CampaignCommand) -> i32 {
     }
 }
 
+/// The exchange validator reports oversized documents itself, so one byte past
+/// its bound is enough.
+fn read_exchange(file: &Path) -> std::io::Result<Vec<u8>> {
+    file_io::read_prefix(file, hardwarescope::exchange::MAX_BYTES as u64 + 1)
+}
+
 fn run_evidence_sign(file: &Path, key_path: &Path, output: &Path, json: bool) -> i32 {
     use hardwarescope::evidence::EvidenceBundle;
-    let bytes = match std::fs::read(file) {
+    let bytes = match file_io::read_prefix(file, MAX_COMPRESSED_BUNDLE_BYTES as u64 + 1) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("evidence sign: {error}");
@@ -1444,7 +1441,7 @@ fn run_evidence_sign(file: &Path, key_path: &Path, output: &Path, json: bool) ->
 
 fn run_evidence_verify(file: &Path, trusted_key: &str, json: bool) -> i32 {
     use hardwarescope::evidence::EvidenceBundle;
-    let bytes = match std::fs::read(file) {
+    let bytes = match file_io::read_prefix(file, MAX_COMPRESSED_BUNDLE_BYTES as u64 + 1) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("evidence verify: {error}");
@@ -2497,13 +2494,7 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                 );
                 return 2;
             }
-            let temporary = output.with_extension("tmp");
-            if let Err(error) = std::fs::write(&temporary, &text) {
-                eprintln!("exchange export: {error}");
-                return 2;
-            }
-            if let Err(error) = std::fs::rename(&temporary, &output) {
-                let _ = std::fs::remove_file(&temporary);
+            if let Err(error) = file_io::write_atomic(&output, text.as_bytes(), 0o666) {
                 eprintln!("exchange export: {error}");
                 return 2;
             }
@@ -2516,7 +2507,7 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
             0
         }
         ExchangeCommand::Validate { file, json } => {
-            let bytes = match std::fs::read(&file) {
+            let bytes = match read_exchange(&file) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     eprintln!("exchange validate: {error}");
@@ -2575,7 +2566,7 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
             if outcome.is_valid() { 0 } else { 2 }
         }
         ExchangeCommand::Legacy { file, output } => {
-            let bytes = match std::fs::read(&file) {
+            let bytes = match read_exchange(&file) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     eprintln!("exchange legacy: {error}");
@@ -2593,16 +2584,16 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
                 }
             };
             let text = serde_json::to_string_pretty(&conversion.document).unwrap_or_default();
-            if let Err(error) = std::fs::write(&output, text) {
-                eprintln!("exchange legacy: {error}");
-                return 2;
-            }
-            let outcome = validate_bytes(&std::fs::read(&output).unwrap_or_default());
+            let outcome = validate_bytes(text.as_bytes());
             if !outcome.is_valid() {
                 eprintln!(
                     "exchange legacy: converted document failed validation: {:?}",
                     outcome.errors
                 );
+                return 2;
+            }
+            if let Err(error) = std::fs::write(&output, text) {
+                eprintln!("exchange legacy: {error}");
                 return 2;
             }
             println!(
@@ -2701,7 +2692,7 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
             database,
             json,
         } => {
-            let bytes = match std::fs::read(&file) {
+            let bytes = match read_exchange(&file) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     eprintln!("exchange import: {error}");
@@ -2891,20 +2882,7 @@ fn run_exchange(command: ExchangeCommand) -> i32 {
 }
 
 fn run_evidence(file: &Path, format: EvidenceFormat) -> i32 {
-    let metadata = match std::fs::metadata(file) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            eprintln!("cannot read {}: {error}", file.display());
-            return 1;
-        }
-    };
-    if !metadata.is_file()
-        || metadata.len() > hardwarescope::evidence::MAX_COMPRESSED_BUNDLE_BYTES as u64
-    {
-        eprintln!("not a bounded regular evidence bundle: {}", file.display());
-        return 1;
-    }
-    let bytes = match std::fs::read(file) {
+    let bytes = match file_io::read_regular(file, MAX_COMPRESSED_BUNDLE_BYTES as u64) {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("cannot read {}: {error}", file.display());

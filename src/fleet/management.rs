@@ -23,6 +23,7 @@ use super::identity::write_private;
 use super::protocol::{BenchmarkJob, now_ms, read_frame, write_frame};
 use super::storage::FleetStorage;
 use super::transport;
+use crate::file_io::{PrivateFileError, read_private};
 
 /// Maximum management request JSON size.
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
@@ -252,21 +253,13 @@ impl ManagementResponse {
 
 /// Read a management token from a 0600 file.
 pub fn read_token(path: &Path) -> Result<String, ManagementError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(path)
-            .map_err(|error| ManagementError::TokenRead(path.display().to_string(), error))?;
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(ManagementError::TokenPermissions(
-                path.display().to_string(),
-                mode,
-            ));
+    let token = read_private(path, 4 * MAX_TOKEN as u64).map_err(|error| {
+        let path = path.display().to_string();
+        match error {
+            PrivateFileError::Io(error) => ManagementError::TokenRead(path, error),
+            PrivateFileError::Permissions(mode) => ManagementError::TokenPermissions(path, mode),
         }
-    }
-    let token = std::fs::read_to_string(path)
-        .map_err(|error| ManagementError::TokenRead(path.display().to_string(), error))?;
+    })?;
     let token = token.trim().to_string();
     if token.is_empty() || token.len() > MAX_TOKEN || token.contains('\n') || token.contains('\r') {
         return Err(ManagementError::TokenInvalid);

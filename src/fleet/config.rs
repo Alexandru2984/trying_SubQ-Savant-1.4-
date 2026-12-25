@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::crypto::{CryptoError, KEY_LEN, hex_decode, hex_encode};
 use super::identity::{IdentityError, write_private};
+use crate::file_io::{PrivateFileError, read_private};
 
 /// Default agent collection interval.
 pub const DEFAULT_INTERVAL_MS: u64 = 1_000;
@@ -652,8 +653,7 @@ pub struct AgentCredential {
 
 impl AgentCredential {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let text =
-            fs::read_to_string(path).map_err(|error| ConfigError::Read(path.into(), error))?;
+        let text = read_secret(path)?;
         let credential: Self = serde_json::from_str(&text)
             .map_err(|error| ConfigError::Malformed(error.to_string()))?;
         credential.validate()?;
@@ -718,11 +718,20 @@ impl AgentCredential {
     }
 }
 
+/// Read a small file holding key material; it must not be shared.
+fn read_secret(path: &Path) -> Result<String, ConfigError> {
+    read_private(path, 64 * 1024).map_err(|error| match error {
+        PrivateFileError::Io(error) => ConfigError::Read(path.into(), error),
+        PrivateFileError::Permissions(mode) => {
+            IdentityError::InsecurePermissions(path.into(), mode).into()
+        }
+    })
+}
+
 /// Load or create the collector master key (0600).
 pub fn load_or_create_master_key(path: &Path) -> Result<[u8; KEY_LEN], ConfigError> {
     if path.exists() {
-        let text =
-            fs::read_to_string(path).map_err(|error| ConfigError::Read(path.into(), error))?;
+        let text = read_secret(path)?;
         let bytes = hex_decode(text.trim())?;
         if bytes.len() != KEY_LEN {
             return Err(ConfigError::Invalid(

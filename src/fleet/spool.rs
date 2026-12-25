@@ -6,10 +6,10 @@
 //! incomplete history is never mistaken for complete history.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::protocol::{TelemetryBatch, now_ms};
+use super::protocol::{MAX_FRAME_BYTES, TelemetryBatch, now_ms};
+use crate::file_io::{PRIVATE_MODE, read_regular, write_atomic};
 
 const BATCH_PREFIX: &str = "batch-";
 const LOST_PREFIX: &str = "lost-";
@@ -149,9 +149,12 @@ impl Spool {
     pub fn read(&self, batch_id: &str) -> Result<Option<TelemetryBatch>, SpoolError> {
         validate_batch_id(batch_id)?;
         let path = self.batch_path(batch_id);
-        let bytes = match fs::read(&path) {
+        let bytes = match read_regular(&path, MAX_FRAME_BYTES as u64) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                return Err(SpoolError::Malformed(error.to_string()));
+            }
             Err(error) => return Err(SpoolError::Io(path, error)),
         };
         let batch: TelemetryBatch = serde_json::from_slice(&bytes)
@@ -325,16 +328,7 @@ impl Spool {
     }
 
     fn write_atomic(&self, path: &Path, body: &[u8]) -> Result<(), SpoolError> {
-        let temporary = path.with_extension("tmp");
-        {
-            let mut file = fs::File::create(&temporary)
-                .map_err(|error| SpoolError::Io(temporary.clone(), error))?;
-            file.write_all(body)
-                .map_err(|error| SpoolError::Io(temporary.clone(), error))?;
-            file.sync_all()
-                .map_err(|error| SpoolError::Io(temporary.clone(), error))?;
-        }
-        fs::rename(&temporary, path).map_err(|error| SpoolError::Io(path.into(), error))
+        write_atomic(path, body, PRIVATE_MODE).map_err(|error| SpoolError::Io(path.into(), error))
     }
 }
 

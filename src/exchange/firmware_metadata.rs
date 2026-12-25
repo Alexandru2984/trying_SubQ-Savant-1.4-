@@ -127,7 +127,7 @@ pub fn acpi_tables_from(root: &Path) -> (Vec<AcpiTableObservation>, Option<Strin
         {
             continue;
         }
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::file_io::read_regular(&path, length) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 permission_restricted = true;
@@ -160,7 +160,7 @@ pub fn acpi_tables_from(root: &Path) -> (Vec<AcpiTableObservation>, Option<Strin
 
 /// Parse a raw SMBIOS table into redacted structure metadata.
 pub fn smbios_structures_from(dmi: &Path) -> (Vec<SmbiosStructureObservation>, Option<String>) {
-    let bytes = match std::fs::read(dmi) {
+    let bytes = match crate::file_io::read_prefix(dmi, MAX_SMBIOS_BYTES as u64 + 1) {
         Ok(bytes) => bytes,
         Err(error) => {
             return (

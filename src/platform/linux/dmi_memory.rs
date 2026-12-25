@@ -176,18 +176,7 @@ pub fn collect_memory_devices_from(entries: &Path) -> DmiMemoryInventory {
     let mut permission_denied = false;
     for entry in names {
         let path = entries.join(&entry).join("raw");
-        let metadata = match std::fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                permission_denied = true;
-                continue;
-            }
-            Err(_) => continue,
-        };
-        if metadata.len() > MAX_DMI_ENTRY_BYTES {
-            continue;
-        }
-        match std::fs::read(&path) {
+        match crate::file_io::read_regular(&path, MAX_DMI_ENTRY_BYTES) {
             Ok(bytes) => match parse_memory_device(&bytes) {
                 Ok(device) => devices.push(device),
                 Err(_) => devices.push(MemoryDevice {

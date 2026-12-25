@@ -2097,14 +2097,11 @@ impl HardwareScopeApp {
     }
 
     fn import_evidence_file(&mut self, path: &std::path::Path) -> Result<(), String> {
-        let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
-        if !metadata.is_file() {
-            return Err("not a regular file".to_string());
-        }
-        if metadata.len() > hardwarescope::evidence::MAX_COMPRESSED_BUNDLE_BYTES as u64 {
-            return Err("bundle is too large".to_string());
-        }
-        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        let bytes = hardwarescope::file_io::read_regular(
+            path,
+            hardwarescope::evidence::MAX_COMPRESSED_BUNDLE_BYTES as u64,
+        )
+        .map_err(|error| error.to_string())?;
         let bundle = EvidenceBundle::from_bytes(&bytes).map_err(|error| error.to_string())?;
         let mut first_incident = None;
         for incident in bundle.payload.incidents {
@@ -4779,14 +4776,11 @@ impl HardwareScopeApp {
         if !self.profile_owned {
             return Err(self.tr("history.read_only_secondary").to_string());
         }
-        let metadata = std::fs::metadata(&path).map_err(|error| error.to_string())?;
-        if metadata.len() > hardwarescope::snapshot::MAX_SNAPSHOT_BYTES as u64 {
-            return Err(format!(
-                "file exceeds {} bytes",
-                hardwarescope::snapshot::MAX_SNAPSHOT_BYTES
-            ));
-        }
-        let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+        let bytes = hardwarescope::file_io::read_regular(
+            &path,
+            hardwarescope::snapshot::MAX_SNAPSHOT_BYTES as u64,
+        )
+        .map_err(|error| error.to_string())?;
         let snapshot = hardwarescope::snapshot::HardwareSnapshot::from_json(&bytes)
             .map_err(|error| error.to_string())?;
         let outcome = match &mut self.storage {

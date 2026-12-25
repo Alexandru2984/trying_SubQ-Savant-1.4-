@@ -417,12 +417,8 @@ impl InfrastructureEvidence {
 
     /// Load from a path with a size limit.
     pub fn load(path: &Path) -> Result<Self, EvidenceError> {
-        let metadata = std::fs::metadata(path)
-            .map_err(|error| EvidenceError::Read(path.display().to_string(), error))?;
-        if metadata.len() > MAX_BUNDLE_BYTES {
-            return Err(EvidenceError::TooLarge(metadata.len()));
-        }
-        let bytes = std::fs::read(path)
+        // `import` rejects anything past the limit.
+        let bytes = crate::file_io::read_prefix(path, MAX_BUNDLE_BYTES + 1)
             .map_err(|error| EvidenceError::Read(path.display().to_string(), error))?;
         Self::import(&bytes)
     }

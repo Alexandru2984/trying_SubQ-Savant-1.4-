@@ -27,6 +27,7 @@ pub mod evaluation;
 pub mod evidence;
 pub mod exchange;
 pub mod export;
+pub mod file_io;
 pub mod filesystem_state;
 pub mod firmware;
 pub mod fleet;

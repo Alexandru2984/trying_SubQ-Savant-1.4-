@@ -639,50 +639,24 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let Ok(contents) = std::fs::read_to_string(path) else {
+        let Ok(contents) = crate::file_io::read_regular(path, crate::backup::MAX_SETTINGS_BYTES)
+        else {
             return Self::default();
         };
-        let mut settings: Self = serde_json::from_str(&contents).unwrap_or_default();
+        let mut settings: Self = serde_json::from_slice(&contents).unwrap_or_default();
         settings.validate();
         settings
     }
 
-    /// Write atomically (unique task-owned temporary file + rename) so an
-    /// interrupted or concurrent save cannot corrupt the previous settings.
-    ///
-    /// `create_new` ensures a pre-existing symlink at the temporary name is
-    /// never followed. Renaming replaces the destination entry itself, so a
-    /// symlinked settings path is replaced rather than written through.
+    /// Write atomically so an interrupted or concurrent save cannot corrupt
+    /// the previous settings.
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "settings.json".to_string());
-        let temporary = parent.join(format!(
-            ".{file_name}.{}.tmp",
-            crate::export::unique_token()
-        ));
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        let outcome = (|| {
-            use std::io::Write as _;
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temporary, path)
-        })();
-        if outcome.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        outcome
+        crate::file_io::write_atomic(path, json.as_bytes(), 0o666)
     }
 }
 

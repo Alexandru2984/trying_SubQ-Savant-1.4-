@@ -339,11 +339,8 @@ fn run(arguments: Arguments) -> Result<(), String> {
                 confirm,
             } => {
                 let loaded = AgentConfig::load(&config).map_err(|error| error.to_string())?;
-                let metadata = std::fs::metadata(&request).map_err(|error| error.to_string())?;
-                if metadata.len() > 64 * 1024 {
-                    return Err("request file is larger than 64 KiB".into());
-                }
-                let bytes = std::fs::read(&request).map_err(|error| error.to_string())?;
+                let bytes = hardwarescope::file_io::read_regular(&request, 64 * 1024)
+                    .map_err(|error| error.to_string())?;
                 let job: BenchmarkJob =
                     serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
                 println!("About to authorize a bounded local benchmark:");

@@ -39,6 +39,40 @@ fn capabilities_and_validation_have_stable_exit_codes() {
 }
 
 #[test]
+fn endless_input_is_rejected_instead_of_being_loaded() {
+    let directory = TempDir::new().unwrap();
+    let output = directory.path().join("converted.json");
+    let database = directory.path().join("unused.db");
+    for arguments in [
+        vec!["exchange", "validate", "/dev/zero"],
+        vec![
+            "exchange",
+            "import",
+            "--file",
+            "/dev/zero",
+            "--database",
+            database.to_str().unwrap(),
+        ],
+        vec![
+            "exchange",
+            "legacy",
+            "--file",
+            "/dev/zero",
+            "--output",
+            output.to_str().unwrap(),
+        ],
+    ] {
+        let (code, _, stderr) = run(&arguments);
+        assert_eq!(code, 2, "{arguments:?}: {stderr}");
+        assert!(
+            stderr.contains("too_large") || stderr.contains("exceeds 16 MiB"),
+            "{arguments:?}: {stderr}"
+        );
+    }
+    assert!(!output.exists());
+}
+
+#[test]
 fn legacy_conversion_writes_a_valid_document() {
     let directory = TempDir::new().unwrap();
     let legacy = fixtures().join("legacy_virtual_observation.json");

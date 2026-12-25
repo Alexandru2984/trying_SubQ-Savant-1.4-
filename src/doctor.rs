@@ -122,13 +122,7 @@ fn settings_info(profile: &Path) -> SettingsInfo {
             error: Some("settings path is not a regular file".to_string()),
         };
     }
-    if metadata.len() > 4 * 1024 * 1024 {
-        return SettingsInfo {
-            status: "invalid",
-            error: Some("settings file is larger than the allowed 4 MiB".to_string()),
-        };
-    }
-    let bytes = match std::fs::read(&path) {
+    let bytes = match crate::file_io::read_regular(&path, crate::backup::MAX_SETTINGS_BYTES) {
         Ok(bytes) => bytes,
         Err(error) => {
             return SettingsInfo {
