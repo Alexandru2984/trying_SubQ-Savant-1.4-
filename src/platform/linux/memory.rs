@@ -54,12 +54,11 @@ pub fn derive_memory_sample(
     let available = info.get("MemAvailable").copied().or_else(|| {
         // Pre-3.14 kernels lack MemAvailable; use the documented equivalent
         // estimate instead of MemFree alone.
-        Some(
-            info.get("MemFree").copied().unwrap_or(0)
-                + info.get("Buffers").copied().unwrap_or(0)
-                + info.get("Cached").copied().unwrap_or(0)
-                + info.get("SReclaimable").copied().unwrap_or(0),
-        )
+        let mut estimate = info.get("MemFree").copied()?;
+        for key in ["Buffers", "Cached", "SReclaimable"] {
+            estimate = estimate.saturating_add(info.get(key).copied().unwrap_or(0));
+        }
+        Some(estimate)
     });
     let used = available.map(|available| total.saturating_sub(available));
     let cached = info

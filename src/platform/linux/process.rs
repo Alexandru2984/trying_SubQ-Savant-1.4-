@@ -4,12 +4,13 @@
 //! CPU percentages use a per-core scale (100% = one fully busy logical CPU,
 //! so a multi-threaded process can exceed 100%).
 
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use crate::model::snapshot::ProcessSample;
 use crate::platform::linux::cpu::USER_HZ;
 use crate::platform::linux::page_size;
+use crate::platform::linux::sysfs::read_text;
 
 /// Parsed subset of `/proc/<pid>/stat`.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,7 +101,8 @@ fn read_io(pid: u32) -> (Option<u64>, Option<u64>) {
 /// Stateful process sampler.
 #[derive(Debug, Default)]
 pub struct ProcessCollector {
-    previous: HashMap<u32, (u64, Instant)>,
+    // Keyed by pid and start time, because the kernel reuses pids.
+    previous: HashMap<(u32, u64), u64>,
     previous_io: HashMap<(u32, u64), (u64, u64)>,
 }
 
@@ -109,12 +111,11 @@ impl ProcessCollector {
         Self::default()
     }
 
-    pub fn sample(&mut self, now: Instant, elapsed: Duration) -> Vec<ProcessSample> {
+    pub fn sample(&mut self, elapsed: Duration) -> Vec<ProcessSample> {
         let pages = page_size();
         let seconds = elapsed.as_secs_f64();
         let mut processes = Vec::new();
-        let mut alive = Vec::new();
-        let mut alive_io = Vec::new();
+        let mut alive = HashSet::new();
 
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return processes;
@@ -127,26 +128,24 @@ impl ProcessCollector {
             else {
                 continue;
             };
-            let Ok(contents) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            let Ok(contents) = read_text(format!("/proc/{pid}/stat")) else {
                 continue; // Process disappeared between listing and reading.
             };
             let Some(stat) = parse_stat(&contents) else {
                 continue;
             };
-            alive.push(pid);
-            let ticks = stat.utime_ticks + stat.stime_ticks;
-            let cpu_percent = self.previous.get(&pid).and_then(|(previous, _)| {
-                if seconds <= 0.0 || ticks < *previous {
+            let key = (pid, stat.starttime_ticks);
+            alive.insert(key);
+            let ticks = stat.utime_ticks.saturating_add(stat.stime_ticks);
+            let cpu_percent = self.previous.insert(key, ticks).and_then(|previous| {
+                if seconds <= 0.0 || ticks < previous {
                     return None;
                 }
                 Some((ticks - previous) as f64 / USER_HZ / seconds * 100.0)
             });
-            self.previous.insert(pid, (ticks, now));
             let (read_bytes, write_bytes) = read_io(pid);
-            let io_key = (pid, stat.starttime_ticks);
-            alive_io.push(io_key);
             let (read_rate, write_rate) = match (read_bytes, write_bytes) {
-                (Some(read), Some(write)) => match self.previous_io.get(&io_key).copied() {
+                (Some(read), Some(write)) => match self.previous_io.get(&key).copied() {
                     Some((previous_read, previous_write))
                         if seconds > 0.0 && read >= previous_read && write >= previous_write =>
                     {
@@ -160,7 +159,7 @@ impl ProcessCollector {
                 _ => (None, None),
             };
             if let (Some(read), Some(write)) = (read_bytes, write_bytes) {
-                self.previous_io.insert(io_key, (read, write));
+                self.previous_io.insert(key, (read, write));
             }
             processes.push(ProcessSample {
                 pid,
@@ -178,8 +177,8 @@ impl ProcessCollector {
                 write_bytes_per_sec: write_rate,
             });
         }
-        self.previous.retain(|pid, _| alive.contains(pid));
-        self.previous_io.retain(|key, _| alive_io.contains(key));
+        self.previous.retain(|key, _| alive.contains(key));
+        self.previous_io.retain(|key, _| alive.contains(key));
         processes.sort_by(|a, b| {
             b.cpu_percent
                 .unwrap_or(0.0)
@@ -208,6 +207,28 @@ mod tests {
         assert_eq!(parsed.starttime_ticks, 999);
         assert_eq!(parsed.virtual_bytes, 1_048_576);
         assert_eq!(parsed.rss_pages, 42);
+    }
+
+    #[test]
+    fn a_process_name_that_is_not_utf8_does_not_hide_the_process() {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::process::CommandExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        std::os::unix::fs::symlink("/bin/sleep", &program).unwrap();
+        let mut child = std::process::Command::new(&program)
+            .arg0("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let processes = ProcessCollector::new().sample(Duration::ZERO);
+        let found = processes.iter().any(|process| process.pid == child.id());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(found);
     }
 
     #[test]

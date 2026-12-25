@@ -248,7 +248,7 @@ impl Sampler {
                     .unwrap_or(monotonic_elapsed);
                 self.last_process = Some(now);
                 self.last_process_ms = Some(timestamp);
-                self.last_processes = self.processes.sample(now, elapsed);
+                self.last_processes = self.processes.sample(elapsed);
                 process_fresh = true;
                 self.last_processes.clone()
             } else {

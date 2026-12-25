@@ -27,14 +27,18 @@ pub fn parse_cpu_times(contents: &str) -> BTreeMap<String, CpuTimes> {
         if key != "cpu" && !key.starts_with("cpu") {
             continue;
         }
-        let values: Vec<f64> = fields
+        // A malformed field would shift every counter after it.
+        let Ok(values) = fields
             .take(10)
-            .filter_map(|field| field.parse::<f64>().ok())
-            .collect();
+            .map(str::parse::<u64>)
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            continue;
+        };
         if values.len() < 4 {
             continue;
         }
-        let get = |index: usize| values.get(index).copied().unwrap_or(0.0) * MS_PER_JIFFY;
+        let get = |index: usize| values.get(index).copied().unwrap_or(0) as f64 * MS_PER_JIFFY;
         let guest = get(8);
         let guest_nice = get(9);
         result.insert(
@@ -147,13 +151,6 @@ pub fn counter_rate(previous: u64, current: u64, elapsed: Duration) -> Option<f6
     Some((current - previous) as f64 / seconds)
 }
 
-fn read_cpu_times() -> BTreeMap<String, CpuTimes> {
-    match std::fs::read_to_string("/proc/stat") {
-        Ok(contents) => parse_cpu_times(&contents),
-        Err(_) => BTreeMap::new(),
-    }
-}
-
 fn read_frequency_hz(index: u32) -> Option<f64> {
     let base = format!("/sys/devices/system/cpu/cpu{index}/cpufreq");
     let khz: f64 = read_parse(format!("{base}/scaling_cur_freq"))
@@ -176,7 +173,8 @@ impl CpuCollector {
     }
 
     pub fn sample(&mut self, elapsed: Duration) -> CpuSample {
-        let times = read_cpu_times();
+        let stat = std::fs::read_to_string("/proc/stat").unwrap_or_default();
+        let times = parse_cpu_times(&stat);
         let current_total = times.get("cpu").copied();
         let usage = match (self.previous_total, current_total) {
             (Some(previous), Some(current)) => usage_between(&previous, &current),
@@ -224,10 +222,7 @@ impl CpuCollector {
             .and_then(|contents| parse_loadavg(&contents))
             .unwrap_or_default();
 
-        let counters = std::fs::read_to_string("/proc/stat")
-            .ok()
-            .map(|contents| parse_cumulative_counters(&contents))
-            .unwrap_or((None, None));
+        let counters = parse_cumulative_counters(&stat);
         let context_switches_per_sec = counters
             .0
             .zip(self.previous_ctxt)
@@ -554,6 +549,13 @@ btime 1700000000
             ..times
         };
         assert!(usage_between(&times, &reset).is_none());
+    }
+
+    #[test]
+    fn a_malformed_counter_does_not_shift_the_others() {
+        let times = parse_cpu_times("cpu 1 x 3 4 5 6 7\ncpu0 1 2 3 4 5 6 7\n");
+        assert!(!times.contains_key("cpu"));
+        assert_eq!(times["cpu0"].idle_ms, 40.0);
     }
 
     #[test]

@@ -36,10 +36,13 @@ pub fn parse_net_dev(contents: &str) -> HashMap<String, NetCounters> {
         if name.is_empty() {
             continue;
         }
-        let values: Vec<u64> = rest
+        let Ok(values) = rest
             .split_whitespace()
-            .map(|field| field.parse().unwrap_or(0))
-            .collect();
+            .map(str::parse::<u64>)
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            continue;
+        };
         if values.len() < 16 {
             continue;
         }
@@ -154,15 +157,11 @@ pub fn collect_network_info() -> Vec<NetInfo> {
 #[derive(Debug, Default)]
 pub struct NetworkCollector {
     previous: HashMap<String, NetCounters>,
-    inventory: Vec<NetInfo>,
 }
 
 impl NetworkCollector {
     pub fn new() -> Self {
-        Self {
-            previous: HashMap::new(),
-            inventory: collect_network_info(),
-        }
+        Self::default()
     }
 
     pub fn sample(&mut self, elapsed: Duration) -> Vec<NetworkSample> {
@@ -196,38 +195,6 @@ impl NetworkCollector {
         }
         self.previous.retain(|name, _| counters.contains_key(name));
         samples
-    }
-
-    pub fn inventory(&self) -> &[NetInfo] {
-        &self.inventory
-    }
-
-    /// Sum of rates over physical, non-loopback interfaces only.
-    pub fn aggregate(&self, samples: &[NetworkSample]) -> (Option<f64>, Option<f64>) {
-        let physical: Vec<&str> = self
-            .inventory
-            .iter()
-            .filter(|info| !info.virtual_interface && info.kind != "loopback")
-            .map(|info| info.name.as_str())
-            .collect();
-        let mut rx = 0.0;
-        let mut tx = 0.0;
-        let mut saw_rx = false;
-        let mut saw_tx = false;
-        for sample in samples {
-            if !physical.contains(&sample.name.as_str()) {
-                continue;
-            }
-            if let Some(value) = sample.rx_bytes_per_sec {
-                rx += value;
-                saw_rx = true;
-            }
-            if let Some(value) = sample.tx_bytes_per_sec {
-                tx += value;
-                saw_tx = true;
-            }
-        }
-        (saw_rx.then_some(rx), saw_tx.then_some(tx))
     }
 }
 
@@ -325,5 +292,9 @@ Inter-|   Receive                                                |  Transmit
     #[test]
     fn malformed_lines_are_ignored() {
         assert!(parse_net_dev("bad line\neth0: 1 2 3\n").is_empty());
+        // A zero in place of an unreadable counter would look like a reset and
+        // then like a huge transfer.
+        let malformed = "eth0: x 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n";
+        assert!(parse_net_dev(malformed).is_empty());
     }
 }
