@@ -6,9 +6,7 @@
 //! discards late ones by generation.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 
 use hardwarescope::bench_suite::{Incompatibility, RunComparison, compare_runs};
 use hardwarescope::configuration::ConfigurationDiff;
@@ -18,21 +16,11 @@ use hardwarescope::model::unix_millis as now_ms;
 use hardwarescope::profile::{BehavioralProfile, ProfileComparison, ProfileKey};
 use hardwarescope::storage::{ConfigurationSnapshotRow, Storage};
 
-/// Age after which displayed data is marked stale.
-pub const STALE_AFTER_MS: u64 = 60_000;
+use super::profiles::keep_selection;
+use super::query::{Polled, Query};
+
 /// Maximum profile keys compared.
 pub const MAX_ENTRIES: u32 = 100;
-
-/// Visible workspace state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum ComparisonState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Empty,
-    Failed(String),
-}
 
 /// One profile comparison between two revisions.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,106 +108,42 @@ impl ComparisonFilter {
 /// Comparison workspace state.
 #[derive(Default)]
 pub struct ComparisonUi {
-    pub state: ComparisonState,
+    pub query: Query<ComparisonData>,
     pub data: ComparisonData,
-    pub loaded_at_ms: u64,
     pub selected: Option<ProfileKey>,
     pub view: ComparisonView,
     pub filter: ComparisonFilter,
-    pending: Option<Receiver<Result<ComparisonData, String>>>,
-    cancel: Option<Arc<AtomicBool>>,
-    generation: u64,
-    last_database: Option<PathBuf>,
 }
 
 impl ComparisonUi {
-    pub fn request(&mut self, database_path: PathBuf) {
-        if self.last_database.as_ref() == Some(&database_path)
-            && matches!(
-                self.state,
-                ComparisonState::Loading | ComparisonState::Ready
-            )
-        {
-            return;
-        }
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(Arc::clone(&cancel));
-        let (sender, receiver) = channel();
-        self.pending = Some(receiver);
-        self.state = ComparisonState::Loading;
-        self.last_database = Some(database_path.clone());
-        std::thread::spawn(move || {
-            let result = load(&database_path, &cancel);
-            let _ = (generation, sender.send(result));
-        });
+    pub fn request(&mut self, database: PathBuf) {
+        self.query.request(database, load);
     }
 
     pub fn refresh(&mut self) {
-        self.state = ComparisonState::Idle;
-        if let Some(path) = self.last_database.clone() {
-            self.request(path);
-        }
+        self.query.refresh(load);
     }
 
-    pub fn cancel(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
+    /// Take a finished background result. Returns true when the UI changed.
+    pub fn poll(&mut self) -> bool {
+        let is_empty =
+            |data: &ComparisonData| data.profiles.is_empty() && data.configuration.is_none();
+        match self.query.poll(is_empty) {
+            Polled::Unchanged => return false,
+            Polled::Failed => {}
+            Polled::Loaded(data) => {
+                keep_selection(
+                    &mut self.selected,
+                    data.profiles.iter().map(|entry| &entry.key),
+                );
+                self.data = data;
+            }
         }
-        self.pending = None;
-        self.state = ComparisonState::Idle;
+        true
     }
 
     pub fn select(&mut self, key: &ProfileKey) {
         self.selected = Some(key.clone());
-    }
-
-    pub fn poll(&mut self) -> bool {
-        let Some(receiver) = &self.pending else {
-            return false;
-        };
-        match receiver.try_recv() {
-            Ok(Ok(data)) => {
-                self.pending = None;
-                self.loaded_at_ms = now_ms();
-                self.state = if data.profiles.is_empty() && data.configuration.is_none() {
-                    ComparisonState::Empty
-                } else {
-                    ComparisonState::Ready
-                };
-                let selection_missing = self
-                    .selected
-                    .as_ref()
-                    .map(|selected| !data.profiles.iter().any(|entry| &entry.key == selected))
-                    .unwrap_or(true);
-                if selection_missing {
-                    self.selected = data.profiles.first().map(|entry| entry.key.clone());
-                }
-                self.data = data;
-                true
-            }
-            Ok(Err(error)) => {
-                self.pending = None;
-                self.state = ComparisonState::Failed(error);
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pending = None;
-                self.state = ComparisonState::Failed("the comparison query worker exited".into());
-                true
-            }
-        }
-    }
-
-    pub fn is_stale(&self) -> bool {
-        self.loaded_at_ms > 0
-            && self.state == ComparisonState::Ready
-            && now_ms().saturating_sub(self.loaded_at_ms) > STALE_AFTER_MS
     }
 
     pub fn visible_matching(&self, search: &str) -> Vec<&ComparisonEntry> {
@@ -366,6 +290,7 @@ fn benchmark_comparisons(storage: &Storage) -> Vec<BenchmarkComparisonEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::query::QueryState;
     use hardwarescope::profile::{PowerContext, ProfileObservation, WorkloadContext};
     use tempfile::TempDir;
 
@@ -419,7 +344,6 @@ mod tests {
         let path = saved(&directory);
         let data = load(&path, &AtomicBool::new(false)).unwrap();
         let ui = ComparisonUi {
-            state: ComparisonState::Ready,
             data,
             ..ComparisonUi::default()
         };
@@ -443,7 +367,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, ComparisonState::Ready);
+        assert_eq!(ui.query.state, QueryState::Ready);
         assert!(ui.selected.is_some());
 
         let mut missing = ComparisonUi::default();
@@ -454,7 +378,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(matches!(missing.state, ComparisonState::Failed(_)));
+        assert!(matches!(missing.query.state, QueryState::Failed(_)));
     }
 
     #[test]
@@ -517,6 +441,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, ComparisonState::Empty);
+        assert_eq!(ui.query.state, QueryState::Empty);
     }
 }

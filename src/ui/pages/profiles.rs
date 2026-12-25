@@ -4,7 +4,8 @@
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
 use crate::app::HardwareScopeApp;
-use crate::app::profiles::{ProfilesFilter, ProfilesState};
+use crate::app::profiles::ProfilesFilter;
+use crate::app::query::QueryState;
 use crate::ui::charts::{ChartSeries, interactive_chart, unit_from_symbol};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
@@ -16,7 +17,7 @@ impl HardwareScopeApp {
             self.tr("nav.profiles"),
             self.tr("profiles.subtitle"),
         ));
-        if self.profiles.is_stale() {
+        if self.profiles.query.is_stale() {
             header = header.child(tagged_chip(
                 theme,
                 self.tr("profiles.stale"),
@@ -27,8 +28,8 @@ impl HardwareScopeApp {
         }
         let mut content = div().flex().flex_col().gap_4().child(header);
 
-        match &self.profiles.state {
-            ProfilesState::Idle => {
+        match &self.profiles.query.state {
+            QueryState::Idle => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -54,7 +55,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            ProfilesState::Loading => {
+            QueryState::Loading => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -73,13 +74,13 @@ impl HardwareScopeApp {
                             "profiles-cancel",
                             false,
                             cx.listener(|app, _, _, cx| {
-                                app.profiles.cancel();
+                                app.profiles.query.cancel();
                                 cx.notify();
                             }),
                         )),
                 );
             }
-            ProfilesState::Failed(error) => {
+            QueryState::Failed(error) => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -106,7 +107,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            ProfilesState::Empty => {
+            QueryState::Empty => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -126,7 +127,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            ProfilesState::Ready => {
+            QueryState::Ready => {
                 let visible = self.profiles.visible_matching(&self.view.search.text);
                 let hidden = self
                     .profiles

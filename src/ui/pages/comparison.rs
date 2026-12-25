@@ -4,7 +4,8 @@
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
 use crate::app::HardwareScopeApp;
-use crate::app::comparison::{ComparisonState, ComparisonView};
+use crate::app::comparison::ComparisonView;
+use crate::app::query::QueryState;
 use crate::ui::charts::{ChartSeries, interactive_chart, unit_from_symbol};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
@@ -20,7 +21,7 @@ impl HardwareScopeApp {
             self.tr("nav.comparison"),
             self.tr("comparison.subtitle"),
         ));
-        if self.comparison.is_stale() {
+        if self.comparison.query.is_stale() {
             header = header.child(tagged_chip(
                 theme,
                 self.tr("comparison.stale"),
@@ -31,8 +32,8 @@ impl HardwareScopeApp {
         }
         let mut content = div().flex().flex_col().gap_4().child(header);
 
-        match &self.comparison.state {
-            ComparisonState::Idle => {
+        match &self.comparison.query.state {
+            QueryState::Idle => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -58,7 +59,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            ComparisonState::Loading => {
+            QueryState::Loading => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -77,13 +78,13 @@ impl HardwareScopeApp {
                             "comparison-cancel",
                             false,
                             cx.listener(|app, _, _, cx| {
-                                app.comparison.cancel();
+                                app.comparison.query.cancel();
                                 cx.notify();
                             }),
                         )),
                 );
             }
-            ComparisonState::Failed(error) => {
+            QueryState::Failed(error) => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -110,7 +111,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            ComparisonState::Empty => {
+            QueryState::Empty => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -130,7 +131,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            ComparisonState::Ready => {
+            QueryState::Ready => {
                 content = content.child(
                     div()
                         .flex()

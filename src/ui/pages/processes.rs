@@ -217,7 +217,7 @@ impl HardwareScopeApp {
     /// Persisted power/energy observations with domain filtering and an
     /// interactive power chart. Data comes from the bounded EnergyUi query.
     fn energy_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::app::energy::EnergyState;
+        use crate::app::query::QueryState;
         use crate::ui::charts::{ChartSeries, interactive_chart};
 
         let mut header = div()
@@ -226,7 +226,7 @@ impl HardwareScopeApp {
             .gap_2()
             .flex_wrap()
             .child(section_title(theme, self.tr("energy.title")));
-        if self.energy.is_stale() {
+        if self.energy.query.is_stale() {
             header = header.child(tagged_chip(
                 theme,
                 self.tr("energy.stale"),
@@ -256,15 +256,15 @@ impl HardwareScopeApp {
                 cx.notify();
             }),
         ));
-        match self.energy.state {
-            EnergyState::Loading => {
+        match self.energy.query.state {
+            QueryState::Loading => {
                 header = header.child(tagged_chip(
                     theme,
                     self.tr("energy.cancel"),
                     "energy-cancel",
                     false,
                     cx.listener(|app, _, _, cx| {
-                        app.energy.cancel();
+                        app.energy.query.cancel();
                         cx.notify();
                     }),
                 ));
@@ -285,8 +285,8 @@ impl HardwareScopeApp {
 
         let visible = self.energy.visible();
         let mut body = div().flex().flex_col().gap_2();
-        match &self.energy.state {
-            EnergyState::Idle => {
+        match &self.energy.query.state {
+            QueryState::Idle => {
                 body = body.child(
                     div()
                         .text_size(px(10.5))
@@ -294,7 +294,7 @@ impl HardwareScopeApp {
                         .child(self.tr("energy.idle")),
                 );
             }
-            EnergyState::Loading => {
+            QueryState::Loading => {
                 body = body.child(
                     div()
                         .text_size(px(10.5))
@@ -302,7 +302,7 @@ impl HardwareScopeApp {
                         .child(self.tr("energy.loading")),
                 );
             }
-            EnergyState::Failed(error) => {
+            QueryState::Failed(error) => {
                 body = body.child(
                     div()
                         .text_size(px(10.5))
@@ -310,10 +310,10 @@ impl HardwareScopeApp {
                         .child(SharedString::from(error.clone())),
                 );
             }
-            EnergyState::Empty => {
+            QueryState::Empty => {
                 body = body.child(empty_state(theme, self.tr("energy.empty")));
             }
-            EnergyState::Ready => {
+            QueryState::Ready => {
                 let mut by_domain: std::collections::BTreeMap<
                     String,
                     Vec<hardwarescope::history::SeriesPoint>,
@@ -535,7 +535,7 @@ impl HardwareScopeApp {
 
     /// Battery Analytics panel over the bounded BatteryUi report.
     fn battery_analytics_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::app::battery::BatteryState;
+        use crate::app::query::QueryState;
         use crate::ui::charts::{ChartSeries, interactive_chart};
 
         let mut header = div()
@@ -544,7 +544,7 @@ impl HardwareScopeApp {
             .gap_2()
             .flex_wrap()
             .child(section_title(theme, self.tr("battery.title")));
-        if self.battery.is_stale() {
+        if self.battery.query.is_stale() {
             header = header.child(tagged_chip(
                 theme,
                 self.tr("battery.stale"),
@@ -553,14 +553,14 @@ impl HardwareScopeApp {
                 cx.listener(|_, _, _, _| {}),
             ));
         }
-        if self.battery.state == BatteryState::Loading {
+        if self.battery.query.state == QueryState::Loading {
             header = header.child(tagged_chip(
                 theme,
                 self.tr("battery.cancel"),
                 "battery-cancel",
                 false,
                 cx.listener(|app, _, _, cx| {
-                    app.battery.cancel();
+                    app.battery.query.cancel();
                     cx.notify();
                 }),
             ));
@@ -578,8 +578,8 @@ impl HardwareScopeApp {
         }
 
         let mut body = div().flex().flex_col().gap_2();
-        match &self.battery.state {
-            BatteryState::Idle => {
+        match &self.battery.query.state {
+            QueryState::Idle => {
                 body = body.child(
                     div()
                         .text_size(px(10.5))
@@ -587,7 +587,7 @@ impl HardwareScopeApp {
                         .child(self.tr("battery.not_loaded")),
                 )
             }
-            BatteryState::Loading => {
+            QueryState::Loading => {
                 body = body.child(
                     div()
                         .text_size(px(10.5))
@@ -595,7 +595,7 @@ impl HardwareScopeApp {
                         .child(self.tr("battery.loading")),
                 )
             }
-            BatteryState::Failed(error) => {
+            QueryState::Failed(error) => {
                 body = body.child(
                     div()
                         .text_size(px(10.5))
@@ -603,8 +603,8 @@ impl HardwareScopeApp {
                         .child(SharedString::from(error.clone())),
                 )
             }
-            BatteryState::Empty => body = body.child(empty_state(theme, self.tr("battery.empty"))),
-            BatteryState::Ready => {
+            QueryState::Empty => body = body.child(empty_state(theme, self.tr("battery.empty"))),
+            QueryState::Ready => {
                 if let Some(report) = &self.battery.report {
                     let capacity = &report.capacity;
                     body = body.child(div().text_size(px(9.5)).font_family(theme.mono_font.clone()).text_color(theme.text_faint).child(SharedString::from(format!(

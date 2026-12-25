@@ -6,7 +6,7 @@ use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelu
 use hardwarescope::trends::{TrendDirection, TrendState};
 
 use crate::app::HardwareScopeApp;
-use crate::app::trends::TrendsState;
+use crate::app::query::QueryState;
 use crate::ui::charts::{ChartSeries, interactive_chart, unit_from_symbol};
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
@@ -50,7 +50,7 @@ impl HardwareScopeApp {
             self.tr("nav.trends"),
             self.tr("trends.subtitle"),
         ));
-        if self.trends.is_stale() {
+        if self.trends.query.is_stale() {
             header = header.child(tagged_chip(
                 theme,
                 self.tr("trends.stale"),
@@ -61,8 +61,8 @@ impl HardwareScopeApp {
         }
         let mut content = div().flex().flex_col().gap_4().child(header);
 
-        match &self.trends.state {
-            TrendsState::Idle => {
+        match &self.trends.query.state {
+            QueryState::Idle => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -88,7 +88,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            TrendsState::Loading => {
+            QueryState::Loading => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -107,13 +107,13 @@ impl HardwareScopeApp {
                             "trends-cancel",
                             false,
                             cx.listener(|app, _, _, cx| {
-                                app.trends.cancel();
+                                app.trends.query.cancel();
                                 cx.notify();
                             }),
                         )),
                 );
             }
-            TrendsState::Failed(error) => {
+            QueryState::Failed(error) => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -140,7 +140,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            TrendsState::Empty => {
+            QueryState::Empty => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -160,7 +160,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            TrendsState::Ready => {
+            QueryState::Ready => {
                 let visible = self.trends.visible_matching(&self.view.search.text);
                 content = content.child(
                     div()

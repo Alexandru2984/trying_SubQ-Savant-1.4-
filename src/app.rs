@@ -62,6 +62,7 @@ pub(crate) mod energy;
 pub(crate) mod firmware;
 pub(crate) mod fleet;
 pub(crate) mod profiles;
+pub(crate) mod query;
 mod shell;
 pub(crate) mod trends;
 
@@ -2815,7 +2816,7 @@ impl HardwareScopeApp {
         }
         if page == Page::Diagnostics
             && self.profiles.data.entries.is_empty()
-            && matches!(self.profiles.state, profiles::ProfilesState::Idle)
+            && matches!(self.profiles.query.state, query::QueryState::Idle)
         {
             self.profiles.request(self.database_path.clone());
         }

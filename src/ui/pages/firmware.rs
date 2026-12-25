@@ -4,7 +4,7 @@
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
 use crate::app::HardwareScopeApp;
-use crate::app::firmware::FirmwareState;
+use crate::app::query::QueryState;
 use crate::ui::components::*;
 use crate::ui::theme::Theme;
 
@@ -16,8 +16,8 @@ impl HardwareScopeApp {
             self.tr("firmware.subtitle"),
         ));
 
-        match &self.firmware.state {
-            FirmwareState::Idle => {
+        match &self.firmware.query.state {
+            QueryState::Idle => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -43,7 +43,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            FirmwareState::Loading => {
+            QueryState::Loading => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -62,13 +62,13 @@ impl HardwareScopeApp {
                             "firmware-cancel",
                             false,
                             cx.listener(|app, _, _, cx| {
-                                app.firmware.cancel();
+                                app.firmware.query.cancel();
                                 cx.notify();
                             }),
                         )),
                 );
             }
-            FirmwareState::Failed(error) => {
+            QueryState::Failed(error) => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -95,7 +95,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            FirmwareState::Empty => {
+            QueryState::Empty => {
                 content = content.child(
                     panel(theme)
                         .p_4()
@@ -115,7 +115,7 @@ impl HardwareScopeApp {
                         )),
                 );
             }
-            FirmwareState::Ready => {
+            QueryState::Ready => {
                 let data = &self.firmware.data;
                 let mut platforms = div().flex().items_center().gap_2().flex_wrap();
                 for (index, platform) in data.platforms.iter().take(32).enumerate() {
@@ -144,7 +144,7 @@ impl HardwareScopeApp {
                         .gap_2()
                         .child(platforms)
                         .child(div().flex_1())
-                        .when(self.firmware.is_stale(), |this| {
+                        .when(self.firmware.query.is_stale(), |this| {
                             this.child(badge(theme, self.tr("firmware.stale"), theme.warning))
                         })
                         .child(tagged_chip(

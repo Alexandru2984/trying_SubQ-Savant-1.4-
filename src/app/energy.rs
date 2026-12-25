@@ -1,140 +1,53 @@
 //! Desktop Energy workspace state over persisted power/energy observations.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 
-use hardwarescope::model::unix_millis as now_ms;
 use hardwarescope::storage::{EnergyObservationRow, Storage};
 
-#[allow(dead_code)] // used by the pending Energy workspace panel
-pub const STALE_AFTER_MS: u64 = 60_000;
-pub const MAX_ROWS: u32 = 500;
+use super::query::{Polled, Query};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum EnergyState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Empty,
-    Failed(String),
-}
+pub const MAX_ROWS: u32 = 500;
 
 #[derive(Default)]
 pub struct EnergyUi {
-    pub state: EnergyState,
+    pub query: Query<Vec<EnergyObservationRow>>,
     pub rows: Vec<EnergyObservationRow>,
-    pub loaded_at_ms: u64,
     /// Domain-kind filter; `None` shows every domain.
-    #[allow(dead_code)]
     pub domain: Option<String>,
-    #[allow(dead_code)]
-    pub search: String,
-    pending: Option<Receiver<Result<Vec<EnergyObservationRow>, String>>>,
-    cancel: Option<Arc<AtomicBool>>,
-    generation: u64,
-    last_database: Option<PathBuf>,
 }
 
 impl EnergyUi {
-    pub fn request(&mut self, database_path: PathBuf) {
-        if self.last_database.as_ref() == Some(&database_path)
-            && matches!(self.state, EnergyState::Loading | EnergyState::Ready)
-        {
-            return;
-        }
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(Arc::clone(&cancel));
-        let (sender, receiver) = channel();
-        self.pending = Some(receiver);
-        self.state = EnergyState::Loading;
-        self.last_database = Some(database_path.clone());
-        std::thread::spawn(move || {
-            let result = load(&database_path, &cancel);
-            let _ = (generation, sender.send(result));
-        });
+    pub fn request(&mut self, database: PathBuf) {
+        self.query.request(database, load);
     }
 
-    #[allow(dead_code)]
     pub fn refresh(&mut self) {
-        self.state = EnergyState::Idle;
-        if let Some(path) = self.last_database.clone() {
-            self.request(path);
-        }
+        self.query.refresh(load);
     }
 
-    #[allow(dead_code)]
-    pub fn cancel(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.pending = None;
-        self.state = EnergyState::Idle;
-    }
-
+    /// Take a finished background result. Returns true when the UI changed.
     pub fn poll(&mut self) -> bool {
-        let Some(receiver) = &self.pending else {
-            return false;
-        };
-        match receiver.try_recv() {
-            Ok(Ok(rows)) => {
-                self.pending = None;
-                self.loaded_at_ms = now_ms();
-                self.state = if rows.is_empty() {
-                    EnergyState::Empty
-                } else {
-                    EnergyState::Ready
-                };
-                self.rows = rows;
-                true
-            }
-            Ok(Err(error)) => {
-                self.pending = None;
-                self.state = EnergyState::Failed(error);
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pending = None;
-                self.state = EnergyState::Failed("the energy query worker exited".into());
-                true
-            }
+        match self.query.poll(Vec::is_empty) {
+            Polled::Unchanged => return false,
+            Polled::Failed => {}
+            Polled::Loaded(rows) => self.rows = rows,
         }
+        true
     }
 
-    #[allow(dead_code)]
-    pub fn is_stale(&self) -> bool {
-        self.loaded_at_ms > 0
-            && self.state == EnergyState::Ready
-            && now_ms().saturating_sub(self.loaded_at_ms) > STALE_AFTER_MS
-    }
-
-    #[allow(dead_code)]
     pub fn visible(&self) -> Vec<&EnergyObservationRow> {
-        let needle = self.search.trim().to_ascii_lowercase();
         self.rows
             .iter()
             .filter(|row| {
                 self.domain
                     .as_ref()
-                    .map(|domain| row.domain.starts_with(domain))
-                    .unwrap_or(true)
-                    && (needle.is_empty()
-                        || row.domain.to_ascii_lowercase().contains(&needle)
-                        || row.source.to_ascii_lowercase().contains(&needle))
+                    .is_none_or(|domain| row.domain.starts_with(domain))
             })
             .collect()
     }
 
     /// Distinct domain kinds in the loaded window, sorted.
-    #[allow(dead_code)]
     pub fn domains(&self) -> Vec<String> {
         let mut domains: Vec<String> = self
             .rows
@@ -170,6 +83,7 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::query::QueryState;
     use hardwarescope::energy::cpu_power_measurements;
     use hardwarescope::model::snapshot::PowerDomainSample;
     use tempfile::TempDir;
@@ -203,7 +117,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, EnergyState::Ready);
+        assert_eq!(ui.query.state, QueryState::Ready);
         assert_eq!(ui.rows.len(), 2);
         let domains = ui.domains();
         assert_eq!(domains, vec!["cpu_package".to_string()]);
@@ -212,7 +126,6 @@ mod tests {
         ui.domain = Some("gpu".into());
         assert!(ui.visible().is_empty());
         ui.domain = None;
-        ui.search = "powercap".into();
         assert_eq!(ui.visible().len(), 2);
     }
 
@@ -227,7 +140,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(matches!(missing.state, EnergyState::Failed(_)));
+        assert!(matches!(missing.query.state, QueryState::Failed(_)));
 
         let empty_path = directory.path().join("empty.sqlite3");
         Storage::open(&empty_path).unwrap();
@@ -239,6 +152,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(empty.state, EnergyState::Empty);
+        assert_eq!(empty.query.state, QueryState::Empty);
     }
 }

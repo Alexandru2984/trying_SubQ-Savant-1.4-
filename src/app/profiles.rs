@@ -5,32 +5,19 @@
 //! and late results are discarded by generation.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 
 use hardwarescope::model::unix_millis as now_ms;
 use hardwarescope::profile::{BehavioralProfile, ProfileKey, ProfileLifecycle};
 use hardwarescope::storage::Storage;
 use hardwarescope::trends::{MetricTrend, TrendState, build_trend};
 
-/// Age after which displayed data is marked stale.
-pub const STALE_AFTER_MS: u64 = 60_000;
+use super::query::{Polled, Query};
+
 /// Maximum profile keys loaded into the workspace.
 pub const MAX_ENTRIES: u32 = 100;
 /// Maximum revisions loaded per key for trend reconstruction.
 pub const MAX_TREND_REVISIONS: u32 = 50;
-
-/// Visible workspace state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum ProfilesState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Empty,
-    Failed(String),
-}
 
 /// One profile key with its latest two revisions and derived trend.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,109 +79,56 @@ impl ProfilesFilter {
     }
 }
 
+/// Keep the selected key while it exists, otherwise select the first one.
+pub fn keep_selection<'a>(
+    selected: &mut Option<ProfileKey>,
+    mut keys: impl Iterator<Item = &'a ProfileKey> + Clone,
+) {
+    let present = selected
+        .as_ref()
+        .is_some_and(|selected| keys.clone().any(|key| key == selected));
+    if !present {
+        *selected = keys.next().cloned();
+    }
+}
+
 /// Behavioral Profiles workspace state.
 #[derive(Default)]
 pub struct ProfilesUi {
-    pub state: ProfilesState,
+    pub query: Query<ProfilesData>,
     pub data: ProfilesData,
-    pub loaded_at_ms: u64,
     pub selected: Option<ProfileKey>,
     pub filter: ProfilesFilter,
-    pending: Option<Receiver<Result<ProfilesData, String>>>,
-    cancel: Option<Arc<AtomicBool>>,
-    generation: u64,
-    last_database: Option<PathBuf>,
 }
 
 impl ProfilesUi {
-    /// Request a refresh on a worker thread. Repeated requests for the same
-    /// database while loading or ready are ignored.
-    pub fn request(&mut self, database_path: PathBuf) {
-        if self.last_database.as_ref() == Some(&database_path)
-            && matches!(self.state, ProfilesState::Loading | ProfilesState::Ready)
-        {
-            return;
-        }
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(Arc::clone(&cancel));
-        let (sender, receiver) = channel();
-        self.pending = Some(receiver);
-        self.state = ProfilesState::Loading;
-        self.last_database = Some(database_path.clone());
-        std::thread::spawn(move || {
-            let result = load(&database_path, &cancel);
-            let _ = (generation, sender.send(result));
-        });
+    pub fn request(&mut self, database: PathBuf) {
+        self.query.request(database, load);
     }
 
     pub fn refresh(&mut self) {
-        self.state = ProfilesState::Idle;
-        if let Some(path) = self.last_database.clone() {
-            self.request(path);
-        }
+        self.query.refresh(load);
     }
 
-    pub fn cancel(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
+    /// Take a finished background result. Returns true when the UI changed.
+    pub fn poll(&mut self) -> bool {
+        match self.query.poll(|data| data.entries.is_empty()) {
+            Polled::Unchanged => return false,
+            Polled::Failed => {}
+            Polled::Loaded(data) => {
+                keep_selection(
+                    &mut self.selected,
+                    data.entries.iter().map(|entry| &entry.key),
+                );
+                self.data = data;
+            }
         }
-        self.pending = None;
-        self.state = ProfilesState::Idle;
+        true
     }
 
     /// Select one key; details are already in memory.
     pub fn select(&mut self, key: &ProfileKey) {
         self.selected = Some(key.clone());
-    }
-
-    /// Drain a finished background result. Returns true when the UI changed.
-    pub fn poll(&mut self) -> bool {
-        let Some(receiver) = &self.pending else {
-            return false;
-        };
-        match receiver.try_recv() {
-            Ok(Ok(data)) => {
-                self.pending = None;
-                self.loaded_at_ms = now_ms();
-                self.state = if data.entries.is_empty() {
-                    ProfilesState::Empty
-                } else {
-                    ProfilesState::Ready
-                };
-                let selection_missing = self
-                    .selected
-                    .as_ref()
-                    .map(|selected| !data.entries.iter().any(|entry| &entry.key == selected))
-                    .unwrap_or(true);
-                if selection_missing {
-                    self.selected = data.entries.first().map(|entry| entry.key.clone());
-                }
-                self.data = data;
-                true
-            }
-            Ok(Err(error)) => {
-                self.pending = None;
-                self.state = ProfilesState::Failed(error);
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pending = None;
-                self.state = ProfilesState::Failed("the profile query worker exited".into());
-                true
-            }
-        }
-    }
-
-    pub fn is_stale(&self) -> bool {
-        self.loaded_at_ms > 0
-            && self.state == ProfilesState::Ready
-            && now_ms().saturating_sub(self.loaded_at_ms) > STALE_AFTER_MS
     }
 
     #[cfg(test)]
@@ -287,6 +221,7 @@ pub fn load(database_path: &Path, cancel: &AtomicBool) -> Result<ProfilesData, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::query::QueryState;
     use hardwarescope::profile::{PowerContext, ProfileObservation, WorkloadContext};
     use tempfile::TempDir;
 
@@ -366,7 +301,6 @@ mod tests {
         let path = seeded(&directory, 4);
         let data = load(&path, &AtomicBool::new(false)).unwrap();
         let mut ui = ProfilesUi {
-            state: ProfilesState::Ready,
             data,
             ..ProfilesUi::default()
         };
@@ -399,7 +333,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, ProfilesState::Ready);
+        assert_eq!(ui.query.state, QueryState::Ready);
         assert_eq!(ui.selected.as_ref(), Some(&key()));
         assert!(ui.selected_entry().is_some());
     }

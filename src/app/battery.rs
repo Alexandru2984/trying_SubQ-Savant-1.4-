@@ -5,119 +5,39 @@
 //! results are discarded by generation.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 
 use hardwarescope::energy::DomainKind;
 use hardwarescope::energy_profile::{BatteryAnalyticsReport, battery_analytics};
-use hardwarescope::model::unix_millis as now_ms;
 use hardwarescope::storage::Storage;
 
-#[allow(dead_code)] // used by the pending Battery Analytics panel
-pub const STALE_AFTER_MS: u64 = 60_000;
-pub const MAX_OBSERVATIONS: u32 = 500;
+use super::query::{Polled, Query};
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub enum BatteryState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Empty,
-    Failed(String),
-}
+pub const MAX_OBSERVATIONS: u32 = 500;
 
 #[derive(Default)]
 pub struct BatteryUi {
-    pub state: BatteryState,
+    pub query: Query<Option<BatteryAnalyticsReport>>,
     pub report: Option<BatteryAnalyticsReport>,
-    pub loaded_at_ms: u64,
-    pending: Option<Receiver<Result<Option<BatteryAnalyticsReport>, String>>>,
-    cancel: Option<Arc<AtomicBool>>,
-    generation: u64,
-    last_database: Option<PathBuf>,
 }
 
 impl BatteryUi {
-    pub fn request(&mut self, database_path: PathBuf) {
-        if self.last_database.as_ref() == Some(&database_path)
-            && matches!(self.state, BatteryState::Loading | BatteryState::Ready)
-        {
-            return;
-        }
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(Arc::clone(&cancel));
-        let (sender, receiver) = channel();
-        self.pending = Some(receiver);
-        self.state = BatteryState::Loading;
-        self.last_database = Some(database_path.clone());
-        std::thread::spawn(move || {
-            let result = load(&database_path, &cancel);
-            let _ = (generation, sender.send(result));
-        });
+    pub fn request(&mut self, database: PathBuf) {
+        self.query.request(database, load);
     }
 
-    #[allow(dead_code)]
     pub fn refresh(&mut self) {
-        self.state = BatteryState::Idle;
-        if let Some(path) = self.last_database.clone() {
-            self.request(path);
-        }
+        self.query.refresh(load);
     }
 
-    #[allow(dead_code)]
-    pub fn cancel(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.pending = None;
-        self.state = BatteryState::Idle;
-    }
-
+    /// Take a finished background result. Returns true when the UI changed.
     pub fn poll(&mut self) -> bool {
-        let Some(receiver) = &self.pending else {
-            return false;
-        };
-        match receiver.try_recv() {
-            Ok(Ok(Some(report))) => {
-                self.pending = None;
-                self.loaded_at_ms = now_ms();
-                self.report = Some(report);
-                self.state = BatteryState::Ready;
-                true
-            }
-            Ok(Ok(None)) => {
-                self.pending = None;
-                self.loaded_at_ms = now_ms();
-                self.report = None;
-                self.state = BatteryState::Empty;
-                true
-            }
-            Ok(Err(error)) => {
-                self.pending = None;
-                self.state = BatteryState::Failed(error);
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pending = None;
-                self.state = BatteryState::Failed("the battery query worker exited".into());
-                true
-            }
+        match self.query.poll(Option::is_none) {
+            Polled::Unchanged => return false,
+            Polled::Failed => {}
+            Polled::Loaded(report) => self.report = report,
         }
-    }
-
-    #[allow(dead_code)]
-    pub fn is_stale(&self) -> bool {
-        self.loaded_at_ms > 0
-            && self.state == BatteryState::Ready
-            && now_ms().saturating_sub(self.loaded_at_ms) > STALE_AFTER_MS
+        true
     }
 }
 
@@ -153,6 +73,7 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::query::QueryState;
     use hardwarescope::energy::{
         EnergyUnit, Measurement, MeasurementDomain, MeasurementKind, MeasurementProvenance,
     };
@@ -198,7 +119,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, BatteryState::Ready);
+        assert_eq!(ui.query.state, QueryState::Ready);
         let report = ui.report.unwrap();
         assert_eq!(report.capacity.points.len(), 2);
         assert!((report.capacity.observed_change_percent.unwrap() + 10.0).abs() < 1e-9);
@@ -219,7 +140,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(empty.state, BatteryState::Empty);
+        assert_eq!(empty.query.state, QueryState::Empty);
 
         let mut missing = BatteryUi::default();
         missing.request(directory.path().join("absent.sqlite3"));
@@ -229,6 +150,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(matches!(missing.state, BatteryState::Failed(_)));
+        assert!(matches!(missing.query.state, QueryState::Failed(_)));
     }
 }

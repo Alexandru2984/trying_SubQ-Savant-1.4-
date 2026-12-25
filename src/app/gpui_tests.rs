@@ -307,11 +307,11 @@ async fn profiles_navigation_opens_workspace(cx: &mut TestAppContext) {
     // The database query runs on a worker thread; the page shows an explicit
     // state rather than fabricated profiles.
     assert!(app.read_with(cx, |app, _| matches!(
-        app.profiles.state,
-        super::profiles::ProfilesState::Loading
-            | super::profiles::ProfilesState::Idle
-            | super::profiles::ProfilesState::Failed(_)
-            | super::profiles::ProfilesState::Empty
+        app.profiles.query.state,
+        super::query::QueryState::Loading
+            | super::query::QueryState::Idle
+            | super::query::QueryState::Failed(_)
+            | super::query::QueryState::Empty
     )));
 }
 
@@ -324,11 +324,11 @@ async fn trends_navigation_opens_workspace(cx: &mut TestAppContext) {
     // The bounded query runs on a worker thread; the page never fabricates
     // trend data while it is pending or unavailable.
     assert!(app.read_with(cx, |app, _| matches!(
-        app.trends.state,
-        super::trends::TrendsState::Loading
-            | super::trends::TrendsState::Idle
-            | super::trends::TrendsState::Failed(_)
-            | super::trends::TrendsState::Empty
+        app.trends.query.state,
+        super::query::QueryState::Loading
+            | super::query::QueryState::Idle
+            | super::query::QueryState::Failed(_)
+            | super::query::QueryState::Empty
     )));
 }
 
@@ -339,11 +339,11 @@ async fn comparison_navigation_opens_workspace(cx: &mut TestAppContext) {
     click(cx, "nav-CMP");
     assert_eq!(app.read_with(cx, |app, _| app.view.page), Page::Comparison);
     assert!(app.read_with(cx, |app, _| matches!(
-        app.comparison.state,
-        super::comparison::ComparisonState::Loading
-            | super::comparison::ComparisonState::Idle
-            | super::comparison::ComparisonState::Failed(_)
-            | super::comparison::ComparisonState::Empty
+        app.comparison.query.state,
+        super::query::QueryState::Loading
+            | super::query::QueryState::Idle
+            | super::query::QueryState::Failed(_)
+            | super::query::QueryState::Empty
     )));
 }
 
@@ -448,7 +448,7 @@ async fn profile_and_comparison_workspaces_render_with_interactive_charts(cx: &m
             trend,
         }];
         app.profiles.selected = Some(key.clone());
-        app.profiles.state = super::profiles::ProfilesState::Ready;
+        app.profiles.query.state = super::query::QueryState::Ready;
         app.comparison.data.profiles = vec![super::comparison::ComparisonEntry {
             key: key.clone(),
             baseline: baseline.clone(),
@@ -456,7 +456,7 @@ async fn profile_and_comparison_workspaces_render_with_interactive_charts(cx: &m
             comparison: baseline.compare(&candidate),
         }];
         app.comparison.selected = Some(key.clone());
-        app.comparison.state = super::comparison::ComparisonState::Ready;
+        app.comparison.query.state = super::query::QueryState::Ready;
     });
 
     click(cx, "nav-PRF");
@@ -571,7 +571,7 @@ async fn energy_workspace_renders_with_interactive_chart(cx: &mut TestAppContext
         digest: "a".repeat(64),
     };
     app.update(cx, |app, _| {
-        app.energy.state = super::energy::EnergyState::Ready;
+        app.energy.query.state = super::query::QueryState::Ready;
         app.energy.rows = vec![row(1, 1_000, 10.0), row(2, 2_000, 20.0)];
     });
     click(cx, "nav-PWR");
@@ -626,18 +626,18 @@ async fn power_navigation_starts_energy_and_battery_queries(cx: &mut TestAppCont
     // Bounded worker queries are started without blocking the UI; no data is
     // fabricated while they are pending or unavailable.
     assert!(app.read_with(cx, |app, _| matches!(
-        app.energy.state,
-        super::energy::EnergyState::Loading
-            | super::energy::EnergyState::Idle
-            | super::energy::EnergyState::Failed(_)
-            | super::energy::EnergyState::Empty
+        app.energy.query.state,
+        super::query::QueryState::Loading
+            | super::query::QueryState::Idle
+            | super::query::QueryState::Failed(_)
+            | super::query::QueryState::Empty
     )));
     assert!(app.read_with(cx, |app, _| matches!(
-        app.battery.state,
-        super::battery::BatteryState::Loading
-            | super::battery::BatteryState::Idle
-            | super::battery::BatteryState::Failed(_)
-            | super::battery::BatteryState::Empty
+        app.battery.query.state,
+        super::query::QueryState::Loading
+            | super::query::QueryState::Idle
+            | super::query::QueryState::Failed(_)
+            | super::query::QueryState::Empty
     )));
 }
 
@@ -670,11 +670,11 @@ async fn firmware_navigation_opens_workspace(cx: &mut TestAppContext) {
     // The database query runs on a worker thread; the page shows an explicit
     // loading/idle/failed state rather than fabricated firmware data.
     assert!(app.read_with(cx, |app, _| matches!(
-        app.firmware.state,
-        super::firmware::FirmwareState::Loading
-            | super::firmware::FirmwareState::Idle
-            | super::firmware::FirmwareState::Failed(_)
-            | super::firmware::FirmwareState::Empty
+        app.firmware.query.state,
+        super::query::QueryState::Loading
+            | super::query::QueryState::Idle
+            | super::query::QueryState::Failed(_)
+            | super::query::QueryState::Empty
     )));
 }
 

@@ -5,30 +5,14 @@
 //! GUI only renders finished results and late results are discarded by
 //! generation.
 
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
-use hardwarescope::model::unix_millis as now_ms;
 use hardwarescope::profile::ProfileKey;
 use hardwarescope::trends::{TrendDirection, TrendState};
 
-use super::profiles::{ProfileEntry, load};
-
-/// Age after which displayed data is marked stale.
-pub const STALE_AFTER_MS: u64 = 60_000;
-
-/// Visible workspace state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum TrendsState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Empty,
-    Failed(String),
-}
+use super::profiles::{ProfileEntry, keep_selection, load};
+use super::query::{Polled, Query};
 
 /// Trend filters applied together.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,102 +43,36 @@ impl TrendsFilter {
 /// Health Trends workspace state.
 #[derive(Default)]
 pub struct TrendsUi {
-    pub state: TrendsState,
+    pub query: Query<Vec<ProfileEntry>>,
     pub entries: Vec<ProfileEntry>,
-    pub loaded_at_ms: u64,
     pub selected: Option<ProfileKey>,
     pub filter: TrendsFilter,
-    pending: Option<Receiver<Result<Vec<ProfileEntry>, String>>>,
-    cancel: Option<Arc<AtomicBool>>,
-    generation: u64,
-    last_database: Option<PathBuf>,
 }
 
 impl TrendsUi {
-    pub fn request(&mut self, database_path: PathBuf) {
-        if self.last_database.as_ref() == Some(&database_path)
-            && matches!(self.state, TrendsState::Loading | TrendsState::Ready)
-        {
-            return;
-        }
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(Arc::clone(&cancel));
-        let (sender, receiver) = channel();
-        self.pending = Some(receiver);
-        self.state = TrendsState::Loading;
-        self.last_database = Some(database_path.clone());
-        std::thread::spawn(move || {
-            let result = load(&database_path, &cancel).map(|data| data.entries);
-            let _ = (generation, sender.send(result));
-        });
+    pub fn request(&mut self, database: PathBuf) {
+        self.query.request(database, load_entries);
     }
 
     pub fn refresh(&mut self) {
-        self.state = TrendsState::Idle;
-        if let Some(path) = self.last_database.clone() {
-            self.request(path);
-        }
+        self.query.refresh(load_entries);
     }
 
-    pub fn cancel(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
+    /// Take a finished background result. Returns true when the UI changed.
+    pub fn poll(&mut self) -> bool {
+        match self.query.poll(Vec::is_empty) {
+            Polled::Unchanged => return false,
+            Polled::Failed => {}
+            Polled::Loaded(entries) => {
+                keep_selection(&mut self.selected, entries.iter().map(|entry| &entry.key));
+                self.entries = entries;
+            }
         }
-        self.pending = None;
-        self.state = TrendsState::Idle;
+        true
     }
 
     pub fn select(&mut self, key: &ProfileKey) {
         self.selected = Some(key.clone());
-    }
-
-    pub fn poll(&mut self) -> bool {
-        let Some(receiver) = &self.pending else {
-            return false;
-        };
-        match receiver.try_recv() {
-            Ok(Ok(entries)) => {
-                self.pending = None;
-                self.loaded_at_ms = now_ms();
-                self.state = if entries.is_empty() {
-                    TrendsState::Empty
-                } else {
-                    TrendsState::Ready
-                };
-                let selection_missing = self
-                    .selected
-                    .as_ref()
-                    .map(|selected| !entries.iter().any(|entry| &entry.key == selected))
-                    .unwrap_or(true);
-                if selection_missing {
-                    self.selected = entries.first().map(|entry| entry.key.clone());
-                }
-                self.entries = entries;
-                true
-            }
-            Ok(Err(error)) => {
-                self.pending = None;
-                self.state = TrendsState::Failed(error);
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pending = None;
-                self.state = TrendsState::Failed("the trend query worker exited".into());
-                true
-            }
-        }
-    }
-
-    pub fn is_stale(&self) -> bool {
-        self.loaded_at_ms > 0
-            && self.state == TrendsState::Ready
-            && now_ms().saturating_sub(self.loaded_at_ms) > STALE_AFTER_MS
     }
 
     pub fn visible_matching(&self, search: &str) -> Vec<&ProfileEntry> {
@@ -175,9 +93,14 @@ impl TrendsUi {
     }
 }
 
+fn load_entries(database: &Path, cancel: &AtomicBool) -> Result<Vec<ProfileEntry>, String> {
+    load(database, cancel).map(|data| data.entries)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::query::QueryState;
     use hardwarescope::profile::{
         BehavioralProfile, PowerContext, ProfileObservation, WorkloadContext,
     };
@@ -229,7 +152,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, TrendsState::Ready);
+        assert_eq!(ui.query.state, QueryState::Ready);
         assert_eq!(ui.selected.as_ref(), Some(&key()));
         let entry = ui.selected_entry().unwrap();
         assert_eq!(entry.trend.state, TrendState::PersistentChange);
@@ -242,7 +165,6 @@ mod tests {
         let path = seeded(&directory);
         let data = load(&path, &AtomicBool::new(false)).unwrap();
         let ui = TrendsUi {
-            state: TrendsState::Ready,
             entries: data.entries,
             ..TrendsUi::default()
         };
@@ -273,7 +195,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, TrendsState::Empty);
+        assert_eq!(ui.query.state, QueryState::Empty);
 
         let mut missing = TrendsUi::default();
         missing.request(directory.path().join("absent.sqlite3"));
@@ -283,6 +205,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(matches!(missing.state, TrendsState::Failed(_)));
+        assert!(matches!(missing.query.state, QueryState::Failed(_)));
     }
 }

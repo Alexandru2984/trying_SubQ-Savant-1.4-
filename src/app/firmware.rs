@@ -5,9 +5,7 @@
 //! one, and late results are discarded by generation.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 
 use hardwarescope::firmware::{
     DiscrepancyRow, FirmwareObservation, FirmwareRevision, ImportedFirmwareDocument,
@@ -15,19 +13,7 @@ use hardwarescope::firmware::{
 use hardwarescope::model::unix_millis as now_ms;
 use hardwarescope::storage::Storage;
 
-/// Age after which displayed data is marked stale.
-pub const STALE_AFTER_MS: u64 = 60_000;
-
-/// Visible workspace state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum FirmwareState {
-    #[default]
-    Idle,
-    Loading,
-    Ready,
-    Empty,
-    Failed(String),
-}
+use super::query::{Polled, Query};
 
 /// Completed query data.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -45,103 +31,44 @@ pub struct FirmwareData {
 /// Firmware workspace state.
 #[derive(Default)]
 pub struct FirmwareUi {
-    pub state: FirmwareState,
+    pub query: Query<FirmwareData>,
     pub data: FirmwareData,
-    pub loaded_at_ms: u64,
     pub selected_platform: Option<String>,
-    pending: Option<Receiver<Result<FirmwareData, String>>>,
-    cancel: Option<Arc<AtomicBool>>,
-    generation: u64,
-    last_database: Option<PathBuf>,
 }
 
 impl FirmwareUi {
-    /// Request a refresh on a worker thread. Repeated requests for the same
-    /// database while loading or ready are ignored.
-    pub fn request(&mut self, database_path: PathBuf) {
-        if self.last_database.as_ref() == Some(&database_path)
-            && matches!(self.state, FirmwareState::Loading | FirmwareState::Ready)
-        {
-            return;
-        }
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.cancel = Some(Arc::clone(&cancel));
-        let platform = self.selected_platform.clone();
-        let (sender, receiver) = channel();
-        self.pending = Some(receiver);
-        self.state = FirmwareState::Loading;
-        self.last_database = Some(database_path.clone());
-        std::thread::spawn(move || {
-            let result = load(&database_path, platform.as_deref(), &cancel);
-            // The receiver may already be gone after a newer request.
-            let _ = (generation, sender.send(result));
-        });
+    pub fn request(&mut self, database: PathBuf) {
+        let load = self.loader();
+        self.query.request(database, load);
     }
 
-    /// Re-run the current query.
     pub fn refresh(&mut self) {
-        self.state = FirmwareState::Idle;
-        if let Some(path) = self.last_database.clone() {
-            self.request(path);
+        let load = self.loader();
+        self.query.refresh(load);
+    }
+
+    fn loader(
+        &self,
+    ) -> impl FnOnce(&Path, &AtomicBool) -> Result<FirmwareData, String> + Send + 'static {
+        let platform = self.selected_platform.clone();
+        move |path, cancel| load(path, platform.as_deref(), cancel)
+    }
+
+    /// Take a finished background result. Returns true when the UI changed.
+    pub fn poll(&mut self) -> bool {
+        let is_empty = |data: &FirmwareData| data.platforms.is_empty() && data.imports.is_empty();
+        match self.query.poll(is_empty) {
+            Polled::Unchanged => return false,
+            Polled::Failed => {}
+            Polled::Loaded(data) => self.data = data,
         }
+        true
     }
 
     /// Select a platform and reload its comparison data.
     pub fn select_platform(&mut self, platform: &str) {
         self.selected_platform = Some(platform.to_string());
         self.refresh();
-    }
-
-    /// Cancel a running query.
-    pub fn cancel(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::SeqCst);
-        }
-        self.pending = None;
-        self.state = FirmwareState::Idle;
-    }
-
-    /// Drain a finished background result. Returns true when the UI changed.
-    pub fn poll(&mut self) -> bool {
-        let Some(receiver) = &self.pending else {
-            return false;
-        };
-        match receiver.try_recv() {
-            Ok(Ok(data)) => {
-                self.pending = None;
-                self.loaded_at_ms = now_ms();
-                self.state = if data.platforms.is_empty() && data.imports.is_empty() {
-                    FirmwareState::Empty
-                } else {
-                    FirmwareState::Ready
-                };
-                self.data = data;
-                true
-            }
-            Ok(Err(error)) => {
-                self.pending = None;
-                self.state = FirmwareState::Failed(error);
-                true
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => false,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.pending = None;
-                self.state = FirmwareState::Failed("the firmware query worker exited".into());
-                true
-            }
-        }
-    }
-
-    /// True when displayed data is older than the freshness window.
-    pub fn is_stale(&self) -> bool {
-        self.loaded_at_ms > 0
-            && self.state == FirmwareState::Ready
-            && now_ms().saturating_sub(self.loaded_at_ms) > STALE_AFTER_MS
     }
 }
 
@@ -200,6 +127,7 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::query::QueryState;
     use hardwarescope::firmware::{FirmwareObservation, ObservationSource};
     use tempfile::TempDir;
 
@@ -256,7 +184,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, FirmwareState::Ready);
+        assert_eq!(ui.query.state, QueryState::Ready);
         assert_eq!(ui.data.observations.len(), 1);
 
         let mut missing = FirmwareUi::default();
@@ -267,7 +195,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(matches!(missing.state, FirmwareState::Failed(_)));
+        assert!(matches!(missing.query.state, QueryState::Failed(_)));
     }
 
     #[test]
@@ -283,7 +211,7 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(ui.state, FirmwareState::Empty);
+        assert_eq!(ui.query.state, QueryState::Empty);
     }
 
     #[test]
