@@ -217,50 +217,23 @@ fn staging_directory(parent: &Path, tag: &str) -> Result<PathBuf, BackupError> {
     Ok(path)
 }
 
-/// Atomically rename a fully prepared staging directory, refusing to replace
-/// an existing destination (`renameat2` with `RENAME_NOREPLACE`).
-fn rename_noreplace(staging: &Path, destination: &Path) -> Result<(), BackupError> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt as _;
-
-    let from = CString::new(staging.as_os_str().as_bytes())
-        .map_err(|_| BackupError::Manifest("staging path contains NUL".to_string()))?;
-    let to = CString::new(destination.as_os_str().as_bytes())
-        .map_err(|_| BackupError::Manifest("destination path contains NUL".to_string()))?;
-    // SAFETY: both arguments are valid NUL-terminated paths for the duration
-    // of the call, and renameat2 does not retain them.
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::EEXIST) {
-        Err(BackupError::DestinationNotEmpty)
-    } else if error.raw_os_error() == Some(libc::ENOSYS) {
-        Err(BackupError::Manifest(
-            "filesystem does not support atomic no-replace rename".to_string(),
-        ))
-    } else {
-        Err(error.into())
-    }
-}
-
 /// Publish a fully prepared staging directory atomically. The destination
 /// must not exist; nothing is ever written into an existing directory.
 fn publish_directory(staging: &Path, destination: &Path) -> Result<(), BackupError> {
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    rename_noreplace(staging, destination)
+    crate::file_io::rename_noreplace(staging, destination).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            BackupError::DestinationNotEmpty
+        } else if crate::file_io::rename_noreplace_unsupported(&error) {
+            BackupError::Manifest(
+                "filesystem does not support atomic no-replace rename".to_string(),
+            )
+        } else {
+            error.into()
+        }
+    })
 }
 
 /// Create a backup of a profile into a new directory.

@@ -1,15 +1,16 @@
 //! Collision-safe local file publication.
 //!
 //! Exports are written to a unique task-owned staging file in the destination
-//! directory and then published with an atomic hard link that never
-//! overwrites an existing file. The staging file is always removed, including
+//! directory and then published with an atomic rename (or a hard link where
+//! the filesystem lacks it) that never overwrites an existing file. The staging file is always removed, including
 //! after cancellation or failure. No unrelated file is ever touched.
 
 use std::fs::{File, OpenOptions, create_dir_all, hard_link, remove_file};
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::file_io::{rename_noreplace, rename_noreplace_unsupported};
 use crate::report::{ReportFormat, csv_safe};
 use crate::storage::{Storage, StorageError};
 
@@ -43,7 +44,7 @@ pub fn publish_with<T>(
     directory: &Path,
     stem: &str,
     extension: &str,
-    write: impl FnOnce(&mut File) -> io::Result<T>,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<T>,
 ) -> io::Result<(PathBuf, T)> {
     create_dir_all(directory)?;
     if !directory.is_dir() {
@@ -55,11 +56,18 @@ pub fn publish_with<T>(
     let extension = extension.trim_start_matches('.');
     let token = unique_token();
     let staging = directory.join(format!(".{stem}-{token}.part"));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staging)?;
-    let value = match write(&mut file).and_then(|value| file.sync_all().map(|()| value)) {
+    let mut file = BufWriter::new(
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)?,
+    );
+    let written = write(&mut file).and_then(|value| {
+        file.flush()?;
+        file.get_ref().sync_all()?;
+        Ok(value)
+    });
+    let value = match written {
         Ok(value) => value,
         Err(error) => {
             let _ = remove_file(&staging);
@@ -67,16 +75,21 @@ pub fn publish_with<T>(
         }
     };
     drop(file);
-    // The staging name is ours. Publish with a no-clobber hard link; a
-    // collision only repeats the link step, never the data write.
+    // The staging name is ours. A collision only repeats the publication step,
+    // never the data write. FAT and exFAT have no hard links, and some network
+    // filesystems have no exclusive rename.
     let mut last_error = None;
     for attempt in 0..100 {
         let final_path = directory.join(format!("{stem}-{token}-{attempt}.{extension}"));
-        match hard_link(&staging, &final_path) {
-            Ok(()) => {
-                let _ = remove_file(&staging);
-                return Ok((final_path, value));
-            }
+        let published = match rename_noreplace(&staging, &final_path) {
+            Err(error) if rename_noreplace_unsupported(&error) => hard_link(&staging, &final_path)
+                .map(|()| {
+                    let _ = remove_file(&staging);
+                }),
+            result => result,
+        };
+        match published {
+            Ok(()) => return Ok((final_path, value)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last_error = Some(error),
             Err(error) => {
                 let _ = remove_file(&staging);
