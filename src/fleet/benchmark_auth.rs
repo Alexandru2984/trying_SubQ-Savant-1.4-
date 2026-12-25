@@ -9,7 +9,6 @@
 //! The executor maps a validated workload name to the existing bounded
 //! `benchmark::run_benchmark` API. It never builds a shell command.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8};
@@ -18,10 +17,11 @@ use std::time::Duration;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
-use super::crypto::{hex_decode, hex_encode, sha256_hex};
+use super::crypto::{hex_decode, hex_encode};
 use super::identity::write_private;
 use super::protocol::{BenchmarkJob, BenchmarkReport, BenchmarkStatus, now_ms};
 use crate::benchmark::{BenchmarkConfig, BenchmarkLimits, Workload, run_benchmark};
+use crate::file_io::{PrivateFileError, read_private, read_regular};
 
 /// Maximum grant file size.
 pub const MAX_GRANT_FILE_BYTES: u64 = 64 * 1024;
@@ -229,7 +229,16 @@ pub fn parse_public_key(text: &str) -> Result<VerifyingKey, AuthorizationError> 
 
 /// Generate an owner key pair. The private key is written 0600 and the public
 /// key is returned as hex.
+///
+/// An existing key is never replaced: every grant it can still sign for an
+/// already configured public key would be lost.
 pub fn generate_owner_key(private_path: &Path) -> Result<String, AuthorizationError> {
+    if private_path.symlink_metadata().is_ok() {
+        return Err(AuthorizationError::KeyFile(format!(
+            "{} already exists; refusing to overwrite",
+            private_path.display()
+        )));
+    }
     let mut seed = [0u8; 32];
     getrandom::fill(&mut seed).map_err(|error| AuthorizationError::KeyFile(error.to_string()))?;
     let key = SigningKey::from_bytes(&seed);
@@ -240,18 +249,10 @@ pub fn generate_owner_key(private_path: &Path) -> Result<String, AuthorizationEr
 
 /// Load the owner's private key from a 0600 file.
 pub fn load_signing_key(path: &Path) -> Result<SigningKey, AuthorizationError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(path)
-            .map_err(|error| AuthorizationError::KeyFile(error.to_string()))?;
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(AuthorizationError::InsecurePermissions(mode));
-        }
-    }
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| AuthorizationError::KeyFile(error.to_string()))?;
+    let text = read_private(path, 1024).map_err(|error| match error {
+        PrivateFileError::Io(error) => AuthorizationError::KeyFile(error.to_string()),
+        PrivateFileError::Permissions(mode) => AuthorizationError::InsecurePermissions(mode),
+    })?;
     let bytes =
         hex_decode(text.trim()).map_err(|_| AuthorizationError::KeyFile("invalid hex".into()))?;
     let seed: [u8; 32] = bytes
@@ -261,30 +262,26 @@ pub fn load_signing_key(path: &Path) -> Result<SigningKey, AuthorizationError> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
-/// Load bounded grants from a 0600 JSON file.
-pub fn load_grants(path: &Path) -> Result<Vec<BenchmarkGrant>, AuthorizationError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata =
-            std::fs::metadata(path).map_err(|error| AuthorizationError::Read(error.to_string()))?;
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
+/// Read a 0600 JSON list, treating a missing file as empty.
+fn load_list<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>, AuthorizationError> {
+    let text = match read_private(path, MAX_GRANT_FILE_BYTES) {
+        Ok(text) => text,
+        Err(PrivateFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(PrivateFileError::Io(error)) => {
+            return Err(AuthorizationError::Read(error.to_string()));
+        }
+        Err(PrivateFileError::Permissions(mode)) => {
             return Err(AuthorizationError::InsecurePermissions(mode));
         }
-        if metadata.len() > MAX_GRANT_FILE_BYTES {
-            return Err(AuthorizationError::Malformed(
-                "grant file is too large".into(),
-            ));
-        }
-    }
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| AuthorizationError::Read(error.to_string()))?;
-    let grants: Vec<BenchmarkGrant> = serde_json::from_str(&text)
-        .map_err(|error| AuthorizationError::Malformed(error.to_string()))?;
+    };
+    serde_json::from_str(&text).map_err(|error| AuthorizationError::Malformed(error.to_string()))
+}
+
+/// Load bounded grants from a 0600 JSON file.
+pub fn load_grants(path: &Path) -> Result<Vec<BenchmarkGrant>, AuthorizationError> {
+    let grants: Vec<BenchmarkGrant> = load_list(path)?;
     if grants.len() > MAX_GRANTS {
         return Err(AuthorizationError::Malformed("too many grants".into()));
     }
@@ -304,27 +301,17 @@ pub fn append_grant(path: &Path, grant: BenchmarkGrant) -> Result<(), Authorizat
     Ok(())
 }
 
-fn load_used(path: &Path) -> BTreeSet<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return BTreeSet::new();
-    };
-    serde_json::from_str::<Vec<String>>(&text)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
-}
-
+/// Record a nonce as spent. The list is in order of use, so the bound drops
+/// the oldest entries, whose grants have long expired.
 fn mark_used(path: &Path, nonce: &str) -> Result<(), AuthorizationError> {
-    let mut used = load_used(path);
-    used.insert(nonce.to_string());
-    let mut list: Vec<String> = used.into_iter().collect();
-    if list.len() > MAX_USED_NONCES {
-        list.drain(..list.len() - MAX_USED_NONCES);
+    let mut used: Vec<String> = load_list(path)?;
+    used.push(nonce.to_string());
+    if used.len() > MAX_USED_NONCES {
+        used.drain(..used.len() - MAX_USED_NONCES);
     }
-    let text = serde_json::to_vec(&list)
+    let text = serde_json::to_vec(&used)
         .map_err(|error| AuthorizationError::Malformed(error.to_string()))?;
-    write_private(path, &text).map_err(|error| AuthorizationError::Read(error.to_string()))?;
-    Ok(())
+    write_private(path, &text).map_err(|error| AuthorizationError::Read(error.to_string()))
 }
 
 /// Map a protocol workload name to the existing benchmark enum.
@@ -384,7 +371,9 @@ pub fn verify_job(
         return Err(AuthorizationError::StorageDirectory);
     }
     let grants = load_grants(&policy.authorization_file)?;
-    let used = load_used(&policy.used_grants_file);
+    // An unreadable list is an error, never an empty one: replay protection
+    // must not fail open.
+    let used: Vec<String> = load_list(&policy.used_grants_file)?;
     if used.contains(&job.nonce) {
         return Err(AuthorizationError::Replay);
     }
@@ -404,7 +393,11 @@ pub fn execute_job(
     let started_at_ms = now_ms();
     let workload_name = job.workload.clone();
     let request_id = job.request_id.clone();
-    if let Err(error) = verify_job(job, policy, started_at_ms) {
+    // The nonce is spent before the run starts, so a cancelled, failed or
+    // crashed benchmark cannot be started again with the same grant.
+    if let Err(error) = verify_job(job, policy, started_at_ms)
+        .and_then(|()| mark_used(&policy.used_grants_file, &job.nonce))
+    {
         return BenchmarkReport {
             request_id,
             host_id: String::new(),
@@ -460,9 +453,6 @@ pub fn execute_job(
             None
         }
     });
-    if status == BenchmarkStatus::Completed {
-        let _ = mark_used(&policy.used_grants_file, &job.nonce);
-    }
     BenchmarkReport {
         request_id,
         host_id: String::new(),
@@ -498,7 +488,7 @@ pub fn write_in_flight(path: &Path, marker: &InFlightBenchmark) -> Result<(), Au
 
 /// Read a leftover marker, if valid.
 pub fn read_in_flight(path: &Path) -> Option<InFlightBenchmark> {
-    let text = std::fs::read(path).ok()?;
+    let text = read_regular(path, MAX_GRANT_FILE_BYTES).ok()?;
     serde_json::from_slice(&text).ok()
 }
 
@@ -565,11 +555,6 @@ pub fn grant_status(
         Ok(()) => GrantStatus::Valid,
         Err(_) => GrantStatus::InvalidSignature,
     }
-}
-
-/// Hash of the authorization request used in logs (no key material).
-pub fn request_fingerprint(job: &BenchmarkJob) -> String {
-    sha256_hex(job.signing_text().as_bytes())
 }
 
 #[cfg(test)]
@@ -722,6 +707,64 @@ mod tests {
             verify_job(&job, &policy, now_ms()),
             Err(AuthorizationError::Replay)
         );
+    }
+
+    #[test]
+    fn a_cancelled_run_still_spends_its_grant() {
+        let directory = TempDir::new().unwrap();
+        let (key, public) = key(&directory);
+        let policy = policy(&directory, &public);
+        let job = job("n_cancelled");
+        append_grant(&policy.authorization_file, BenchmarkGrant::sign(&job, &key)).unwrap();
+        let report = execute_job(&job, &policy, Arc::new(AtomicBool::new(true)));
+        assert_eq!(report.status, BenchmarkStatus::Cancelled, "{report:?}");
+        assert_eq!(
+            verify_job(&job, &policy, now_ms()),
+            Err(AuthorizationError::Replay)
+        );
+    }
+
+    #[test]
+    fn replay_protection_fails_closed() {
+        let directory = TempDir::new().unwrap();
+        let (key, public) = key(&directory);
+        let policy = policy(&directory, &public);
+        let job = job("n_1");
+        append_grant(&policy.authorization_file, BenchmarkGrant::sign(&job, &key)).unwrap();
+        write_private(&policy.used_grants_file, b"{broken").unwrap();
+        assert!(matches!(
+            verify_job(&job, &policy, now_ms()),
+            Err(AuthorizationError::Malformed(_))
+        ));
+        let report = execute_job(&job, &policy, Arc::new(AtomicBool::new(false)));
+        assert_eq!(report.status, BenchmarkStatus::Rejected);
+    }
+
+    #[test]
+    fn used_nonces_are_forgotten_oldest_first() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("used.json");
+        // Descending names: ordering must follow use, not the alphabet.
+        for index in (0..=MAX_USED_NONCES).rev() {
+            mark_used(&path, &format!("n_{index:04}")).unwrap();
+        }
+        let used: Vec<String> = load_list(&path).unwrap();
+        assert_eq!(used.len(), MAX_USED_NONCES);
+        assert!(used.contains(&"n_0000".to_string()), "latest is kept");
+        assert!(!used.contains(&format!("n_{MAX_USED_NONCES:04}")));
+    }
+
+    #[test]
+    fn an_existing_owner_key_is_not_overwritten() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("owner.key");
+        generate_owner_key(&path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            generate_owner_key(&path),
+            Err(AuthorizationError::KeyFile(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
     #[test]

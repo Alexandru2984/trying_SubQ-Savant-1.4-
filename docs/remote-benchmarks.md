@@ -47,7 +47,9 @@ request.
   shell, file, service or package operation.
 * The exact request fields are signed. Changing any field invalidates the
   grant.
-* Used nonces are recorded, so one grant cannot be replayed.
+* A grant is spent when the run starts, not when it completes, so a cancelled,
+  failed or interrupted benchmark needs a new request and a new grant. If the
+  record of used grants cannot be read or written, the request is rejected.
 * The agent re-enforces local limits even if the collector asks for more:
   duration, threads, storage bytes, workload allow-list and a required
   storage directory for storage workloads. Over-limit requests are rejected,
