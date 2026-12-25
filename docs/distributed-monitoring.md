@@ -65,9 +65,9 @@ connects back to them.
 * Rotation is performed by issuing a new single-use token for the existing
   host; the next enrollment increments the generation and replaces the key.
 * A cloned VM that copies the identity file and key is detected as an
-  identity conflict when two instances with different instance ids claim the
-  same boot id. This is a detection aid, not perfect clone prevention; see the
-  threat model.
+  identity conflict when an agent instance sends heartbeats again after
+  another instance took over. Agent restarts and reboots are not conflicts.
+  This is a detection aid, not perfect clone prevention; see the threat model.
 
 Host states are explicit: registered, authenticated/active, temporarily
 disconnected, unreachable, unknown, disabled and revoked. "Unreachable" means

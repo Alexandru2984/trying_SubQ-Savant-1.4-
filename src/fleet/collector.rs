@@ -587,13 +587,6 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
             if batch.host_id != host_id {
                 return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
             }
-            if !batch.boot_id.is_empty() {
-                let _ = state.storage.note_agent_instance(
-                    &host_id,
-                    &batch.agent_instance_id,
-                    &batch.boot_id,
-                );
-            }
             let payload_hash = sha256_hex(&serde_json::to_vec(&batch).unwrap_or_default());
             match state.storage.ingest_batch(&batch, &payload_hash, now) {
                 Ok(IngestOutcome::Accepted { samples }) => {

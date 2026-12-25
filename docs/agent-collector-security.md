@@ -28,7 +28,7 @@ describes what is defended, how, and what is **not** claimed.
 | --- | --- | --- |
 | Unauthorized enrollment | Short-lived (default 15 min, max 24 h), single-use token; only its SHA-256 is stored; rate limited per peer | A stolen unused token can enroll one host until it expires |
 | Host impersonation | Per-host HMAC key derived from a 0600 master key; key generation checked; body hash + nonce | A host with a copied credential file can impersonate until revoked |
-| Cloned VM | Stable id plus per-process instance id and boot id; concurrent instances on one boot set an identity-conflict flag | Detection is heuristic; it does not prevent a clone that never runs concurrently |
+| Cloned VM | Stable id plus per-process instance id; an instance that sends heartbeats again after another one took over sets an identity-conflict flag. Agent restarts and reboots do not. Enrolling the host again replaces the key and clears the flag | Detection is heuristic; it does not prevent a clone that never runs concurrently |
 | Slow or stalled clients | Per-read idle timeout plus an absolute limit per connection (60 s collector, 10 s management) | A peer that keeps reconnecting can still occupy workers; restrict network access to the port |
 | Credential leakage | 0600 files, hashed tokens at rest, no secrets in logs, configs, process arguments, reports or evidence | The `enroll --token` argument can briefly appear in a process list; prefer stdin or a restricted shell history |
 | Credential reuse | Generation counter; revocation increments it; rotation re-enrolls | Old keys are invalid immediately |

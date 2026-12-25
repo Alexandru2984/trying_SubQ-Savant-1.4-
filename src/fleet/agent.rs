@@ -519,11 +519,12 @@ impl Agent {
         if !due {
             return Ok(());
         }
-        self.send_heartbeat()
+        self.send_heartbeat(self.identity.boot_id.clone())
     }
 
-    /// Send a heartbeat immediately (used by the benchmark inspection CLI).
-    pub fn send_heartbeat(&mut self) -> Result<(), AgentError> {
+    /// `boot_id` is empty for a one-off request that must not count as an
+    /// agent instance of this host.
+    fn send_heartbeat(&mut self, boot_id: String) -> Result<(), AgentError> {
         if self.credential.is_none() {
             return Ok(());
         }
@@ -533,7 +534,7 @@ impl Agent {
             host_id: self.identity.host_id.clone(),
             agent_instance_id: self.identity.instance_id.clone(),
             session_id: self.session_id.clone(),
-            boot_id: self.identity.boot_id.clone(),
+            boot_id,
             sequence: self.sequence,
             sent_at_ms: now_ms(),
             expected_interval_ms: self.config.interval_ms,
@@ -579,9 +580,11 @@ impl Agent {
         self.pending_benchmark.as_ref()
     }
 
-    /// Poll the collector for a queued benchmark by sending a heartbeat.
+    /// Poll the collector for a queued benchmark by sending a heartbeat. The
+    /// inspection CLI does this next to a running agent, so the heartbeat is
+    /// anonymous and does not look like a cloned host.
     pub fn fetch_pending_benchmark(&mut self) -> Result<Option<BenchmarkJob>, AgentError> {
-        self.send_heartbeat()?;
+        self.send_heartbeat(String::new())?;
         Ok(self.pending_benchmark.clone())
     }
 

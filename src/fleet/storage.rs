@@ -360,7 +360,9 @@ impl FleetStorage {
                 architecture = excluded.architecture,
                 agent_version = excluded.agent_version,
                 capabilities_json = excluded.capabilities_json,
-                key_generation = excluded.key_generation",
+                key_generation = excluded.key_generation,
+                -- The new key locks out any clone of this host.
+                identity_conflict = 0, last_instance_id = NULL",
             params![
                 host_id,
                 host.display_name,
@@ -459,33 +461,26 @@ impl FleetStorage {
         Ok(())
     }
 
-    /// Record the session identity of the latest agent instance and flag two
-    /// concurrent instances (for example a cloned VM) reporting at once.
+    /// Track which agent instance reports for a host, before its heartbeat is
+    /// recorded.
+    ///
+    /// A restarted agent gets a new instance id and the old one never comes
+    /// back. An instance that returns after another one took over is still
+    /// running, so two agents share one identity.
     pub fn note_agent_instance(
         &self,
         host_id: &str,
         instance_id: &str,
         boot_id: &str,
     ) -> Result<(), FleetStorageError> {
-        let connection = self.connection();
-        let previous: Option<(Option<String>, Option<String>)> = connection
-            .query_row(
-                "SELECT last_instance_id, last_boot_id FROM hosts WHERE host_id = ?1",
-                params![host_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let conflict = match previous {
-            Some((Some(previous_instance), Some(previous_boot))) => {
-                previous_instance != instance_id && previous_boot == boot_id
-            }
-            _ => false,
-        };
-        connection.execute(
+        self.connection().execute(
             "UPDATE hosts SET last_instance_id = ?2, last_boot_id = ?3,
-                identity_conflict = MAX(identity_conflict, ?4)
+                identity_conflict = identity_conflict OR (
+                    last_instance_id IS NOT NULL AND last_instance_id != ?2
+                    AND EXISTS (SELECT 1 FROM heartbeats
+                                WHERE host_id = ?1 AND instance_id = ?2))
              WHERE host_id = ?1",
-            params![host_id, instance_id, boot_id, conflict as i64],
+            params![host_id, instance_id, boot_id],
         )?;
         Ok(())
     }
@@ -2587,6 +2582,7 @@ CREATE INDEX benchmark_requests_host ON benchmark_requests(host_id, status, issu
 
 /// Docker's container list has no restart count, so the column must accept an
 /// unknown value; `NOT NULL` rejected every batch that carried containers.
+/// Also clears identity conflicts recorded by the previous detection rule.
 const SCHEMA_V4: &str = r#"
 CREATE TABLE containers_v4 (
     host_id TEXT NOT NULL REFERENCES hosts(host_id) ON DELETE CASCADE,
@@ -2614,6 +2610,9 @@ SELECT host_id, container_id, name, image, state, health, restart_count, started
 FROM containers;
 DROP TABLE containers;
 ALTER TABLE containers_v4 RENAME TO containers;
+-- Earlier releases set this flag on every agent restart. A real conflict is
+-- detected again within two heartbeats.
+UPDATE hosts SET identity_conflict = 0;
 "#;
 
 #[cfg(test)]
@@ -3070,18 +3069,37 @@ mod tests {
         assert_eq!(storage.host(HOST_A).unwrap().unwrap().key_generation, 2);
     }
 
+    fn heartbeat(storage: &FleetStorage, instance: &str, boot: &str) -> bool {
+        storage.note_agent_instance(HOST_A, instance, boot).unwrap();
+        storage
+            .record_heartbeat(HOST_A, instance, "s_1", 1_000, 1_000, 0, 0, 0)
+            .unwrap();
+        storage.host(HOST_A).unwrap().unwrap().identity_conflict
+    }
+
     #[test]
-    fn concurrent_instances_with_the_same_boot_are_flagged() {
+    fn restarts_and_reboots_are_not_identity_conflicts() {
         let storage = FleetStorage::in_memory().unwrap();
         add_host(&storage, HOST_A, "alpha");
-        storage
-            .note_agent_instance(HOST_A, "i_1", "boot-1")
-            .unwrap();
-        assert!(!storage.host(HOST_A).unwrap().unwrap().identity_conflict);
-        storage
-            .note_agent_instance(HOST_A, "i_2", "boot-1")
-            .unwrap();
-        assert!(storage.host(HOST_A).unwrap().unwrap().identity_conflict);
+        assert!(!heartbeat(&storage, "i_1", "boot-1"));
+        assert!(!heartbeat(&storage, "i_1", "boot-1"));
+        assert!(!heartbeat(&storage, "i_2", "boot-1"), "agent restart");
+        assert!(!heartbeat(&storage, "i_3", "boot-2"), "reboot");
+    }
+
+    #[test]
+    fn concurrent_instances_are_flagged_until_the_key_is_replaced() {
+        for clone_boot in ["boot-1", "boot-2"] {
+            let storage = FleetStorage::in_memory().unwrap();
+            add_host(&storage, HOST_A, "alpha");
+            assert!(!heartbeat(&storage, "i_1", "boot-1"));
+            assert!(!heartbeat(&storage, "i_2", clone_boot));
+            assert!(heartbeat(&storage, "i_1", "boot-1"), "{clone_boot}");
+            assert!(heartbeat(&storage, "i_3", "boot-3"), "the flag stays set");
+
+            add_host(&storage, HOST_A, "alpha");
+            assert!(!heartbeat(&storage, "i_4", "boot-3"), "enrolled again");
+        }
     }
 
     #[test]
