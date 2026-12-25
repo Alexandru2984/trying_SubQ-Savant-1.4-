@@ -1023,5 +1023,17 @@
   "history.unavailable": "Local storage is unavailable:",
   "palette.open_recording": "Open recording configuration",
   "palette.open_benchmarks": "Open benchmark configuration",
-  "palette.reset_sensors": "Reset sensor statistics"
+  "palette.reset_sensors": "Reset sensor statistics",
+  "history.job_lost": "The background job ended unexpectedly",
+  "history.recording_kept": "the recording was kept",
+  "history.storage_missing": "Local storage is unavailable",
+  "history.export_failed": "Export failed:",
+  "history.aggregates.built": "Aggregate buckets built:",
+  "history.aggregates.failed": "Aggregate build failed:",
+  "gpu.transfer": "GPU transfer",
+  "gpu.transfer_unavailable": "GPU transfer unavailable:",
+  "backup.created": "Backup created at",
+  "backup.failed": "Backup failed:",
+  "backup.restored": "Backup restored into",
+  "backup.restore_failed": "Restore failed:"
 }

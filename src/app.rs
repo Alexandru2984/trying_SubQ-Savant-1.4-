@@ -77,6 +77,23 @@ use trends::TrendsUi;
 
 /// Metrics retained in live history; the per-metric ring is bounded anyway.
 const MAX_TRACKED_METRICS: usize = 512;
+/// Result of the background job that `HardwareScopeApp::pending_job` waits for.
+pub(crate) enum JobOutcome {
+    /// A recording export finished; it may be followed by a requested delete.
+    Exported(String),
+    /// GPU transfer measurements, without a prefix.
+    #[cfg(feature = "gpu-compute")]
+    GpuTransfer(String),
+    Done(String),
+    Failed(String),
+}
+
+impl JobOutcome {
+    fn failed(language: Language, key: &'static str, error: impl std::fmt::Display) -> Self {
+        Self::Failed(format!("{} {error}", t(language, key)))
+    }
+}
+
 /// Alert events kept for display; the oldest are dropped first.
 const MAX_ALERT_EVENTS: usize = 500;
 /// Conservative background rediscovery interval. Individual udev events are
@@ -505,7 +522,7 @@ pub struct HardwareScopeApp {
     pub(crate) system_prefers_dark: bool,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) status_message: String,
-    pub(crate) pending_message: Option<Receiver<String>>,
+    pub(crate) pending_job: Option<Receiver<JobOutcome>>,
     pub(crate) export_progress: Option<Arc<AtomicU64>>,
     pub(crate) export_total: u64,
     pub(crate) gpu_transfer_result: Option<String>,
@@ -718,7 +735,7 @@ impl HardwareScopeApp {
             system_prefers_dark,
             focus_handle: cx.focus_handle(),
             status_message,
-            pending_message: None,
+            pending_job: None,
             export_progress: None,
             export_total: 0,
             gpu_transfer_result: None,
@@ -1060,44 +1077,43 @@ impl HardwareScopeApp {
             changed = true;
         }
 
-        // Background export result.
-        let mut message = None;
-        let mut export_failed = false;
-        if let Some(receiver) = &self.pending_message {
-            match receiver.try_recv() {
-                Ok(value) => message = Some(value),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => export_failed = true,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        // Result of the background job (export, backup, aggregates, ...).
+        let finished = match self.pending_job.as_ref().map(Receiver::try_recv) {
+            Some(Ok(outcome)) => Some(outcome),
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                Some(JobOutcome::Failed(self.tr("history.job_lost").to_string()))
             }
-        }
-        if message.is_some() || export_failed {
-            self.pending_message = None;
+            Some(Err(std::sync::mpsc::TryRecvError::Empty)) | None => None,
+        };
+        if let Some(outcome) = finished {
+            self.pending_job = None;
             self.export_progress = None;
             self.export_total = 0;
             self.export_cancel = None;
             if let Some(handle) = self.export_handle.take() {
                 let _ = handle.join();
             }
-            match message {
-                Some(value) => {
-                    if let Some(id) = self.delete_after_export.take() {
-                        if value.starts_with("Exported") {
-                            self.delete_session(id);
-                            self.status_message = value;
-                        } else {
-                            self.status_message =
-                                format!("Recording kept: export failed ({value})");
-                        }
-                    } else {
-                        if let Some(result) = value.strip_prefix("GPU transfer: ") {
-                            self.gpu_transfer_result = Some(result.to_string());
-                        }
-                        self.status_message = value;
+            // Only the export started for this recording may delete it.
+            let delete = self.delete_after_export.take();
+            self.status_message = match outcome {
+                JobOutcome::Exported(message) => match delete {
+                    Some(id) if !self.delete_session(id) => {
+                        format!("{message} · {}", self.status_message)
                     }
-                    self.reload_sessions();
+                    _ => message,
+                },
+                JobOutcome::Failed(message) if delete.is_some() => {
+                    format!("{message} · {}", self.tr("history.recording_kept"))
                 }
-                None => self.status_message = "Background export ended unexpectedly".to_string(),
-            }
+                #[cfg(feature = "gpu-compute")]
+                JobOutcome::GpuTransfer(result) => {
+                    let message = format!("{}: {result}", self.tr("gpu.transfer"));
+                    self.gpu_transfer_result = Some(result);
+                    message
+                }
+                JobOutcome::Done(message) | JobOutcome::Failed(message) => message,
+            };
+            self.reload_sessions();
             changed = true;
         }
 
@@ -2478,24 +2494,24 @@ impl HardwareScopeApp {
             return;
         }
         let database = self.database_path.clone();
+        let language = self.lang();
         let (sender, receiver) = channel();
         let handle = std::thread::Builder::new()
             .name("hardwarescope-aggregate".to_string())
             .spawn(move || {
-                let message = match Storage::open(&database) {
-                    Ok(storage) => match storage.rebuild_aggregates(session_id, resolution_ms) {
-                        Ok(buckets) => format!(
-                            "Aggregates: {buckets} buckets at {resolution_ms} ms for session #{session_id}"
-                        ),
-                        Err(error) => format!("Aggregate build failed: {error}"),
-                    },
-                    Err(error) => format!("Aggregate build failed: {error}"),
-                };
-                let _ = sender.send(message);
+                let built = Storage::open(&database)
+                    .and_then(|storage| storage.rebuild_aggregates(session_id, resolution_ms));
+                let _ = sender.send(match built {
+                    Ok(buckets) => JobOutcome::Done(format!(
+                        "{} {buckets} · {resolution_ms} ms · #{session_id}",
+                        t(language, "history.aggregates.built")
+                    )),
+                    Err(error) => JobOutcome::failed(language, "history.aggregates.failed", error),
+                });
             })
             .ok();
         if handle.is_some() {
-            self.pending_message = Some(receiver);
+            self.pending_job = Some(receiver);
             self.status_message = self.tr("history.aggregates.building").to_string();
         }
     }
@@ -3738,7 +3754,7 @@ impl HardwareScopeApp {
             Some(Err(error)) => {
                 self.status_message = format!("{} {error}", self.tr("history.metadata_failed"))
             }
-            None => self.status_message = "Local storage is unavailable".to_string(),
+            None => self.status_message = self.tr("history.storage_missing").to_string(),
         }
     }
 
@@ -3790,7 +3806,7 @@ impl HardwareScopeApp {
                 self.status_message = self.tr("snapshot.renamed").to_string();
             }
             Some(Err(error)) => self.status_message = format!("Rename failed: {error}"),
-            None => self.status_message = "Local storage is unavailable".to_string(),
+            None => self.status_message = self.tr("history.storage_missing").to_string(),
         }
     }
 
@@ -3863,29 +3879,33 @@ impl HardwareScopeApp {
         }
     }
 
-    pub(crate) fn delete_session(&mut self, session_id: i64) {
+    /// Delete one recording and report the result. Returns whether it is gone.
+    pub(crate) fn delete_session(&mut self, session_id: i64) -> bool {
         if !self.profile_owned {
             self.status_message = self.tr("history.read_only_secondary").to_string();
-            return;
+            return false;
         }
-        if let Some(storage) = &mut self.storage {
-            match storage.delete_session(session_id) {
-                Ok(hardwarescope::storage::DeleteOutcome::Deleted) => {
-                    self.status_message = self.tr("history.session_deleted").to_string();
-                    self.reload_sessions();
-                }
-                Ok(hardwarescope::storage::DeleteOutcome::ProtectedActive) => {
-                    self.status_message = self.tr("history.delete_active_refused").to_string();
-                }
-                Ok(hardwarescope::storage::DeleteOutcome::NotFound) => {
-                    self.status_message = self.tr("history.session_missing").to_string();
-                    self.reload_sessions();
-                }
-                Err(error) => {
-                    self.status_message = format!("{} {error}", self.tr("history.delete_failed"))
-                }
+        let Some(storage) = &mut self.storage else {
+            self.status_message = self.tr("history.storage_missing").to_string();
+            return false;
+        };
+        use hardwarescope::storage::DeleteOutcome;
+        let (message, gone) = match storage.delete_session(session_id) {
+            Ok(DeleteOutcome::Deleted) => (self.tr("history.session_deleted").to_string(), true),
+            Ok(DeleteOutcome::NotFound) => (self.tr("history.session_missing").to_string(), true),
+            Ok(DeleteOutcome::ProtectedActive) => {
+                (self.tr("history.delete_active_refused").to_string(), false)
             }
+            Err(error) => (
+                format!("{} {error}", self.tr("history.delete_failed")),
+                false,
+            ),
+        };
+        self.status_message = message;
+        if gone {
+            self.reload_sessions();
         }
+        gone
     }
 
     /// Export one recording in the background. Returns whether it started.
@@ -3902,23 +3922,26 @@ impl HardwareScopeApp {
         let progress = Arc::new(AtomicU64::new(0));
         let worker_cancel = Arc::clone(&cancel);
         let worker_progress = Arc::clone(&progress);
+        let language = self.lang();
         let (sender, receiver) = channel();
         let handle = std::thread::Builder::new()
             .name("hardwarescope-export".to_string())
             .spawn(move || {
-                let message = export::export_session(
+                let exported = export::export_session(
                     &database,
                     &path,
                     session_id,
                     format,
                     &worker_cancel,
                     &worker_progress,
-                )
-                .unwrap_or_else(|error| format!("Export failed: {error}"));
-                let _ = sender.send(message);
+                );
+                let _ = sender.send(match exported {
+                    Ok(message) => JobOutcome::Exported(message),
+                    Err(error) => JobOutcome::failed(language, "history.export_failed", error),
+                });
             })
             .ok();
-        self.pending_message = Some(receiver);
+        self.pending_job = Some(receiver);
         self.export_progress = Some(progress);
         self.export_total = self
             .sessions
@@ -4541,28 +4564,31 @@ impl HardwareScopeApp {
     /// Run bounded GPU transfer measurements on a worker thread.
     #[cfg(feature = "gpu-compute")]
     pub(crate) fn run_gpu_transfer(&mut self) {
-        if self.pending_message.is_some() {
-            self.status_message = self.tr("history.export_in_progress").to_string();
+        if self.background_busy() {
             return;
         }
+        let language = self.lang();
         let (sender, receiver) = channel();
         let handle = std::thread::Builder::new()
             .name("hardwarescope-gpu-transfer".to_string())
             .spawn(move || {
-                let message = match hardwarescope::gpu_compute::transfer_fixture(8 * 1024 * 1024) {
-                    Ok(outcome) => format!(
-                        "GPU transfer: {} · H2D {:.1} GiB/s · D2H {:.1} GiB/s · copy {:.1} GiB/s",
-                        outcome.adapter,
-                        outcome.host_to_device / (1024.0 * 1024.0 * 1024.0),
-                        outcome.device_to_host / (1024.0 * 1024.0 * 1024.0),
-                        outcome.device_copy / (1024.0 * 1024.0 * 1024.0)
-                    ),
-                    Err(error) => format!("GPU transfer unavailable: {error}"),
-                };
-                let _ = sender.send(message);
+                let _ = sender.send(
+                    match hardwarescope::gpu_compute::transfer_fixture(8 * 1024 * 1024) {
+                        Ok(outcome) => JobOutcome::GpuTransfer(format!(
+                            "{} · H2D {:.1} GiB/s · D2H {:.1} GiB/s · copy {:.1} GiB/s",
+                            outcome.adapter,
+                            outcome.host_to_device / (1024.0 * 1024.0 * 1024.0),
+                            outcome.device_to_host / (1024.0 * 1024.0 * 1024.0),
+                            outcome.device_copy / (1024.0 * 1024.0 * 1024.0)
+                        )),
+                        Err(error) => {
+                            JobOutcome::failed(language, "gpu.transfer_unavailable", error)
+                        }
+                    },
+                );
             })
             .ok();
-        self.pending_message = Some(receiver);
+        self.pending_job = Some(receiver);
         self.export_handle = handle;
     }
 
@@ -4573,7 +4599,7 @@ impl HardwareScopeApp {
     }
 
     fn background_busy(&mut self) -> bool {
-        if self.pending_message.is_some() {
+        if self.pending_job.is_some() {
             self.status_message = self.tr("history.export_in_progress").to_string();
             true
         } else {
@@ -4589,27 +4615,26 @@ impl HardwareScopeApp {
         }
         let source = self.profile_path.clone();
         let target = parent.join(format!("hardwarescope-backup-{}", unix_millis()));
+        let language = self.lang();
         let (sender, receiver) = channel();
         let worker_target = target.clone();
         let handle = std::thread::Builder::new()
             .name("hardwarescope-backup".to_string())
             .spawn(move || {
-                let message = match hardwarescope::backup::create_backup(
-                    &source,
-                    &worker_target,
-                    unix_millis(),
-                ) {
-                    Ok(manifest) => format!(
-                        "Backup created at {} ({} files)",
+                let created =
+                    hardwarescope::backup::create_backup(&source, &worker_target, unix_millis());
+                let _ = sender.send(match created {
+                    Ok(manifest) => JobOutcome::Done(format!(
+                        "{} {} ({})",
+                        t(language, "backup.created"),
                         worker_target.display(),
                         manifest.files.len()
-                    ),
-                    Err(error) => format!("Backup failed: {error}"),
-                };
-                let _ = sender.send(message);
+                    )),
+                    Err(error) => JobOutcome::failed(language, "backup.failed", error),
+                });
             })
             .ok();
-        self.pending_message = Some(receiver);
+        self.pending_job = Some(receiver);
         self.export_handle = handle;
         self.status_message = self.tr("backup.running").to_string();
     }
@@ -4624,27 +4649,29 @@ impl HardwareScopeApp {
             .unwrap_or_else(|| std::path::Path::new("."))
             .join(format!("hardwarescope-restored-{}", unix_millis()));
         let active = self.profile_path.clone();
+        let language = self.lang();
         let (sender, receiver) = channel();
         let worker_target = target.clone();
         let handle = std::thread::Builder::new()
             .name("hardwarescope-restore".to_string())
             .spawn(move || {
-                let message = match hardwarescope::backup::restore_backup(
+                let restored = hardwarescope::backup::restore_backup(
                     &backup_directory,
                     &worker_target,
                     Some(&active),
-                ) {
-                    Ok(manifest) => format!(
-                        "Restored {} files into {}",
-                        manifest.files.len(),
-                        worker_target.display()
-                    ),
-                    Err(error) => format!("Restore failed: {error}"),
-                };
-                let _ = sender.send(message);
+                );
+                let _ = sender.send(match restored {
+                    Ok(manifest) => JobOutcome::Done(format!(
+                        "{} {} ({})",
+                        t(language, "backup.restored"),
+                        worker_target.display(),
+                        manifest.files.len()
+                    )),
+                    Err(error) => JobOutcome::failed(language, "backup.restore_failed", error),
+                });
             })
             .ok();
-        self.pending_message = Some(receiver);
+        self.pending_job = Some(receiver);
         self.export_handle = handle;
         self.status_message = self.tr("backup.restoring").to_string();
     }
@@ -4754,8 +4781,7 @@ impl HardwareScopeApp {
             self.status_message = self.tr("destination.required").to_string();
             return;
         };
-        if self.export_handle.is_some() {
-            self.status_message = self.tr("history.export_in_progress").to_string();
+        if self.background_busy() {
             return;
         }
         let database = self.database_path.clone();
@@ -4763,11 +4789,12 @@ impl HardwareScopeApp {
         let progress = Arc::new(AtomicU64::new(0));
         let worker_cancel = Arc::clone(&cancel);
         let worker_progress = Arc::clone(&progress);
+        let language = self.lang();
         let (sender, receiver) = channel();
         let handle = std::thread::Builder::new()
             .name("hardwarescope-export".to_string())
             .spawn(move || {
-                let message = hardwarescope::export::export_comparison(
+                let exported = hardwarescope::export::export_comparison(
                     &database,
                     &directory,
                     session,
@@ -4776,12 +4803,14 @@ impl HardwareScopeApp {
                     format,
                     &worker_cancel,
                     &worker_progress,
-                )
-                .unwrap_or_else(|error| format!("Export failed: {error}"));
-                let _ = sender.send(message);
+                );
+                let _ = sender.send(match exported {
+                    Ok(message) => JobOutcome::Exported(message),
+                    Err(error) => JobOutcome::failed(language, "history.export_failed", error),
+                });
             })
             .ok();
-        self.pending_message = Some(receiver);
+        self.pending_job = Some(receiver);
         self.export_progress = Some(progress);
         self.export_total =
             (self.analysis.series.len() + self.analysis.compare_series.len()) as u64;
@@ -4820,7 +4849,7 @@ impl HardwareScopeApp {
                 self.status_message = self.tr("snapshot.saved").to_string();
             }
             Some(Err(error)) => self.status_message = format!("Snapshot failed: {error}"),
-            None => self.status_message = "Local storage is unavailable".to_string(),
+            None => self.status_message = self.tr("history.storage_missing").to_string(),
         }
     }
 
@@ -4841,7 +4870,7 @@ impl HardwareScopeApp {
                 .save_snapshot(&snapshot)
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
-            None => Err("Local storage is unavailable".to_string()),
+            None => Err(self.tr("history.storage_missing").to_string()),
         };
         outcome?;
         self.reload_snapshots();
@@ -4946,7 +4975,7 @@ impl HardwareScopeApp {
                 self.status_message = self.tr("snapshot.deleted").to_string();
             }
             Some(Err(error)) => self.status_message = format!("Delete failed: {error}"),
-            None => self.status_message = "Local storage is unavailable".to_string(),
+            None => self.status_message = self.tr("history.storage_missing").to_string(),
         }
     }
 

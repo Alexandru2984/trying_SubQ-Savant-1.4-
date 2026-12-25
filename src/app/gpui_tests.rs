@@ -131,7 +131,7 @@ fn test_app_with_inventory(
         system_prefers_dark: true,
         focus_handle: cx.focus_handle(),
         status_message: String::new(),
-        pending_message: None,
+        pending_job: None,
         export_progress: None,
         export_total: 0,
         gpu_transfer_result: None,
@@ -1460,7 +1460,7 @@ async fn history_comparison_export_is_validated_end_to_end(cx: &mut TestAppConte
     click(cx, "nav-HIS");
     click(cx, "history-export-csv");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while app.read_with(cx, |app, _| app.pending_message.is_some()) {
+    while app.read_with(cx, |app, _| app.pending_job.is_some()) {
         app.update(cx, |app, cx| {
             app.poll(cx);
         });
@@ -1610,6 +1610,38 @@ async fn recording_metadata_can_be_renamed_from_history(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn a_lost_export_cancels_the_pending_delete(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("history.sqlite3");
+    let mut storage = Storage::open(&path).unwrap();
+    let id = storage.start_session("Not exported", 1, 1000).unwrap();
+    storage
+        .finish_session(id, hardwarescope::storage::SessionStatus::Completed, 2)
+        .unwrap();
+    let (app, cx) =
+        cx.add_window_view(|_, cx| test_app(Settings::default(), Snapshot::default(), cx));
+    app.update(cx, |app, cx| {
+        app.storage = Some(storage);
+        app.profile_owned = true;
+        // The export worker dies without an answer.
+        let (sender, receiver) = channel();
+        app.pending_job = Some(receiver);
+        app.delete_after_export = Some(id);
+        drop(sender);
+        app.poll(cx);
+        assert_eq!(app.delete_after_export, None);
+        // A later export of something else succeeds.
+        let (sender, receiver) = channel();
+        app.pending_job = Some(receiver);
+        sender
+            .send(JobOutcome::Exported("Exported".into()))
+            .unwrap();
+        app.poll(cx);
+        assert_eq!(app.storage.as_ref().unwrap().sessions().unwrap().len(), 1);
+    });
+}
+
+#[gpui::test]
 async fn a_running_export_never_deletes_another_recording(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("history.sqlite3");
@@ -1629,11 +1661,13 @@ async fn a_running_export_never_deletes_another_recording(cx: &mut TestAppContex
         app.database_path = path;
         // Another recording is being exported.
         let (sender, receiver) = channel();
-        app.pending_message = Some(receiver);
+        app.pending_job = Some(receiver);
         app.export_handle = Some(std::thread::spawn(|| ()));
         app.request_delete_session(id);
         app.request_delete_session(id);
-        sender.send("Exported 1 samples to a.csv".into()).unwrap();
+        sender
+            .send(JobOutcome::Exported("Exported 1 samples to a.csv".into()))
+            .unwrap();
         app.poll(cx);
         let sessions = app.storage.as_ref().unwrap().sessions().unwrap();
         assert_eq!(sessions.len(), 1, "{}", app.status_message);
@@ -1677,7 +1711,7 @@ async fn deleting_a_recording_exports_first_when_a_destination_is_set(cx: &mut T
     click(cx, "del-1");
     click(cx, "del-1");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while app.read_with(cx, |app, _| app.pending_message.is_some()) {
+    while app.read_with(cx, |app, _| app.pending_job.is_some()) {
         app.update(cx, |app, cx| {
             app.poll(cx);
         });
@@ -1697,7 +1731,7 @@ async fn deleting_a_recording_exports_first_when_a_destination_is_set(cx: &mut T
 
 fn wait_for_background(app: &gpui::Entity<HardwareScopeApp>, cx: &mut gpui::VisualTestContext) {
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    while app.read_with(cx, |app, _| app.pending_message.is_some()) {
+    while app.read_with(cx, |app, _| app.pending_job.is_some()) {
         app.update(cx, |app, cx| {
             app.poll(cx);
         });
@@ -2458,14 +2492,15 @@ async fn shutdown_joins_a_real_export_worker(cx: &mut TestAppContext) {
     );
     // The worker always reports an outcome; nothing is silently lost.
     let message = app.read_with(cx, |app, _| {
-        app.pending_message
+        app.pending_job
             .as_ref()
             .and_then(|receiver| receiver.recv_timeout(Duration::from_secs(2)).ok())
     });
     let message = message.expect("export must report success or failure");
     assert!(
-        message.starts_with("Exported") || message.starts_with("Export failed"),
-        "unexpected export outcome: {message}"
+        matches!(&message, JobOutcome::Exported(text) if text.starts_with("Exported"))
+            || matches!(&message, JobOutcome::Failed(text) if text.starts_with("Export failed")),
+        "unexpected export outcome"
     );
     // Either no file or one complete published file; never a staging leftover.
     let leftovers: Vec<String> = std::fs::read_dir(&exports)

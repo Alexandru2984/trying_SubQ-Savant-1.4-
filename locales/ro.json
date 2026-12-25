@@ -1023,5 +1023,17 @@
   "history.unavailable": "Stocarea locală nu este disponibilă:",
   "palette.open_recording": "Deschide configurarea înregistrării",
   "palette.open_benchmarks": "Deschide configurarea benchmark-urilor",
-  "palette.reset_sensors": "Resetează statisticile senzorilor"
+  "palette.reset_sensors": "Resetează statisticile senzorilor",
+  "history.job_lost": "Operația din fundal s-a încheiat neașteptat",
+  "history.recording_kept": "înregistrarea a fost păstrată",
+  "history.storage_missing": "Stocarea locală nu este disponibilă",
+  "history.export_failed": "Exportul a eșuat:",
+  "history.aggregates.built": "Intervale agregate create:",
+  "history.aggregates.failed": "Crearea agregatelor a eșuat:",
+  "gpu.transfer": "Transfer GPU",
+  "gpu.transfer_unavailable": "Transferul GPU nu este disponibil:",
+  "backup.created": "Copie de rezervă creată în",
+  "backup.failed": "Copia de rezervă a eșuat:",
+  "backup.restored": "Copie de rezervă restaurată în",
+  "backup.restore_failed": "Restaurarea a eșuat:"
 }
