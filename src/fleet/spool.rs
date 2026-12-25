@@ -16,6 +16,7 @@ const LOST_PREFIX: &str = "lost-";
 const CORRUPT_PREFIX: &str = "corrupt-";
 const SUFFIX: &str = ".json";
 const MAX_LOSS_RECORDS: usize = 256;
+const MAX_QUARANTINED: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SpoolError {
@@ -197,6 +198,7 @@ impl Spool {
             .directory
             .join(format!("{CORRUPT_PREFIX}{batch_id}-{}{SUFFIX}", now_ms()));
         fs::rename(&path, &target).map_err(|error| SpoolError::Io(path, error))?;
+        self.trim_oldest(CORRUPT_PREFIX, MAX_QUARANTINED)?;
         Ok(Some(target))
     }
 
@@ -204,7 +206,6 @@ impl Spool {
     pub fn enforce(&self, now: u64) -> Result<Vec<String>, SpoolError> {
         let mut dropped = Vec::new();
         let mut entries = self.pending()?;
-        let mut total_bytes: u64 = entries.iter().map(|entry| entry.bytes).sum();
 
         // Age first.
         entries.retain(|entry| {
@@ -215,8 +216,14 @@ impl Spool {
             !expired
         });
 
-        while entries.len() > self.limits.max_batches || total_bytes > self.limits.max_bytes {
-            let oldest = entries.remove(0);
+        // Only batches that survived the age limit count against the others.
+        let mut count = entries.len();
+        let mut total_bytes: u64 = entries.iter().map(|entry| entry.bytes).sum();
+        for oldest in entries {
+            if count <= self.limits.max_batches && total_bytes <= self.limits.max_bytes {
+                break;
+            }
+            count -= 1;
             total_bytes = total_bytes.saturating_sub(oldest.bytes);
             dropped.push(oldest.batch_id);
         }
@@ -243,22 +250,24 @@ impl Spool {
             serde_json::to_string(batch_id).unwrap_or_else(|_| "\"unknown\"".into())
         );
         self.write_atomic(&path, body.as_bytes())?;
-        self.trim_loss_records()
+        self.trim_oldest(LOST_PREFIX, MAX_LOSS_RECORDS)
     }
 
-    fn trim_loss_records(&self) -> Result<(), SpoolError> {
-        let mut records: Vec<PathBuf> = fs::read_dir(&self.directory)
+    /// Keep only the most recently modified `keep` files with this prefix.
+    fn trim_oldest(&self, prefix: &str, keep: usize) -> Result<(), SpoolError> {
+        let mut records: Vec<(u64, PathBuf)> = fs::read_dir(&self.directory)
             .map_err(|error| SpoolError::Io(self.directory.clone(), error))?
             .filter_map(|entry| {
                 let entry = entry.ok()?;
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with(LOST_PREFIX).then(|| entry.path())
+                entry::name_matches(&entry.file_name(), prefix, SUFFIX)
+                    .then(|| entry.metadata().ok())
+                    .flatten()
+                    .map(|metadata| (modified_ms(&metadata), entry.path()))
             })
             .collect();
         records.sort();
-        while records.len() > MAX_LOSS_RECORDS {
-            let oldest = records.remove(0);
+        let excess = records.len().saturating_sub(keep);
+        for (_, oldest) in records.into_iter().take(excess) {
             fs::remove_file(&oldest).map_err(|error| SpoolError::Io(oldest, error))?;
         }
         Ok(())
@@ -453,6 +462,59 @@ mod tests {
         let dropped = spool.enforce(future).unwrap();
         assert_eq!(dropped, vec!["b_1".to_string()]);
         assert_eq!(spool.stats().unwrap().batches, 0);
+    }
+
+    fn age(directory: &TempDir, id: &str, age: std::time::Duration) {
+        let file = fs::File::options()
+            .write(true)
+            .open(directory.path().join(format!("batch-{id}.json")))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+
+    #[test]
+    fn expired_batches_do_not_evict_fresh_ones() {
+        let directory = TempDir::new().unwrap();
+        let mut spool = Spool::open(directory.path(), limits(10, 1_000_000)).unwrap();
+        spool.push(&batch("b_old")).unwrap();
+        let size = spool.stats().unwrap().bytes;
+        age(&directory, "b_old", std::time::Duration::from_secs(120));
+
+        // Room for one batch only: the expired one must not count.
+        let mut spool = Spool {
+            directory: directory.path().to_path_buf(),
+            limits: limits(10, size + size / 2),
+        };
+        spool.push(&batch("b_new")).unwrap();
+        let pending = spool.pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].batch_id, "b_new");
+    }
+
+    #[test]
+    fn quarantined_files_are_bounded() {
+        let directory = TempDir::new().unwrap();
+        let mut spool = Spool::open(directory.path(), limits(10, 1_000_000)).unwrap();
+        for index in 0..MAX_QUARANTINED + 5 {
+            let id = format!("b_{index}");
+            fs::write(directory.path().join(format!("batch-{id}.json")), b"{").unwrap();
+            assert!(spool.quarantine(&id).unwrap().is_some());
+        }
+        assert_eq!(spool.stats().unwrap().quarantined, MAX_QUARANTINED as u64);
+    }
+
+    #[test]
+    fn opening_a_fully_expired_oversized_spool_does_not_panic() {
+        let directory = TempDir::new().unwrap();
+        let mut spool = Spool::open(directory.path(), limits(10, 1_000_000)).unwrap();
+        for id in ["b_1", "b_2"] {
+            spool.push(&batch(id)).unwrap();
+            age(&directory, id, std::time::Duration::from_secs(120));
+        }
+        let spool = Spool::open(directory.path(), limits(10, 1)).unwrap();
+        assert_eq!(spool.stats().unwrap().batches, 0);
+        assert_eq!(spool.stats().unwrap().lost_records, 2);
     }
 
     #[test]
