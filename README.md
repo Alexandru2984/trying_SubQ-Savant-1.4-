@@ -29,8 +29,8 @@ counter semantics and bounded trapezoidal integration. See
 
 ## 1.1.0-dev development
 
-Development happens on `development/1.1.0`; `main` stays at the verified
-1.0.0-rc.1 baseline. The first phase adds persistent hardware configuration
+Developed on `development/1.1.0` from the verified 1.0.0-rc.1 baseline and
+merged into `main` together with 1.2.0-dev. The first phase adds persistent hardware configuration
 snapshots: bounded component identities (stable or explicitly session-local),
 attributes with explicit availability and source, deterministic change
 detection with observed/uncertain certainty, and local history schema v12.
@@ -104,7 +104,7 @@ markers. See
 > completion matrix in [docs/milestone-checklist.md](docs/milestone-checklist.md) records every
 > gate with its evidence, and [docs/release-readiness-1.0.0-rc.1.md](docs/release-readiness-1.0.0-rc.1.md)
 > distinguishes locally verified capabilities from pending owner/external acceptance.
-> Development continues on `development/1.2.0` without changing `main`; see [CHANGELOG.md](CHANGELOG.md).
+> `main` now carries the 1.2.0 development version, which is not a release; see [CHANGELOG.md](CHANGELOG.md).
 > Distributed monitoring is optional: the standalone desktop
 > application remains fully usable without a collector. Statistical anomalies are relative to
 > configured baselines, not hardware safety limits; correlations are temporal, not causal;

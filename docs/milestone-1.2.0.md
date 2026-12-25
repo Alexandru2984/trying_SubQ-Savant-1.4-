@@ -23,7 +23,8 @@ Development branch: `development/1.2.0`.
   (`2f2e89c`).
 - Unrelated in-progress association work from 1.1.0 is preserved in
   `git stash` (`WIP association analysis (1.1.0): CLI lag test failing`).
-- `main` is not merged and is not the baseline.
+- `main` was not the baseline. It was fast-forwarded to this branch after the
+  audit recorded in `docs/checkpoint.md`.
 
 ## External owner-dependent gates (non-blocking)
 

@@ -3,8 +3,9 @@
 ## Milestone
 
 HardwareScope **1.2.0-dev** on branch `development/1.2.0`, created from the
-verified `development/1.1.0` baseline (`2f2e89c`). `main` is untouched and is
-not the baseline.
+verified `development/1.1.0` baseline (`2f2e89c`). After the audit below the
+branch was merged into `main` with a fast-forward. `1.2.0-dev` is a development
+version, not a release.
 
 Previous milestone summary: 1.1.0-dev delivered configuration snapshots,
 behavioral profiles, seven evidence-driven rules, longitudinal trends, a system

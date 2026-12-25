@@ -83,8 +83,8 @@ Development on `development/1.2.0`, created from the verified
 
 ## 1.1.0-dev
 
-Development on `development/1.1.0`; `main` remains at the verified
-1.0.0-rc.1 baseline. The version is a development version, not a release.
+Development on `development/1.1.0`, created from the verified 1.0.0-rc.1
+baseline. The version is a development version, not a release.
 
 ### Added
 
