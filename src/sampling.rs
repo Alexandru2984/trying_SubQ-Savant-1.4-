@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::inventory::{Sampler, SamplingConfig};
 use crate::model::snapshot::Snapshot;
 use crate::platform::linux::gpu::GpuPollingPolicy;
-use crate::storage::{RecordingFeed, sample_rows_from_snapshot};
+use crate::storage::RecordingFeed;
 
 /// Commands accepted by the sampling worker.
 #[derive(Clone)]
@@ -183,7 +183,7 @@ fn publish(
     snapshot: Snapshot,
 ) {
     if let Some(feed) = recording {
-        feed.submit(sample_rows_from_snapshot(&snapshot));
+        feed.submit_snapshot(&snapshot);
     }
     let mut slot = latest
         .lock()

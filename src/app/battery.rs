@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
+use hardwarescope::energy::DomainKind;
 use hardwarescope::energy_profile::{BatteryAnalyticsReport, battery_analytics};
 use hardwarescope::model::unix_millis as now_ms;
 use hardwarescope::storage::Storage;
@@ -133,7 +134,7 @@ pub fn load(
         return Err("cancelled".into());
     }
     let rows = storage
-        .energy_observations(MAX_OBSERVATIONS)
+        .energy_observations(Some(DomainKind::Battery), MAX_OBSERVATIONS)
         .map_err(|error| error.to_string())?;
     let mut measurements = Vec::new();
     for row in rows {
@@ -143,10 +144,7 @@ pub fn load(
             Err(error) => return Err(error.to_string()),
         }
     }
-    let has_battery = measurements
-        .iter()
-        .any(|measurement| measurement.domain.kind == hardwarescope::energy::DomainKind::Battery);
-    if !has_battery {
+    if measurements.is_empty() {
         return Ok(None);
     }
     Ok(Some(battery_analytics(&measurements, &[], 60_000)))

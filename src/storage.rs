@@ -5,7 +5,7 @@
 //! recordings interrupted by a crash are marked as such on the next start.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1149,10 +1149,16 @@ impl Storage {
     /// delete every finished session while the preview shows none.
     pub fn apply_retention(&mut self, days: u32, now_ms: u64) -> Result<usize, StorageError> {
         let cutoff = now_ms.saturating_sub(days.max(1) as u64 * 86_400_000);
-        let deleted = self.connection.execute(
+        let transaction = self.connection.transaction()?;
+        let deleted = transaction.execute(
             "DELETE FROM sessions WHERE started_at_ms < ?1 AND status != 'active'",
             [cutoff as i64],
         )?;
+        transaction.execute(
+            "DELETE FROM energy_observations WHERE at_ms < ?1",
+            [cutoff as i64],
+        )?;
+        transaction.commit()?;
         Ok(deleted)
     }
 
@@ -2607,6 +2613,17 @@ impl RecordingWriter {
         self.storage.insert_samples(self.session_id, samples)
     }
 
+    /// Store power/energy measurements and drop the oldest beyond the bound.
+    fn insert_energy(
+        &mut self,
+        measurements: &[crate::energy::Measurement],
+    ) -> Result<(), StorageError> {
+        self.storage.save_energy_measurements(measurements)?;
+        self.storage
+            .prune_energy_observations(ENERGY_ROWS_PER_DOMAIN)?;
+        Ok(())
+    }
+
     /// Flush buffered samples.
     ///
     /// The buffer is cleared only after a successful transaction, so a failed
@@ -2683,8 +2700,15 @@ pub struct RecordingStatus {
 
 enum RecordingMessage {
     Samples(Vec<SampleRow>),
+    Energy(Vec<crate::energy::Measurement>),
     Stop,
 }
+
+/// How often a recording stores power/energy measurements. They feed
+/// long-term views, so they are much sparser than ordinary samples.
+const ENERGY_INTERVAL_MS: u64 = 60_000;
+/// Power/energy measurements kept per domain, newest first.
+const ENERGY_ROWS_PER_DOMAIN: u32 = 5_000;
 
 fn lock_status(status: &Mutex<RecordingStatus>) -> std::sync::MutexGuard<'_, RecordingStatus> {
     status
@@ -2744,20 +2768,18 @@ pub struct RecordingFeed {
     /// Set when the owner deliberately stops; late submissions are ignored
     /// instead of being misreported as a worker failure.
     stopping: Arc<AtomicBool>,
+    /// Snapshot time from which the next energy measurements are due.
+    energy_due_ms: Arc<AtomicU64>,
 }
 
 impl RecordingFeed {
     /// Submit one batch without blocking. The queue is bounded; overflow is
     /// counted and reported rather than growing memory.
-    /// Enqueue already-filtered samples.
-    fn enqueue(&self, samples: Vec<SampleRow>) {
-        if samples.is_empty()
-            || self.paused.load(Ordering::Relaxed)
-            || self.stopping.load(Ordering::Relaxed)
-        {
+    fn enqueue(&self, message: RecordingMessage) {
+        if self.paused.load(Ordering::Relaxed) || self.stopping.load(Ordering::Relaxed) {
             return;
         }
-        match self.sender.try_send(RecordingMessage::Samples(samples)) {
+        match self.sender.try_send(message) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
                 lock_status(&self.status).batches_dropped += 1;
@@ -2779,17 +2801,70 @@ impl RecordingFeed {
 
     pub fn submit(&self, mut samples: Vec<SampleRow>) {
         samples.retain(|sample| self.selection.allows(&sample.metric_id));
-        self.enqueue(samples);
+        if !samples.is_empty() {
+            self.enqueue(RecordingMessage::Samples(samples));
+        }
+    }
+
+    /// Record a snapshot: every selected metric, and once per
+    /// [`ENERGY_INTERVAL_MS`] the power/energy measurements behind them.
+    pub fn submit_snapshot(&self, snapshot: &Snapshot) {
+        self.submit(sample_rows_from_snapshot(snapshot));
+        let now = snapshot.sampled_at_ms;
+        let due = self.energy_due_ms.load(Ordering::Relaxed);
+        // A due time further away than one interval means the clock went back.
+        if now < due && due - now <= ENERGY_INTERVAL_MS {
+            return;
+        }
+        let measurements = self.energy_measurements(snapshot);
+        if !measurements.is_empty() {
+            self.energy_due_ms
+                .store(now.saturating_add(ENERGY_INTERVAL_MS), Ordering::Relaxed);
+            self.enqueue(RecordingMessage::Energy(measurements));
+        }
+    }
+
+    /// Measurements of the devices whose power metric is selected.
+    fn energy_measurements(&self, snapshot: &Snapshot) -> Vec<crate::energy::Measurement> {
+        fn selected<T: Clone>(
+            items: &[T],
+            selection: &MetricSelection,
+            metric: impl Fn(&T) -> String,
+        ) -> Vec<T> {
+            items
+                .iter()
+                .filter(|item| selection.allows(&metric(item)))
+                .cloned()
+                .collect()
+        }
+        let at_ms = snapshot.sampled_at_ms;
+        let domains = selected(&snapshot.power_domains, &self.selection, |domain| {
+            format!("powercap.{}.power", domain.id)
+        });
+        let batteries = selected(&snapshot.batteries, &self.selection, |battery| {
+            format!("battery.{}.power", battery.name)
+        });
+        let gpus = selected(&snapshot.gpus, &self.selection, |gpu| {
+            format!("gpu.{}.power", gpu.id)
+        });
+        let mut measurements = crate::energy::cpu_power_measurements(&domains, at_ms);
+        measurements.extend(crate::energy::battery_measurements(&batteries, at_ms));
+        measurements.extend(crate::energy::gpu_power_measurements(
+            &gpus,
+            snapshot.gpu_nvml_status.as_deref(),
+            at_ms,
+        ));
+        measurements
     }
 
     /// Benchmark lifecycle markers bypass the metric filter so a correlated
     /// recording always identifies warm-up, measurement and completion.
     pub fn submit_marker(&self, kind: &str, at_ms: u64) {
-        self.enqueue(vec![SampleRow {
+        self.enqueue(RecordingMessage::Samples(vec![SampleRow {
             metric_id: format!("marker.benchmark.{kind}"),
             timestamp_ms: at_ms,
             value: Some(at_ms as f64),
-        }]);
+        }]));
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -2866,6 +2941,7 @@ impl RecordingSession {
                 paused: Arc::new(AtomicBool::new(false)),
                 selection,
                 stopping: Arc::new(AtomicBool::new(false)),
+                energy_due_ms: Arc::new(AtomicU64::new(0)),
             },
             handle: Some(handle),
         })
@@ -2912,27 +2988,29 @@ fn recording_worker(
 ) {
     let mut failure: Option<String> = None;
     'outer: while let Ok(message) = receiver.recv() {
-        match message {
-            RecordingMessage::Samples(batch) => {
-                let mut attempts = 0u32;
-                loop {
-                    match writer.insert_batch(&batch) {
-                        Ok(count) => {
-                            lock_status(&status).samples_written += count as u64;
-                            break;
-                        }
-                        Err(_error) if attempts < 2 => {
-                            attempts += 1;
-                            std::thread::sleep(Duration::from_millis(100));
-                        }
-                        Err(error) => {
-                            failure = Some(format!("database write failed: {error}"));
-                            break 'outer;
-                        }
-                    }
+        let mut attempts = 0u32;
+        loop {
+            let written = match &message {
+                RecordingMessage::Samples(batch) => writer.insert_batch(batch),
+                RecordingMessage::Energy(measurements) => {
+                    writer.insert_energy(measurements).map(|()| 0)
+                }
+                RecordingMessage::Stop => break 'outer,
+            };
+            match written {
+                Ok(count) => {
+                    lock_status(&status).samples_written += count as u64;
+                    break;
+                }
+                Err(_error) if attempts < 2 => {
+                    attempts += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(error) => {
+                    failure = Some(format!("database write failed: {error}"));
+                    break 'outer;
                 }
             }
-            RecordingMessage::Stop => break,
         }
     }
 
@@ -3808,6 +3886,7 @@ impl Storage {
         measurements: &[crate::energy::Measurement],
     ) -> Result<usize, StorageError> {
         let mut inserted = 0;
+        let transaction = self.connection.unchecked_transaction()?;
         for measurement in measurements.iter().take(10_000) {
             let payload = measurement
                 .canonical_json()
@@ -3815,7 +3894,7 @@ impl Storage {
             let digest = measurement
                 .digest()
                 .map_err(|error| StorageError::InvalidEnergy(error.to_string()))?;
-            inserted += self.connection.execute(
+            inserted += transaction.execute(
                 "INSERT INTO energy_observations (
                      at_ms, domain_kind, domain_identity, measurement_kind, quality,
                      power_watts, energy_joules, interval_ms, source, interface,
@@ -3841,21 +3920,25 @@ impl Storage {
                 ],
             )?;
         }
+        transaction.commit()?;
         Ok(inserted)
     }
 
-    /// Bounded listing, newest first.
+    /// Bounded listing, newest first, optionally of one domain kind.
     pub fn energy_observations(
         &self,
+        kind: Option<crate::energy::DomainKind>,
         limit: u32,
     ) -> Result<Vec<EnergyObservationRow>, StorageError> {
         let limit = limit.clamp(1, 1_000);
         let mut statement = self.connection.prepare(
             "SELECT id, at_ms, domain_kind, domain_identity, measurement_kind,
                     quality, power_watts, energy_joules, source, digest
-             FROM energy_observations ORDER BY at_ms DESC, id DESC LIMIT ?1",
+             FROM energy_observations WHERE ?2 IS NULL OR domain_kind = ?2
+             ORDER BY at_ms DESC, id DESC LIMIT ?1",
         )?;
-        let rows = statement.query_map([limit], |row| {
+        let kind = kind.map(|kind| kind.slug());
+        let rows = statement.query_map(params![limit, kind], |row| {
             let kind: String = row.get(2)?;
             let identity: Option<String> = row.get(3)?;
             Ok(EnergyObservationRow {
@@ -3896,14 +3979,19 @@ impl Storage {
         }
     }
 
-    /// Keep only the newest `keep` energy observations.
-    pub fn prune_energy_observations(&self, keep: u32) -> Result<usize, StorageError> {
-        let keep = keep.clamp(1, 10_000);
+    /// Keep the newest `keep_per_domain` observations of every measurement
+    /// domain, so a busy domain cannot push out the history of a quiet one.
+    pub fn prune_energy_observations(&self, keep_per_domain: u32) -> Result<usize, StorageError> {
         Ok(self.connection.execute(
-            "DELETE FROM energy_observations WHERE id NOT IN (
-                 SELECT id FROM energy_observations ORDER BY at_ms DESC, id DESC LIMIT ?1
+            "DELETE FROM energy_observations WHERE id IN (
+                 SELECT id FROM (
+                     SELECT id, ROW_NUMBER() OVER (
+                         PARTITION BY domain_kind, domain_identity
+                         ORDER BY at_ms DESC, id DESC
+                     ) AS position FROM energy_observations
+                 ) WHERE position > ?1
              )",
-            [keep],
+            [keep_per_domain.max(1)],
         )?)
     }
 
@@ -5517,7 +5605,7 @@ mod tests {
         assert_eq!(storage.save_energy_measurements(&measurements).unwrap(), 2);
         // Identical documents are deduplicated.
         assert_eq!(storage.save_energy_measurements(&measurements).unwrap(), 0);
-        let rows = storage.energy_observations(10).unwrap();
+        let rows = storage.energy_observations(None, 10).unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.at_ms == 5_000));
         let loaded = storage
@@ -5527,7 +5615,95 @@ mod tests {
         assert_eq!(loaded.at_ms, 5_000);
         assert!(loaded.has_value());
         assert_eq!(storage.prune_energy_observations(1).unwrap(), 1);
-        assert_eq!(storage.energy_observations(10).unwrap().len(), 1);
+        assert_eq!(storage.energy_observations(None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_recording_stores_selected_energy_measurements_sparsely() {
+        use crate::energy::DomainKind;
+        use crate::model::snapshot::{BatterySample, PowerDomainSample};
+
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = |at_ms: u64| Snapshot {
+            sampled_at_ms: at_ms,
+            power_domains: vec![PowerDomainSample {
+                id: "intel-rapl:0".into(),
+                name: "package-0".into(),
+                availability: crate::model::availability::Availability::Available,
+                average_power_w: Some(10.0),
+                ..Default::default()
+            }],
+            batteries: vec![BatterySample {
+                name: "BAT0".into(),
+                status: "Discharging".into(),
+                power_w: Some(8.0),
+                energy_now_wh: Some(30.0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let record = |name: &str, selection: MetricSelection| {
+            let path = dir.path().join(name);
+            let session = RecordingSession::start_with_selection(
+                &path,
+                "energy",
+                1_000,
+                Duration::from_millis(500),
+                selection,
+            )
+            .unwrap();
+            let feed = session.feed();
+            for second in [0, 1, 59, 60] {
+                feed.submit_snapshot(&snapshot(1_000_000 + second * 1_000));
+            }
+            // A clock set back must not stop the measurements.
+            feed.submit_snapshot(&snapshot(1_000));
+            let status = session.stop();
+            assert_eq!(status.state, RecordingState::Completed, "{status:?}");
+            assert_eq!(status.batches_dropped, 0);
+            Storage::open_read_only(&path).unwrap()
+        };
+
+        let storage = record("all.sqlite3", MetricSelection::all());
+        let batteries = storage
+            .energy_observations(Some(DomainKind::Battery), 100)
+            .unwrap();
+        // Power and remaining energy at 0 s, 60 s and after the clock change.
+        assert_eq!(batteries.len(), 6);
+        assert!(batteries.iter().all(|row| row.domain == "battery:BAT0"));
+        assert_eq!(storage.energy_observations(None, 100).unwrap().len(), 9);
+
+        let storage = record(
+            "selected.sqlite3",
+            MetricSelection::from_metrics(["powercap.intel-rapl:0.power".to_string()]),
+        );
+        let rows = storage.energy_observations(None, 100).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.domain == "cpu_package"));
+    }
+
+    #[test]
+    fn energy_history_is_bounded_per_domain_and_follows_retention() {
+        use crate::energy::{Measurement, MeasurementDomain, MeasurementProvenance};
+
+        let mut storage = Storage::in_memory().unwrap();
+        let day = 86_400_000u64;
+        let at = |domain: MeasurementDomain, at_ms: u64| {
+            let provenance = MeasurementProvenance::new("test", "test", None);
+            Measurement::power(domain, Some(1.0), at_ms, provenance)
+        };
+        let mut measurements = vec![at(MeasurementDomain::battery("BAT0"), day)];
+        for index in 0..10 {
+            measurements.push(at(MeasurementDomain::cpu_package(), 5 * day + index));
+        }
+        storage.save_energy_measurements(&measurements).unwrap();
+        assert_eq!(storage.prune_energy_observations(4).unwrap(), 6);
+        let rows = storage.energy_observations(None, 100).unwrap();
+        assert_eq!(rows.len(), 5, "the quiet battery domain is kept");
+        assert_eq!(rows[0].at_ms, 5 * day + 9);
+
+        storage.apply_retention(2, 6 * day).unwrap();
+        assert_eq!(storage.energy_observations(None, 100).unwrap().len(), 4);
     }
 
     #[test]
@@ -5553,7 +5729,7 @@ mod tests {
         let sessions = storage.sessions().unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].sample_count, 1);
-        assert!(storage.energy_observations(10).unwrap().is_empty());
+        assert!(storage.energy_observations(None, 10).unwrap().is_empty());
     }
 
     #[test]
@@ -5571,7 +5747,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        let id = storage.energy_observations(1).unwrap()[0].id;
+        let id = storage.energy_observations(None, 1).unwrap()[0].id;
         assert!(matches!(
             storage.load_energy_measurement(id),
             Err(StorageError::InvalidEnergy(_))

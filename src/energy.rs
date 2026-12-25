@@ -753,6 +753,9 @@ pub fn cpu_power_measurements(
     measurements
 }
 
+/// Note on battery power that does not drain the battery.
+pub const NOT_DISCHARGING_NOTE: &str = "Battery is not discharging";
+
 /// Real read-only battery power and energy-state measurements.
 ///
 /// Remaining, full-charge and design energy are separate measurements on the
@@ -771,7 +774,13 @@ pub fn battery_measurements(
         );
         measurements.push(match battery.power_w {
             Some(power) => {
-                Measurement::power(domain.clone(), Some(power), at_ms, provenance.clone())
+                let measurement =
+                    Measurement::power(domain.clone(), Some(power), at_ms, provenance.clone());
+                if battery.status.eq_ignore_ascii_case("discharging") {
+                    measurement
+                } else {
+                    measurement.with_note(NOT_DISCHARGING_NOTE)
+                }
             }
             None => Measurement::power(domain.clone(), None, at_ms, provenance.clone())
                 .with_note("Battery power is not reported"),

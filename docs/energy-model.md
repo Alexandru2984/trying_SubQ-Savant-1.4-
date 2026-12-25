@@ -102,11 +102,16 @@ no total; an allowed component sum is explicitly **partial**.
 - `runtime_estimate` returns a conditional estimate only with reported
   remaining energy and at least five stable discharge-power samples. It refuses
   missing energy, too few samples or high variability, and states its
-  assumptions; it is never a guaranteed duration.
+  assumptions; it is never a guaranteed duration. Only the current discharge
+  counts: readings since external power was last connected, from at most the
+  last 30 minutes, added up over all batteries.
 
 ## Known limitations
 
-- No sensor is queried here; collectors and domains are wired in later phases.
+- Measurements are stored only while a history recording is running, once per
+  minute and only for devices whose power metric the recording includes. The
+  newest 5,000 per domain are kept, and applying history retention removes the
+  older ones too.
 - Platform-wide energy is often unavailable; component sums remain partial.
 - Counter wrap needs a documented maximum from the source.
 - Battery charge-to-energy conversion requires an observed voltage and is not

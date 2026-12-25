@@ -269,7 +269,7 @@ impl HardwareScopeApp {
                     }),
                 ));
             }
-            EnergyState::Idle | EnergyState::Failed(_) | EnergyState::Empty => {
+            _ => {
                 header = header.child(tagged_chip(
                     theme,
                     self.tr("energy.refresh"),
@@ -281,7 +281,6 @@ impl HardwareScopeApp {
                     }),
                 ));
             }
-            EnergyState::Ready => {}
         }
 
         let visible = self.energy.visible();

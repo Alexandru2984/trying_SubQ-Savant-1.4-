@@ -20,6 +20,8 @@ pub const FORMAT_VERSION: u32 = 1;
 pub const MAX_CAPACITY_POINTS: usize = 5_000;
 pub const MAX_CHARGE_WINDOWS: usize = 500;
 pub const MIN_RUNTIME_SAMPLES: usize = 5;
+/// Discharge power older than this says little about the current load.
+pub const RUNTIME_WINDOW_MS: u64 = 30 * 60 * 1000;
 pub const MAX_RUNTIME_VARIABILITY: f64 = 0.25;
 pub const SECONDS_PER_JOULE_WATT_HOUR: f64 = 3_600.0;
 
@@ -541,6 +543,42 @@ pub struct BatteryAnalyticsReport {
     pub generated_at_ms: u64,
 }
 
+/// Total remaining energy at the newest reading, and the total discharge power
+/// at every reading of the [`RUNTIME_WINDOW_MS`] before it.
+///
+/// Batteries of one machine share its load, so they are added up per reading.
+fn recent_discharge(measurements: &[Measurement]) -> (Option<f64>, Vec<f64>) {
+    let mut remaining: BTreeMap<u64, f64> = BTreeMap::new();
+    let mut power: BTreeMap<u64, f64> = BTreeMap::new();
+    for measurement in measurements
+        .iter()
+        .filter(|measurement| measurement.domain.kind == crate::energy::DomainKind::Battery)
+    {
+        let note = measurement.note.as_deref().unwrap_or_default();
+        if let Some(watts) = measurement.power_watts.filter(|value| value.is_finite()) {
+            let discharge = if note == crate::energy::NOT_DISCHARGING_NOTE {
+                0.0
+            } else {
+                watts
+            };
+            *power.entry(measurement.at_ms).or_default() += discharge;
+        } else if let Some(joules) = measurement.energy_joules
+            && note.contains("remaining")
+        {
+            *remaining.entry(measurement.at_ms).or_default() +=
+                joules / SECONDS_PER_JOULE_WATT_HOUR;
+        }
+    }
+    // Readings since the machine last had external power; none if it has it now.
+    let newest_ms = power.keys().next_back().copied().unwrap_or(0);
+    let discharge = power
+        .range(newest_ms.saturating_sub(RUNTIME_WINDOW_MS)..)
+        .rev()
+        .map_while(|(_, watts)| (*watts > 0.0).then_some(*watts))
+        .collect();
+    (remaining.into_values().next_back(), discharge)
+}
+
 /// Assemble capacity history, charge windows and a conditional runtime estimate
 /// from persisted measurements and observed battery samples.
 ///
@@ -553,17 +591,7 @@ pub fn battery_analytics(
 ) -> BatteryAnalyticsReport {
     let capacity = battery_capacity_history(measurements);
     let windows = charge_discharge_windows(samples, max_gap_ms);
-    let remaining_wh = capacity
-        .points
-        .iter()
-        .rev()
-        .find_map(|point| point.remaining_wh);
-    let discharge: Vec<f64> = measurements
-        .iter()
-        .filter(|measurement| measurement.domain.kind == crate::energy::DomainKind::Battery)
-        .filter_map(|measurement| measurement.power_watts)
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .collect();
+    let (remaining_wh, discharge) = recent_discharge(measurements);
     let runtime = runtime_estimate(remaining_wh, &discharge);
     let generated_at_ms = measurements
         .iter()
@@ -936,6 +964,48 @@ mod tests {
         assert_eq!(report.generated_at_ms, 30_000);
         // Two power observations are not enough for a runtime estimate.
         assert_eq!(report.runtime, Err(RuntimeRefusal::TooFewPowerSamples));
+    }
+
+    #[test]
+    fn runtime_uses_only_the_current_discharge() {
+        use crate::energy::battery_measurements;
+
+        let minute = 60_000u64;
+        let reading = |at_ms: u64, status: &str, watts: f64| {
+            let battery = |name: &str, power_w: f64, status: &str| BatterySample {
+                name: name.into(),
+                status: status.into(),
+                power_w: Some(power_w),
+                energy_now_wh: Some(20.0),
+                ..Default::default()
+            };
+            battery_measurements(
+                &[
+                    battery("BAT0", watts, status),
+                    battery("BAT1", 0.0, "Not charging"),
+                ],
+                at_ms,
+            )
+        };
+        let runtime = |readings: &[(u64, &str, f64)]| {
+            let measurements: Vec<Measurement> = readings
+                .iter()
+                .flat_map(|(at, status, watts)| reading(*at, status, *watts))
+                .collect();
+            battery_analytics(&measurements, &[], minute).runtime
+        };
+
+        // An old heavy discharge and a charge do not affect the estimate, and
+        // the idle second battery contributes its remaining energy.
+        let mut readings = vec![(0, "Discharging", 90.0), (100 * minute, "Charging", 60.0)];
+        readings.extend((101..=105).map(|at| (at * minute, "Discharging", 10.0)));
+        let estimate = runtime(&readings).unwrap();
+        assert_eq!(estimate.observations, 5);
+        assert!((estimate.minutes - 240.0).abs() < 1e-6, "{estimate:?}");
+
+        // Charging power is never presented as a discharge rate.
+        let charging: Vec<_> = (0..10).map(|at| (at * minute, "Charging", 60.0)).collect();
+        assert_eq!(runtime(&charging), Err(RuntimeRefusal::TooFewPowerSamples));
     }
 
     #[test]

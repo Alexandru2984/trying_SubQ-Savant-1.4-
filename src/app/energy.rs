@@ -163,7 +163,7 @@ pub fn load(
         return Err("cancelled".into());
     }
     storage
-        .energy_observations(MAX_ROWS)
+        .energy_observations(None, MAX_ROWS)
         .map_err(|error| error.to_string())
 }
 
