@@ -23,9 +23,9 @@ use super::identity::HostIdentity;
 use super::protocol::{
     AgentClockQuality, AgentStatus, BenchmarkJob, BenchmarkReport, ClientFrame, ClientMessage,
     CollectorHealth, ContainerObservation, EnrollRequest, ErrorCode, EventSeverity, Heartbeat,
-    HostEvent, HostInventory, HostRegistration, MetricSample, RequestAuth, ResponseBody,
-    ServerFrame, ServerResult, ServiceCheckObservation, ServiceObservation, TelemetryBatch,
-    decode_server, encode_client, now_ms, read_frame, write_frame,
+    HostEvent, HostInventory, HostRegistration, MAX_CLOCK_OFFSET_MS, MetricSample, RequestAuth,
+    ResponseBody, ServerFrame, ServerResult, ServiceCheckObservation, ServiceObservation,
+    TelemetryBatch, decode_server, encode_client, now_ms, read_frame, write_frame,
 };
 use super::service_health;
 use super::spool::{Spool, SpoolLimits};
@@ -824,8 +824,7 @@ impl Agent {
         let response = decode_server(&response)?;
         // The collector's timestamp is the reference for clock quality. This
         // estimate includes network delay; it is not an exact offset.
-        self.clock_offset_ms =
-            Some(response.server_time_ms.saturating_sub(frame.sent_at_ms) as i64);
+        self.clock_offset_ms = clock_offset(response.server_time_ms, frame.sent_at_ms);
         Ok(response)
     }
 
@@ -847,6 +846,14 @@ impl Agent {
             spool_bytes: stats.bytes,
         }
     }
+}
+
+/// Collector time minus agent time; negative when the agent clock is ahead.
+/// Offsets the protocol cannot carry are unknown rather than sent, because an
+/// invalid heartbeat would be rejected even after the clock is corrected.
+fn clock_offset(server_ms: u64, agent_ms: u64) -> Option<i64> {
+    let offset = i64::try_from(i128::from(server_ms) - i128::from(agent_ms)).ok()?;
+    (offset.unsigned_abs() <= MAX_CLOCK_OFFSET_MS).then_some(offset)
 }
 
 /// True when sending the same batch again cannot succeed.
@@ -1690,5 +1697,13 @@ mod tests {
             clock_quality: AgentClockQuality::Unknown,
             clock_offset_ms: None,
         }));
+    }
+
+    #[test]
+    fn clock_offset_is_signed_and_bounded() {
+        assert_eq!(clock_offset(5_000, 2_000), Some(3_000));
+        assert_eq!(clock_offset(2_000, 5_000), Some(-3_000));
+        assert_eq!(clock_offset(MAX_CLOCK_OFFSET_MS + 1, 0), None);
+        assert_eq!(clock_offset(0, u64::MAX), None);
     }
 }

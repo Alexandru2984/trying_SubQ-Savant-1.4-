@@ -44,6 +44,8 @@ pub const MAX_CAPABILITIES: usize = 256;
 pub const MAX_TAGS: usize = 32;
 /// Largest accepted timestamp (fits a signed 64-bit SQLite integer).
 pub const MAX_TIMESTAMP_MS: u64 = i64::MAX as u64;
+/// Largest clock offset a heartbeat may report: one day.
+pub const MAX_CLOCK_OFFSET_MS: u64 = 86_400_000;
 /// Default allowed clock difference for request authentication.
 pub const DEFAULT_CLOCK_SKEW_MS: u64 = 300_000;
 
@@ -863,7 +865,7 @@ impl Heartbeat {
             ));
         }
         if let Some(offset) = self.clock_offset_ms
-            && offset.unsigned_abs() > 86_400_000
+            && offset.unsigned_abs() > MAX_CLOCK_OFFSET_MS
         {
             return Err(invalid("clock_offset_ms", "must be within one day"));
         }
