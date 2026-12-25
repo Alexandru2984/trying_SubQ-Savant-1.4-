@@ -119,6 +119,7 @@ pub struct Agent {
     last_error: Option<String>,
     clock_quality: AgentClockQuality,
     clock_offset_ms: Option<i64>,
+    sent_inventory: Option<HostInventory>,
     pending_benchmark: Option<BenchmarkJob>,
     interrupted_benchmark: Option<super::benchmark_auth::InFlightBenchmark>,
     benchmark_cancel: Arc<AtomicBool>,
@@ -163,6 +164,7 @@ impl Agent {
             last_error: None,
             clock_quality: probe_clock_quality(),
             clock_offset_ms: None,
+            sent_inventory: None,
             pending_benchmark: None,
             interrupted_benchmark,
             benchmark_cancel: Arc::new(AtomicBool::new(false)),
@@ -519,7 +521,8 @@ impl Agent {
         if !due {
             return Ok(());
         }
-        self.send_heartbeat(self.identity.boot_id.clone())
+        self.send_heartbeat(self.identity.boot_id.clone())?;
+        self.send_inventory()
     }
 
     /// `boot_id` is empty for a one-off request that must not count as an
@@ -679,16 +682,12 @@ impl Agent {
         }
     }
 
-    /// Send the static inventory report.
-    pub fn send_inventory(&mut self) -> Result<(), AgentError> {
-        if self.credential.is_none() {
-            return Err(AgentError::NotEnrolled);
-        }
-        if self.slow.inventory.is_none() {
-            self.refresh_inventory();
-        }
-        let inventory = self.slow.inventory.clone().unwrap_or_default();
-        let message = HostInventory {
+    /// Send the static inventory report if it changed since the last one.
+    fn send_inventory(&mut self) -> Result<(), AgentError> {
+        let Some(inventory) = self.slow.inventory.as_ref() else {
+            return Ok(());
+        };
+        let report = HostInventory {
             host_id: self.identity.host_id.clone(),
             agent_instance_id: self.identity.instance_id.clone(),
             session_id: self.session_id.clone(),
@@ -716,14 +715,31 @@ impl Agent {
             network_interfaces: inventory
                 .network
                 .iter()
+                // Containers create and remove virtual interfaces all the
+                // time; those are not hardware changes.
+                .filter(|interface| !interface.virtual_interface)
                 .take(super::protocol::MAX_CAPABILITIES)
                 .map(|interface| interface.name.clone())
                 .collect(),
             capabilities: Vec::new(),
         };
-        let frame = self.authenticated_frame(ClientMessage::Inventory(message))?;
-        let _ = self.exchange(&frame)?;
-        Ok(())
+        let unchanged = self.sent_inventory.as_ref().is_some_and(|sent| {
+            HostInventory {
+                collected_at_ms: report.collected_at_ms,
+                ..sent.clone()
+            } == report
+        });
+        if unchanged {
+            return Ok(());
+        }
+        let frame = self.authenticated_frame(ClientMessage::Inventory(report.clone()))?;
+        match self.exchange(&frame)?.result {
+            ServerResult::Ok { .. } => {
+                self.sent_inventory = Some(report);
+                Ok(())
+            }
+            ServerResult::Error { code, message } => Err(AgentError::Rejected { code, message }),
+        }
     }
 
     /// Run until `stop` is set.

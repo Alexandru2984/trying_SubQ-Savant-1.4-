@@ -922,7 +922,10 @@ impl FleetStorage {
         });
         connection.execute(
             "INSERT INTO infrastructure_events (host_id, kind, severity, timestamp_ms, message, details_json)
-             VALUES (?1, 'inventory_report', 'info', ?2, 'Hardware inventory reported', ?3)",
+             SELECT ?1, 'inventory_report', 'info', ?2, 'Hardware inventory reported', ?3
+             WHERE ?3 IS NOT (SELECT details_json FROM infrastructure_events
+                              WHERE host_id = ?1 AND kind = 'inventory_report'
+                              ORDER BY id DESC LIMIT 1)",
             params![inventory.host_id, now as i64, details.to_string()],
         )?;
         Ok(())
@@ -1360,7 +1363,9 @@ impl FleetStorage {
         }
         removed += transaction.execute(
             "DELETE FROM infrastructure_events
-             WHERE kind = 'inventory_report' AND timestamp_ms < ?1",
+             WHERE kind = 'inventory_report' AND timestamp_ms < ?1
+               AND id NOT IN (SELECT MAX(id) FROM infrastructure_events
+                              WHERE kind = 'inventory_report' GROUP BY host_id)",
             params![cutoff],
         )?;
         removed += transaction.execute(
@@ -3100,6 +3105,52 @@ mod tests {
             add_host(&storage, HOST_A, "alpha");
             assert!(!heartbeat(&storage, "i_4", "boot-3"), "enrolled again");
         }
+    }
+
+    #[test]
+    fn inventory_is_stored_on_change_and_survives_retention() {
+        let storage = FleetStorage::in_memory().unwrap();
+        add_host(&storage, HOST_A, "alpha");
+        let mut inventory = HostInventory {
+            host_id: HOST_A.into(),
+            agent_instance_id: "i_1".into(),
+            session_id: "s_1".into(),
+            collected_at_ms: 1,
+            cpu_model: Some("cpu".into()),
+            cpu_cores: 4,
+            cpu_threads: 8,
+            memory_total_bytes: 1024,
+            os: None,
+            kernel: Some("6.0".into()),
+            architecture: "x86_64".into(),
+            virtualization: None,
+            gpu_names: Vec::new(),
+            disk_names: Vec::new(),
+            network_interfaces: Vec::new(),
+            capabilities: Vec::new(),
+        };
+        let reports = |storage: &FleetStorage| -> Vec<String> {
+            let connection = storage.connection();
+            let mut statement = connection
+                .prepare(
+                    "SELECT details_json FROM infrastructure_events
+                     WHERE kind = 'inventory_report' ORDER BY id",
+                )
+                .unwrap();
+            let rows = statement.query_map([], |row| row.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        storage.record_inventory(&inventory, 1_000).unwrap();
+        storage.record_inventory(&inventory, 2_000).unwrap();
+        assert_eq!(reports(&storage).len(), 1);
+        inventory.kernel = Some("6.1".into());
+        storage.record_inventory(&inventory, 3_000).unwrap();
+        assert_eq!(reports(&storage).len(), 2);
+
+        storage.delete_telemetry_before(10_000).unwrap();
+        let kept = reports(&storage);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].contains("6.1"));
     }
 
     #[test]

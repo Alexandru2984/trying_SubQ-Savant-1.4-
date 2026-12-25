@@ -156,6 +156,8 @@ fn agent_batch(agent: &Agent, id: &str, sequence: u64, cpu: f64, timestamp: u64)
 #[test]
 fn multi_host_enrollment_isolation_duplicates_revocation_and_restart() {
     let mut harness = Harness::start();
+    // Recent timestamps: the collector applies retention when it starts.
+    let now = hardwarescope::fleet::protocol::now_ms();
 
     // Two authorized agents and one that tries an invalid token.
     let mut agent_a = harness.load_agent("alpha");
@@ -178,10 +180,10 @@ fn multi_host_enrollment_isolation_duplicates_revocation_and_restart() {
 
     // Distinct telemetry stays separated per host.
     agent_a
-        .queue_batch(&agent_batch(&agent_a, "b_a1", 1, 11.0, 1_000))
+        .queue_batch(&agent_batch(&agent_a, "b_a1", 1, 11.0, now + 1_000))
         .unwrap();
     agent_b
-        .queue_batch(&agent_batch(&agent_b, "b_b1", 1, 22.0, 1_000))
+        .queue_batch(&agent_batch(&agent_b, "b_b1", 1, 22.0, now + 1_000))
         .unwrap();
     assert_eq!(agent_a.deliver_pending().unwrap().delivered, 1);
     assert_eq!(agent_b.deliver_pending().unwrap().delivered, 1);
@@ -213,7 +215,7 @@ fn multi_host_enrollment_isolation_duplicates_revocation_and_restart() {
 
     // Re-submitting an acknowledged batch is answered as a duplicate and
     // does not double-count samples.
-    let replay = agent_batch(&agent_a, "b_a1", 1, 11.0, 1_000);
+    let replay = agent_batch(&agent_a, "b_a1", 1, 11.0, now + 1_000);
     agent_a.queue_batch(&replay).unwrap();
     let report = agent_a.deliver_pending().unwrap();
     assert_eq!(report.duplicates, 1);
@@ -238,7 +240,7 @@ fn multi_host_enrollment_isolation_duplicates_revocation_and_restart() {
             .unwrap()
     );
     agent_a
-        .queue_batch(&agent_batch(&agent_a, "b_a2", 2, 12.0, 2_000))
+        .queue_batch(&agent_batch(&agent_a, "b_a2", 2, 12.0, now + 2_000))
         .unwrap();
     let report = agent_a.deliver_pending().unwrap();
     assert!(
@@ -257,7 +259,7 @@ fn multi_host_enrollment_isolation_duplicates_revocation_and_restart() {
     );
     // The other host is unaffected.
     agent_b
-        .queue_batch(&agent_batch(&agent_b, "b_b2", 2, 23.0, 2_000))
+        .queue_batch(&agent_batch(&agent_b, "b_b2", 2, 23.0, now + 2_000))
         .unwrap();
     assert_eq!(agent_b.deliver_pending().unwrap().delivered, 1);
 
@@ -266,7 +268,13 @@ fn multi_host_enrollment_isolation_duplicates_revocation_and_restart() {
     let mut agent_b_restarted = harness.load_agent("beta");
     assert!(harness.storage.host(agent_b.host_id()).unwrap().is_some());
     agent_b_restarted
-        .queue_batch(&agent_batch(&agent_b_restarted, "b_b3", 3, 24.0, 3_000))
+        .queue_batch(&agent_batch(
+            &agent_b_restarted,
+            "b_b3",
+            3,
+            24.0,
+            now + 3_000,
+        ))
         .unwrap();
     assert_eq!(agent_b_restarted.deliver_pending().unwrap().delivered, 1);
 
@@ -280,7 +288,7 @@ fn multi_host_enrollment_isolation_duplicates_revocation_and_restart() {
                 &format!("b_off_{index}"),
                 100 + index,
                 30.0,
-                4_000 + index,
+                now + 4_000 + index,
             ))
             .unwrap();
     }
@@ -445,6 +453,37 @@ fn corrupt_spool_batch_is_quarantined_and_later_batches_deliver() {
         "the corrupt file must be retained for inspection"
     );
     assert!(!spool_directory.join("batch-b_corrupt.json").exists());
+}
+
+#[test]
+fn a_running_agent_reports_its_inventory_once_per_change() {
+    let harness = Harness::start();
+    let mut agent = harness.load_agent("alpha");
+    agent.enroll(&harness.token()).unwrap();
+    let reports = || {
+        rusqlite::Connection::open(harness.collector_directory.join("fleet.db"))
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM infrastructure_events WHERE kind = 'inventory_report'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    agent.maybe_heartbeat().unwrap();
+    assert_eq!(reports(), 1);
+    // The same hardware after an agent restart is not a new event, and a
+    // restart or a one-off benchmark poll is not a cloned host.
+    let mut restarted = harness.load_agent("alpha");
+    restarted.collect_batch();
+    restarted.maybe_heartbeat().unwrap();
+    harness
+        .load_agent("alpha")
+        .fetch_pending_benchmark()
+        .unwrap();
+    assert_eq!(reports(), 1);
+    let host = harness.storage.host(agent.host_id()).unwrap().unwrap();
+    assert!(!host.identity_conflict);
 }
 
 /// Send `count` raw frames, reconnecting as often as the collector requires,

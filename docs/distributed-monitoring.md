@@ -68,6 +68,8 @@ connects back to them.
   identity conflict when an agent instance sends heartbeats again after
   another instance took over. Agent restarts and reboots are not conflicts.
   This is a detection aid, not perfect clone prevention; see the threat model.
+* A running agent reports its hardware inventory when it starts and when it
+  changes; the collector stores a new entry only for an actual change.
 
 Host states are explicit: registered, authenticated/active, temporarily
 disconnected, unreachable, unknown, disabled and revoked. "Unreachable" means
