@@ -408,19 +408,22 @@ pub fn flatten_snapshot(snapshot: &Snapshot, timestamp_ms: u64) -> Vec<Metric> {
                 gpu.vram_used_bytes.map(|value| value as f64),
             ),
         ] {
-            push(
-                &mut metrics,
-                Metric::new(
-                    format!("gpu.{}.{}", gpu.id, suffix),
-                    format!("GPU {label}"),
-                    unit,
-                    MetricKind::VendorReported,
-                    &gpu.source,
-                    value,
-                    timestamp_ms,
-                )
-                .with_device(gpu.id.clone()),
+            let mut metric = Metric::new(
+                format!("gpu.{}.{}", gpu.id, suffix),
+                format!("GPU {label}"),
+                unit,
+                MetricKind::VendorReported,
+                &gpu.source,
+                value,
+                timestamp_ms,
             );
+            // A suspended adapter supports these readings; it is only asleep.
+            if value.is_none()
+                && gpu.engine_utilization.availability == Availability::TemporarilyUnavailable
+            {
+                metric.availability = Availability::TemporarilyUnavailable;
+            }
+            push(&mut metrics, metric.with_device(gpu.id.clone()));
         }
         for (suffix, label, value) in [
             (
@@ -696,6 +699,29 @@ mod tests {
         CpuSample, DiskSample, GpuSample, MemoryErrorSample, MemorySample, NetworkSample,
         SensorCategory, SensorReading,
     };
+
+    #[test]
+    fn a_suspended_gpu_is_temporarily_unavailable_not_unsupported() {
+        let snapshot = Snapshot {
+            gpu_fresh: true,
+            gpus: vec![crate::model::snapshot::GpuSample {
+                id: "pci:0000:01:00.0".into(),
+                engine_utilization: crate::model::snapshot::GpuEngineUtilization::unavailable(
+                    Availability::TemporarilyUnavailable,
+                    "nvml",
+                ),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let metrics = flatten_snapshot(&snapshot, 1);
+        let power = metrics
+            .iter()
+            .find(|metric| metric.id == "gpu.pci:0000:01:00.0.power")
+            .unwrap();
+        assert_eq!(power.value, None);
+        assert_eq!(power.availability, Availability::TemporarilyUnavailable);
+    }
 
     #[test]
     fn flattening_keeps_unavailable_distinct_from_zero() {
