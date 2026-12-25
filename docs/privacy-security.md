@@ -27,15 +27,15 @@ Reports redact by default:
 
 | Category | Handling |
 | --- | --- |
-| Personal paths (`/home/...`, `/root/...`, removable media, temporary paths) | Replaced with `<redacted-path>` |
-| IPv4/MAC-shaped tokens in free text | Replaced with `<redacted>` |
+| Personal paths (`/home/...`, `/root/...`, removable media, temporary paths), also inside a sentence | Replaced with `<redacted-path>` |
+| IPv4, IPv6 and MAC addresses in free text | Replaced with `<redacted>` |
 | Serial numbers, GPU UUIDs, machine IDs, hostnames, usernames | Never collected |
 | Command lines | Never collected |
 | Metric source paths | Omitted when redaction is enabled |
 
 The user may explicitly disable redaction, in which case the report is their responsibility.
 
-Evidence bundles use the same path and IPv4/MAC redaction by default. Their
+Evidence bundles use the same path and address redaction by default. Their
 manifest records whether redaction was applied and whether the inventory
 section was dropped. Imported free-form text remains untrusted data.
 
@@ -83,7 +83,7 @@ section was dropped. Imported free-form text remains untrusted data.
   manual, timeout-bounded and never run self-tests or administrative commands.
 - Exactly one process owns a profile through an advisory lock; a second instance opens the
   database read-only and cannot alter a live recording, settings or benchmark history.
-- Exports are streamed to a task-owned staging file and published with a no-clobber hard link;
+- Exports are streamed to a task-owned staging file and published with a rename that never replaces a file;
   cancelled or failed exports leave no final file.
 
 ## Threat model and defensive measures

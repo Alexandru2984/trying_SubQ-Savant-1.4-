@@ -165,8 +165,12 @@ pub fn csv_safe(field: &str) -> String {
     }
 }
 
-/// Hide personal filesystem paths.
-pub fn redact_path(path: &str) -> String {
+/// Hide personal filesystem paths, also inside a sentence.
+///
+/// A text that is itself a path is hidden completely. Inside a sentence the
+/// path ends at the first space, quote, bracket, comma or semicolon.
+pub fn redact_path(text: &str) -> String {
+    const REDACTED: &str = "<redacted-path>";
     const PERSONAL_PREFIXES: [&str; 6] = [
         "/home/",
         "/root/",
@@ -175,40 +179,88 @@ pub fn redact_path(path: &str) -> String {
         "/tmp/",
         "/var/tmp/",
     ];
-    if PERSONAL_PREFIXES
-        .iter()
-        .any(|prefix| path.starts_with(prefix))
-        || path == "/home"
-    {
-        "<redacted-path>".to_string()
-    } else {
-        path.to_string()
+    let is_personal = |text: &str| {
+        PERSONAL_PREFIXES
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+    };
+    if text == "/home" || is_personal(text) {
+        return REDACTED.to_string();
     }
+    let mut output = String::with_capacity(text.len());
+    let mut previous = None;
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        // `/srv/home/x` and `file.d/tmp/x` are not personal paths.
+        let continues_a_path = previous.is_some_and(|previous: char| {
+            previous.is_alphanumeric() || matches!(previous, '/' | '.' | '_' | '-' | '~')
+        });
+        if character == '/' && !continues_a_path && is_personal(rest) {
+            output.push_str(REDACTED);
+            let end = rest
+                .find(|c: char| c.is_whitespace() || "\"'`<>()[]{},;".contains(c))
+                .unwrap_or(rest.len());
+            rest = &rest[end..];
+            previous = Some('>');
+        } else {
+            output.push(character);
+            rest = &rest[character.len_utf8()..];
+            previous = Some(character);
+        }
+    }
+    output
 }
 
-/// Redact values that look like IPv4 addresses or MAC addresses. HardwareScope
-/// does not collect them, but defense in depth protects free-form device text.
+/// Redact values that look like IP or MAC addresses. HardwareScope does not
+/// collect them, but defense in depth protects free-form device text.
 pub fn redact_identifiers(text: &str) -> String {
-    text.split_whitespace()
-        .map(|token| {
-            let cleaned =
-                token.trim_matches(|c: char| !c.is_ascii_hexdigit() && c != '.' && c != ':');
-            let looks_like_mac = cleaned.matches(':').count() == 5
-                && cleaned
-                    .split(':')
-                    .all(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_hexdigit()));
-            let looks_like_ipv4 = cleaned.split('.').count() == 4
-                && cleaned.split('.').all(|part| {
-                    !part.is_empty() && part.len() <= 3 && part.chars().all(|c| c.is_ascii_digit())
-                });
-            if looks_like_mac || looks_like_ipv4 {
-                "<redacted>".to_string()
-            } else {
-                token.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let is_address_part = |c: char| c.is_ascii_hexdigit() || c == '.' || c == ':';
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let start = rest.find(is_address_part).unwrap_or(rest.len());
+        output.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest
+            .find(|c: char| !is_address_part(c))
+            .unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        // `std::fs` contains the valid IPv6 address `d::f`.
+        let in_word = output.ends_with(char::is_alphanumeric)
+            || tail.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+        if contains_address(run) || (!in_word && is_ipv6(run)) {
+            output.push_str("<redacted>");
+        } else {
+            output.push_str(run);
+        }
+        rest = tail;
+    }
+    output
+}
+
+/// Whether `run`, made only of hexadecimal digits, dots and colons, holds a
+/// MAC or IPv4 address.
+fn contains_address(run: &str) -> bool {
+    let parts: Vec<&str> = run.split(':').collect();
+    let mac = parts
+        .windows(6)
+        .any(|window| window.iter().all(|part| part.len() == 2));
+    let ipv4 = parts.iter().any(|part| {
+        let part = part.trim_matches('.');
+        // A preceding word such as `address` may end in hexadecimal letters.
+        let digits = part.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        digits.split('.').count() == 4
+            && digits.split('.').all(|octet| {
+                (1..=3).contains(&octet.len()) && octet.chars().all(|c| c.is_ascii_digit())
+            })
+    });
+    mac || ipv4
+}
+
+fn is_ipv6(run: &str) -> bool {
+    run.trim_end_matches('.')
+        .parse::<std::net::Ipv6Addr>()
+        .is_ok_and(|address| !address.is_unspecified())
 }
 
 fn sanitize(text: &str, redact: bool) -> String {
@@ -932,6 +984,42 @@ mod tests {
         assert_eq!(redact_path("/home/alex/secret"), "<redacted-path>");
         assert_eq!(redact_path("/media/usb/private"), "<redacted-path>");
         assert_eq!(redact_path("/sys/class/hwmon"), "/sys/class/hwmon");
+    }
+
+    #[test]
+    fn personal_paths_inside_text_are_redacted() {
+        assert_eq!(
+            redact_path("cannot open '/home/alex/a.db': denied, see /media/alex/log (full)"),
+            "cannot open '<redacted-path>': denied, see <redacted-path> (full)"
+        );
+        assert_eq!(
+            redact_path("path=/root/key; ok"),
+            "path=<redacted-path>; ok"
+        );
+        for unchanged in ["/srv/home/data", "see /usr/lib/tmp/x", "și /var/log", ""] {
+            assert_eq!(redact_path(unchanged), unchanged);
+        }
+    }
+
+    #[test]
+    fn addresses_are_redacted_in_every_position() {
+        for (text, expected) in [
+            ("http://192.168.1.10:8080/x", "http://<redacted>/x"),
+            ("ip=10.0.0.7/24.", "ip=<redacted>/24."),
+            ("mac=AA:bb:cc:dd:ee:0f", "mac=<redacted>"),
+            ("from fe80::1ff:fe23:4567:890a%eth0", "from <redacted>%eth0"),
+            ("[2001:db8::1]:443", "[<redacted>]:443"),
+        ] {
+            assert_eq!(redact_identifiers(text), expected);
+        }
+        for unchanged in [
+            "gpu.pci:0000:01:00.0.power",
+            "kernel 7.0.0-48  at 12:34:56",
+            "deadbeef 1:2",
+            "std::fs::read",
+        ] {
+            assert_eq!(redact_identifiers(unchanged), unchanged);
+        }
     }
 
     #[test]

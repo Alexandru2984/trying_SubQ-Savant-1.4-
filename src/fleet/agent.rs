@@ -1347,14 +1347,13 @@ pub fn samples_from_snapshot(
     samples
 }
 
+/// Keep operational mount points and hide the user name in personal ones.
 fn redact_mount(mount: &str) -> String {
-    // Keep operational mount points, redact user-home paths.
-    if let Some(rest) = mount.strip_prefix("/home/") {
-        let remainder = rest.split_once('/').map(|(_, tail)| tail).unwrap_or("");
-        if remainder.is_empty() {
-            return "/home/<redacted>".into();
+    for parent in ["/home/", "/run/media/", "/media/"] {
+        if let Some(rest) = mount.strip_prefix(parent) {
+            let tail = rest.find('/').map_or("", |index| &rest[index..]);
+            return format!("{parent}<redacted>{}", tail.trim_end_matches('/'));
         }
-        return format!("/home/<redacted>/{remainder}");
     }
     if mount.starts_with("/root/") {
         return mount.replacen("/root", "/root/<redacted>", 1);
@@ -1587,6 +1586,11 @@ mod tests {
             redact_mount("/home/alice/projects"),
             "/home/<redacted>/projects"
         );
+        assert_eq!(
+            redact_mount("/run/media/alice/USB"),
+            "/run/media/<redacted>/USB"
+        );
+        assert_eq!(redact_mount("/media/alice"), "/media/<redacted>");
         assert_eq!(redact_mount("/var/lib"), "/var/lib");
     }
 
