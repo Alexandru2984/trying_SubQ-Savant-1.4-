@@ -659,29 +659,47 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
             if heartbeat.host_id != host_id {
                 return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
             }
-            if !heartbeat.boot_id.is_empty() {
-                let _ = state.storage.note_agent_instance(
-                    &host_id,
-                    &heartbeat.agent_instance_id,
-                    &heartbeat.boot_id,
+            let stored = if heartbeat.boot_id.is_empty() {
+                Ok(())
+            } else {
+                state
+                    .storage
+                    .note_agent_instance(&host_id, &heartbeat.agent_instance_id, &heartbeat.boot_id)
+                    .map(|_| ())
+            }
+            .and_then(|()| {
+                state
+                    .storage
+                    .record_heartbeat(
+                        &host_id,
+                        &heartbeat.agent_instance_id,
+                        &heartbeat.session_id,
+                        heartbeat.sent_at_ms,
+                        now,
+                        heartbeat.spool_batches,
+                        heartbeat.spool_bytes,
+                        heartbeat.dropped_batches,
+                    )
+                    .map(|_| ())
+            })
+            .and_then(|()| {
+                state
+                    .storage
+                    .record_clock_quality(
+                        &host_id,
+                        heartbeat.clock_quality,
+                        heartbeat.clock_offset_ms,
+                        now,
+                    )
+                    .map(|_| ())
+            });
+            if stored.is_err() {
+                return error_frame(
+                    &request_id,
+                    ErrorCode::Internal,
+                    "heartbeat could not be stored",
                 );
             }
-            let _ = state.storage.record_heartbeat(
-                &host_id,
-                &heartbeat.agent_instance_id,
-                &heartbeat.session_id,
-                heartbeat.sent_at_ms,
-                now,
-                heartbeat.spool_batches,
-                heartbeat.spool_bytes,
-                heartbeat.dropped_batches,
-            );
-            let _ = state.storage.record_clock_quality(
-                &host_id,
-                heartbeat.clock_quality,
-                heartbeat.clock_offset_ms,
-                now,
-            );
             ok_frame(
                 &request_id,
                 ResponseBody::Pong {
@@ -697,7 +715,13 @@ fn handle_frame(state: &Arc<CollectorState>, frame: ClientFrame, peer: SocketAdd
             if status.host_id != host_id {
                 return error_frame(&request_id, ErrorCode::Forbidden, "host mismatch");
             }
-            let _ = state.storage.record_agent_status(&status, now);
+            if state.storage.record_agent_status(&status, now).is_err() {
+                return error_frame(
+                    &request_id,
+                    ErrorCode::Internal,
+                    "agent status could not be stored",
+                );
+            }
             ok_frame(
                 &request_id,
                 ResponseBody::Accepted {
