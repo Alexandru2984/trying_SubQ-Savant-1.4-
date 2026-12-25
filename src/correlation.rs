@@ -114,7 +114,10 @@ pub fn correlate(snapshot: &Snapshot) -> Vec<CorrelationObservation> {
             headline_key: "correlation.cpu_thermal_throttle",
             evidence: vec![
                 ("CPU".to_string(), percent(usage)),
-                ("CPU temperature".to_string(), percent(temperature)),
+                (
+                    "CPU temperature".to_string(),
+                    crate::model::Unit::Celsius.format(temperature),
+                ),
                 ("Throttle delta".to_string(), throttle_delta.to_string()),
             ],
             explanation_key: "correlation.explain.cpu_thermal",
@@ -334,6 +337,27 @@ mod tests {
                 .iter()
                 .any(|o| o.id == "correlation.cpu_thermal_throttle")
         );
+    }
+
+    #[test]
+    fn thermal_evidence_is_in_degrees() {
+        let snapshot = Snapshot {
+            cpu: CpuSample {
+                total_usage_percent: Some(99.0),
+                ..Default::default()
+            },
+            sensors: vec![temperature(Some(95.0))],
+            throttling: ThrottleSample {
+                availability: Availability::Available,
+                package_delta: Some(1),
+                ..ThrottleSample::default()
+            },
+            ..Snapshot::default()
+        };
+        let observations = correlate(&snapshot);
+        let evidence = &observations[0].evidence;
+        assert_eq!(evidence[0].1, "99.0 %");
+        assert_eq!(evidence[1].1, "95.0 °C");
     }
 
     #[test]

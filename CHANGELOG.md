@@ -53,6 +53,7 @@ Development on `development/1.2.0`, created from the verified
   agent. Up to 16 requests now run side by side, within a time limit.
 - Timeline entries and the names of the initial workspaces follow the language.
 - Correlations were shown as internal text keys instead of a description.
+- The CPU temperature in a thermal correlation was shown as a percentage.
 - Interface text that bypassed localization or had no translation. Names of
   built-in workspaces, timeline entries and exported documents stay in English.
 - A metric without a value is never marked as available.
