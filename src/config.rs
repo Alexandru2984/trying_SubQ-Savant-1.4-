@@ -310,6 +310,19 @@ impl WorkspaceProfile {
     }
 }
 
+/// Translation key of an initial workspace template that was not renamed.
+pub fn workspace_template_key(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "General monitoring" => "workspace.template.general",
+        "CPU diagnostics" => "workspace.template.cpu",
+        "GPU monitoring" => "workspace.template.gpu",
+        "Storage monitoring" => "workspace.template.storage",
+        "Power efficiency" => "workspace.template.power",
+        "Benchmark observation" => "workspace.template.benchmark",
+        _ => return None,
+    })
+}
+
 /// Initial workspace templates. They reference only implemented metrics.
 pub fn default_workspaces(settings: &Settings) -> Vec<WorkspaceProfile> {
     use DashboardCard::*;
@@ -707,6 +720,15 @@ pub fn profile_lock_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_initial_workspace_has_a_translated_name() {
+        for workspace in default_workspaces(&Settings::default()) {
+            let key = workspace_template_key(&workspace.name).expect(&workspace.name);
+            assert_eq!(crate::i18n::t(Language::English, key), workspace.name);
+        }
+        assert_eq!(workspace_template_key("My workspace"), None);
+    }
 
     #[test]
     fn defaults_are_safe() {

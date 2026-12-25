@@ -914,15 +914,16 @@ impl HardwareScopeApp {
                 at_ms: hardwarescope::model::unix_millis(),
                 kind: hardwarescope::analytics::EventKind::Benchmark,
                 text: format!(
-                    "Benchmark {} {}",
+                    "{} {} {}",
+                    self.tr("timeline.benchmark"),
                     result.workload.as_str(),
-                    if result.cancelled {
-                        "cancelled"
+                    self.tr(if result.cancelled {
+                        "timeline.benchmark.cancelled"
                     } else if result.error.is_some() {
-                        "failed"
+                        "timeline.benchmark.failed"
                     } else {
-                        "completed"
-                    }
+                        "timeline.benchmark.completed"
+                    })
                 ),
                 metric: result.adapter.clone(),
             });
@@ -2332,10 +2333,11 @@ impl HardwareScopeApp {
                             at_ms: event.detected_at_ms,
                             kind: hardwarescope::analytics::EventKind::Anomaly,
                             text: format!(
-                                "{} {} ({}x threshold)",
+                                "{} {} ({:.1}{})",
                                 event.metric,
                                 event.method.label(),
-                                event.score
+                                event.score,
+                                self.tr("timeline.anomaly.threshold")
                             ),
                             metric: Some(event.id.clone()),
                         });
@@ -2347,7 +2349,11 @@ impl HardwareScopeApp {
                         self.timeline.push(hardwarescope::analytics::TimelineEvent {
                             at_ms: recovery.at_ms,
                             kind: hardwarescope::analytics::EventKind::Anomaly,
-                            text: format!("{} recovered", recovery.event_id),
+                            text: format!(
+                                "{} {}",
+                                recovery.event_id,
+                                self.tr("timeline.anomaly.recovered")
+                            ),
                             metric: Some(recovery.event_id),
                         });
                     }
@@ -2361,7 +2367,8 @@ impl HardwareScopeApp {
                                 at_ms: recovery.at_ms,
                                 kind: hardwarescope::analytics::EventKind::Anomaly,
                                 text: format!(
-                                    "{metric_id} baseline reset ({reason:?}) after {}",
+                                    "{metric_id} {} ({reason:?}) · {}",
+                                    self.tr("timeline.anomaly.reset"),
                                     recovery.event_id
                                 ),
                                 metric: Some(recovery.event_id),
@@ -2407,7 +2414,7 @@ impl HardwareScopeApp {
             self.timeline.push(hardwarescope::analytics::TimelineEvent {
                 at_ms: timestamp,
                 kind: hardwarescope::analytics::EventKind::Alert,
-                text: format!("{} {:.1}", event.metric.label_key(), event.value),
+                text: format!("{} {:.1}", self.tr(event.metric.label_key()), event.value),
                 metric: Some(event.rule_id.clone()),
             });
             self.ingest_incident_event(hardwarescope::incident::IncidentEvent::from_alert(event));
@@ -2432,7 +2439,11 @@ impl HardwareScopeApp {
             self.timeline.push(hardwarescope::analytics::TimelineEvent {
                 at_ms: timestamp,
                 kind: hardwarescope::analytics::EventKind::Diagnostic,
-                text: format!("{} ({})", update.rule_id, update.availability.label_key()),
+                text: format!(
+                    "{} ({})",
+                    self.tr_dynamic(update.title_key),
+                    self.tr(update.availability.label_key())
+                ),
                 metric: Some(update.title_key.to_string()),
             });
             self.ingest_incident_event(hardwarescope::incident::IncidentEvent::from_diagnostic(
@@ -2453,7 +2464,7 @@ impl HardwareScopeApp {
                     kind: hardwarescope::analytics::EventKind::Correlation,
                     text: format!(
                         "{} [{}]",
-                        observation.headline_key,
+                        self.tr_dynamic(observation.headline_key),
                         observation
                             .domains
                             .iter()
@@ -2629,6 +2640,13 @@ impl HardwareScopeApp {
         t(self.settings.language, key)
     }
 
+    /// Name of a workspace. The initial templates are translated until the user
+    /// renames them.
+    pub(crate) fn workspace_label(&self, name: &str) -> String {
+        hardwarescope::config::workspace_template_key(name)
+            .map_or_else(|| name.to_string(), |key| self.tr(key).to_string())
+    }
+
     /// Translate a persisted/imported runtime key, falling back to the key.
     pub(crate) fn tr_dynamic(&self, key: &str) -> String {
         hardwarescope::i18n::t_dynamic(self.settings.language, key)
@@ -2724,7 +2742,7 @@ impl HardwareScopeApp {
             .settings
             .workspaces
             .get(self.settings.active_workspace)
-            .map(|workspace| workspace.name.clone())
+            .map(|workspace| self.workspace_label(&workspace.name))
             .unwrap_or_default();
         self.view.workspace_rename = Some((
             self.settings.active_workspace,
@@ -2737,6 +2755,15 @@ impl HardwareScopeApp {
             return;
         };
         let name = input.text;
+        let shown = self
+            .settings
+            .workspaces
+            .get(index)
+            .map(|workspace| self.workspace_label(&workspace.name));
+        if shown.as_deref() == Some(name.trim()) {
+            // Unchanged: an initial template keeps following the language.
+            return;
+        }
         if let Some(workspace) = self.settings.workspaces.get_mut(index) {
             let trimmed = name.trim();
             workspace.name = if trimmed.is_empty() {
@@ -2795,7 +2822,11 @@ impl HardwareScopeApp {
         });
         for (index, workspace) in self.settings.workspaces.iter().take(8).enumerate() {
             commands.push(PaletteCommand {
-                label: format!("Workspace: {}", workspace.name),
+                label: format!(
+                    "{}: {}",
+                    self.tr("workspace.label"),
+                    self.workspace_label(&workspace.name)
+                ),
                 action: PaletteAction::SelectWorkspace(index),
             });
         }
@@ -3670,7 +3701,7 @@ impl HardwareScopeApp {
                     self.timeline.push(hardwarescope::analytics::TimelineEvent {
                         at_ms: hardwarescope::model::unix_millis(),
                         kind: hardwarescope::analytics::EventKind::Recording,
-                        text: format!("Recording started: {name}"),
+                        text: format!("{}: {name}", self.tr("history.recording_started")),
                         metric: None,
                     });
                     self.status_message = self.tr("history.recording_started").to_string();

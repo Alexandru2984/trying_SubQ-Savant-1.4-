@@ -130,7 +130,7 @@ impl HardwareScopeApp {
                 for (index, workspace) in self.settings.workspaces.iter().take(8).enumerate() {
                     row = row.child(tagged_chip(
                         theme,
-                        workspace.name.clone(),
+                        self.workspace_label(&workspace.name),
                         format!("ws-{index}"),
                         self.settings.active_workspace == index,
                         cx.listener(move |app, _, _, cx| {

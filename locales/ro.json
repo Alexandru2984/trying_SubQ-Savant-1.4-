@@ -1233,5 +1233,19 @@
   "word.throttle": "limitare",
   "word.total": "total",
   "word.trend": "tendință",
-  "word.values": "valori"
+  "word.values": "valori",
+  "timeline.benchmark.completed": "finalizat",
+  "timeline.benchmark.cancelled": "anulat",
+  "timeline.benchmark.failed": "eșuat",
+  "timeline.benchmark": "Benchmark",
+  "timeline.anomaly.threshold": "x prag",
+  "timeline.anomaly.recovered": "revenit la normal",
+  "timeline.anomaly.reset": "referință resetată",
+  "workspace.label": "Spațiu de lucru",
+  "workspace.template.general": "Monitorizare generală",
+  "workspace.template.cpu": "Diagnostic CPU",
+  "workspace.template.gpu": "Monitorizare GPU",
+  "workspace.template.storage": "Monitorizare stocare",
+  "workspace.template.power": "Eficiență energetică",
+  "workspace.template.benchmark": "Observare benchmark"
 }

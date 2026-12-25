@@ -1233,5 +1233,19 @@
   "word.throttle": "throttle",
   "word.total": "total",
   "word.trend": "trend",
-  "word.values": "values"
+  "word.values": "values",
+  "timeline.benchmark.completed": "completed",
+  "timeline.benchmark.cancelled": "cancelled",
+  "timeline.benchmark.failed": "failed",
+  "timeline.benchmark": "Benchmark",
+  "timeline.anomaly.threshold": "x threshold",
+  "timeline.anomaly.recovered": "recovered",
+  "timeline.anomaly.reset": "baseline reset",
+  "workspace.label": "Workspace",
+  "workspace.template.general": "General monitoring",
+  "workspace.template.cpu": "CPU diagnostics",
+  "workspace.template.gpu": "GPU monitoring",
+  "workspace.template.storage": "Storage monitoring",
+  "workspace.template.power": "Power efficiency",
+  "workspace.template.benchmark": "Benchmark observation"
 }
