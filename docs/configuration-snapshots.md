@@ -70,8 +70,8 @@ CREATE INDEX configuration_snapshots_time
 - Identical documents are deduplicated by their canonical SHA-256 digest.
 - Listing is bounded (1–100 rows).
 - Payloads are revalidated on load; a corrupt row is an explicit error.
-- `prune_configuration_snapshots(keep)` bounds derived history independently of
-  recordings.
+- The newest 1,000 snapshots are kept, independently of recordings; saving
+  another one removes the oldest.
 - The migration is additive and transactional; a v11 database keeps all
   recordings, incidents, benchmarks and firmware metadata.
 

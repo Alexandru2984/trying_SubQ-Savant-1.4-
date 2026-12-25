@@ -2660,6 +2660,10 @@ impl RecordingWriter {
 /// the recording writer. Together with the writer's own batch this bounds
 /// recording memory.
 pub const RECORDING_QUEUE_BATCHES: usize = 8;
+/// Configuration snapshots kept; the oldest are removed first.
+pub const MAX_CONFIGURATION_SNAPSHOTS: u32 = 1_000;
+/// Revisions kept for each behavioral profile; the oldest are removed first.
+pub const MAX_PROFILE_REVISIONS: u32 = 1_000;
 
 /// Lifecycle of a recording, as observed by the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -3482,6 +3486,18 @@ impl Storage {
             .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
         let payload = serde_json::to_string(hypothesis)
             .map_err(|error| StorageError::InvalidMetadata(error.to_string()))?;
+        let others: i64 = self.connection.query_row(
+            "SELECT COUNT(*) FROM hypotheses WHERE incident_id = ?1 AND id != ?2",
+            params![hypothesis.incident_id, hypothesis.id],
+            |row| row.get(0),
+        )?;
+        let limit = crate::hypothesis::MAX_HYPOTHESES_PER_INCIDENT;
+        if others >= limit as i64 {
+            return Err(StorageError::InvalidMetadata(format!(
+                "incident {} already has {limit} hypotheses",
+                hypothesis.incident_id
+            )));
+        }
         self.connection.execute(
             "INSERT INTO hypotheses
                 (id, incident_id, title, status, created_at_ms, updated_at_ms, link_count, payload_json)
@@ -3597,6 +3613,7 @@ impl Storage {
                 payload
             ],
         )?;
+        self.prune_configuration_snapshots(MAX_CONFIGURATION_SNAPSHOTS)?;
         Ok(self.connection.query_row(
             "SELECT id FROM configuration_snapshots WHERE digest = ?1",
             [digest],
@@ -3724,6 +3741,7 @@ impl Storage {
                 payload
             ],
         )?;
+        self.prune_behavioral_profile_revisions(MAX_PROFILE_REVISIONS)?;
         Ok(self.connection.query_row(
             "SELECT id FROM behavioral_profiles WHERE digest = ?1",
             [digest],
@@ -5804,6 +5822,67 @@ mod tests {
             )
             .unwrap();
         assert!(storage.campaigns(10).is_err());
+    }
+
+    #[test]
+    fn saving_a_configuration_snapshot_removes_the_oldest_over_the_limit() {
+        let storage = Storage::in_memory().unwrap();
+        storage
+            .connection
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO configuration_snapshots (
+                     observed_at_ms, app_version, format_version, digest,
+                     component_count, payload_json)
+                 SELECT i, 'test', 1, printf('%064d', i), 0, '{}' FROM n",
+                [MAX_CONFIGURATION_SNAPSHOTS],
+            )
+            .unwrap();
+        let mut snapshot = crate::configuration::ConfigurationSnapshot::from_inventory(
+            &crate::model::snapshot::Inventory::default(),
+            &crate::model::snapshot::Snapshot::default(),
+        );
+        snapshot.observed_at_ms = 1_000_000;
+        let id = storage.save_configuration_snapshot(&snapshot).unwrap();
+        assert!(storage.load_configuration_snapshot(id).unwrap().is_some());
+        let (count, oldest): (u32, u64) = storage
+            .connection
+            .query_row(
+                "SELECT COUNT(*), MIN(observed_at_ms) FROM configuration_snapshots",
+                [],
+                |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)),
+            )
+            .unwrap();
+        assert_eq!((count, oldest), (MAX_CONFIGURATION_SNAPSHOTS, 2));
+    }
+
+    #[test]
+    fn hypotheses_are_limited_per_incident() {
+        use crate::hypothesis::{FORMAT_VERSION, Hypothesis, HypothesisStatus};
+        let mut storage = Storage::in_memory().unwrap();
+        let mut hypothesis = Hypothesis {
+            format_version: FORMAT_VERSION,
+            id: String::new(),
+            incident_id: "inc_1".into(),
+            title: "title".into(),
+            statement: "statement".into(),
+            status: HypothesisStatus::Open,
+            author: "analyst".into(),
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+            links: Vec::new(),
+            notes: String::new(),
+        };
+        for index in 0..crate::hypothesis::MAX_HYPOTHESES_PER_INCIDENT {
+            hypothesis.id = format!("hyp_{index}");
+            storage.save_hypothesis(&hypothesis).unwrap();
+        }
+        // An existing hypothesis can still be updated, a new one is refused.
+        storage.save_hypothesis(&hypothesis).unwrap();
+        hypothesis.id = "hyp_extra".into();
+        assert!(storage.save_hypothesis(&hypothesis).is_err());
+        hypothesis.incident_id = "inc_2".into();
+        storage.save_hypothesis(&hypothesis).unwrap();
     }
 
     #[test]

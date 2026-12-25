@@ -84,11 +84,11 @@ CREATE TABLE behavioral_profiles (
 );
 ```
 
-- Every revision is kept until pruning, so historical baselines are inspectable.
+- The newest 1,000 revisions of every profile key are kept, so historical
+  baselines are inspectable; saving another one removes the oldest.
 - Identical documents are deduplicated by digest; a different document claiming
   the same key+revision is rejected, not silently overwritten.
 - Payloads are revalidated on load; a corrupt row is an explicit error.
-- `prune_behavioral_profile_revisions(keep_per_key)` bounds growth.
 - The v12 → v13 migration is additive and transactional.
 
 ## Category coverage

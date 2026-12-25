@@ -224,8 +224,10 @@ enum EnrollmentCommand {
         config: PathBuf,
         #[arg(long, default_value = "")]
         label: String,
-        #[arg(long, default_value_t = 900)]
-        ttl_seconds: u64,
+        /// Token lifetime, at most one day. Defaults to
+        /// `enrollment_token_ttl_ms` from the configuration, then 15 minutes.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86_400))]
+        ttl_seconds: Option<u64>,
     },
 }
 
@@ -622,16 +624,16 @@ fn run(arguments: Arguments) -> Result<(), String> {
             } => {
                 let loaded = load_config(&config)?;
                 let storage = open_storage(&loaded)?;
-                let token = create_enrollment_token(
-                    &storage,
-                    &label,
-                    ttl_seconds.saturating_mul(1000),
-                    now_ms(),
-                )
-                .map_err(|error| error.to_string())?;
+                let ttl_ms = ttl_seconds
+                    .map(|seconds| seconds * 1000)
+                    .or(loaded.enrollment_token_ttl_ms)
+                    .unwrap_or(900_000);
+                let token = create_enrollment_token(&storage, &label, ttl_ms, now_ms())
+                    .map_err(|error| error.to_string())?;
                 println!("{token}");
                 eprintln!(
-                    "single-use token; it expires in {ttl_seconds} seconds and is not stored in plaintext"
+                    "single-use token; it expires in {} seconds and is not stored in plaintext",
+                    ttl_ms / 1000
                 );
             }
         },

@@ -46,6 +46,16 @@ fn collector_cli_initializes_validates_and_administers() {
     assert!(ok);
     assert!(stdout.trim().starts_with("hs_enroll_"));
 
+    // Without an explicit lifetime the configured one is used.
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    settings["enrollment_token_ttl_ms"] = 120_000.into();
+    std::fs::write(&config, settings.to_string()).unwrap();
+    let create = ["enrollment", "create", "--config", config.to_str().unwrap()];
+    let (ok, _, stderr) = run(COLLECTOR, &create);
+    assert!(ok, "{stderr}");
+    assert!(stderr.contains("expires in 120 seconds"), "{stderr}");
+
     let (ok, stdout, _) = run(
         COLLECTOR,
         &[

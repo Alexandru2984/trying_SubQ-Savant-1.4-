@@ -405,6 +405,7 @@ pub struct CollectorConfig {
     pub availability_delayed_ms: u64,
     #[serde(default = "default_availability_offline")]
     pub availability_offline_ms: u64,
+    /// Lifetime of new enrollment tokens unless the command line sets one.
     #[serde(default)]
     pub enrollment_token_ttl_ms: Option<u64>,
     #[serde(default)]
@@ -592,10 +593,10 @@ impl CollectorConfig {
             ));
         }
         if let Some(ttl) = self.enrollment_token_ttl_ms
-            && (ttl == 0 || ttl > 24 * 60 * 60 * 1000)
+            && !(1_000..=24 * 60 * 60 * 1000).contains(&ttl)
         {
             return Err(ConfigError::Invalid(
-                "enrollment_token_ttl_ms must be 1 ms..=24 hours".into(),
+                "enrollment_token_ttl_ms must be 1 second..=24 hours".into(),
             ));
         }
         self.notifications
