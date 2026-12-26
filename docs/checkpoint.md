@@ -4,7 +4,8 @@
 
 HardwareScope **1.2.0-dev** on branch `development/1.2.0`, created from the
 verified `development/1.1.0` baseline (`2f2e89c`). After the audit below the
-branch was merged into `main` with a fast-forward. `1.2.0-dev` is a development
+branch was merged into `main` with a fast-forward to `2aa025e`; later commits
+are only on the development branch. `1.2.0-dev` is a development
 version, not a release.
 
 Previous milestone summary: 1.1.0-dev delivered configuration snapshots,
@@ -177,9 +178,13 @@ Open points:
 
 ## Next actionable step
 
-Phases H and I of `docs/milestone-1.2.0.md`: correlate energy and thermal
-measurements with stored incidents and evidence bundles, and repeat the
-performance and endurance measurements on the audited code.
+- Phase H of `docs/milestone-1.2.0.md`: summarize the energy capabilities of the
+  hosts in the fleet views.
+- Phase I: repeat the performance and endurance measurements on the audited code
+  and build the package.
+- Gate on `d6ddffb`: 1076 tests passed, 0 failed, 2 ignored; formatting, Clippy
+  (all targets, headless, `gpu-compute`) and rustdoc clean. The new incident
+  panel is covered by a GUI test, but was not inspected visually.
 
 ## CI
 
