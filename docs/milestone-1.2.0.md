@@ -15,7 +15,7 @@ Development branch: `development/1.2.0`.
 | F | Explainable energy/thermal diagnostics | Implemented (core) | Versioned rules with evidence, contradictions, missing evidence, confidence and limitations |
 | G | Native GPUI workspaces | Implemented (core) | Energy, Thermal Intelligence, Battery Analytics and Efficiency Comparison with interactive charts and bounded background queries |
 | H | Integration and evaluation | Implemented (core) | Existing profile/incident/benchmark/configuration/evidence/fleet/firmware integration; deterministic numerical dataset with measured errors and diagnostic metrics |
-| I | Performance, endurance and packaging | Pending | Measurements, endurance/fault tests, full gate, pushed development branch, CI status and 1.2.0-dev artifact |
+| I | Performance, endurance and packaging | Done on one machine; multi-day and multi-host runs pending | Measurements, endurance/fault tests, full gate, pushed development branch, CI status and 1.2.0-dev artifact |
 
 ## Baseline notes
 

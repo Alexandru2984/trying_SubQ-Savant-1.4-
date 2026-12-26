@@ -4,9 +4,8 @@
 
 HardwareScope **1.2.0-dev** on branch `development/1.2.0`, created from the
 verified `development/1.1.0` baseline (`2f2e89c`). After the audit below the
-branch was merged into `main` with a fast-forward to `2aa025e`; later commits
-are only on the development branch. `1.2.0-dev` is a development
-version, not a release.
+branch was merged into `main`, always with a fast-forward after a successful CI
+run. `1.2.0-dev` is a development version, not a release.
 
 Previous milestone summary: 1.1.0-dev delivered configuration snapshots,
 behavioral profiles, seven evidence-driven rules, longitudinal trends, a system
@@ -167,7 +166,7 @@ Full suite: `passed=975 failed=0 ignored=2`.
   NVIDIA GPU suspended after about 20 seconds; before the change it stayed
   awake for the whole run.
 - The desktop application was started on a virtual display with software
-  rendering. Only the Overview page was inspected visually.
+  rendering. During the audit only the Overview page was inspected visually.
 - Not verified on hardware: Intel throttle counters, removable FAT and exFAT
   media, a fleet of several physical hosts.
 
@@ -179,11 +178,16 @@ Open points:
 
 ## Next actionable step
 
-- Phase I of `docs/milestone-1.2.0.md`: repeat the performance and endurance measurements on the audited code
-  and build the package.
-- Gate on `d6ddffb`: 1076 tests passed, 0 failed, 2 ignored; formatting, Clippy
-  (all targets, headless, `gpu-compute`) and rustdoc clean. The new incident
-  panel is covered by a GUI test, but was not inspected visually.
+Phase I of `docs/milestone-1.2.0.md` is done for the local machine, see
+`docs/performance-1.2.0-dev.md`. Before a release, still needed:
+
+- a run over several days on the recording, the agent and the collector;
+- a fleet of several physical hosts;
+- a visual inspection of the pages that were not opened yet.
+
+Gate on `cd477fe`: 1078 tests passed, 0 failed, 2 ignored; formatting, Clippy
+(all targets, headless, `gpu-compute`) and rustdoc clean. The Overview and
+Investigation pages were inspected on a virtual display.
 
 ## CI
 
