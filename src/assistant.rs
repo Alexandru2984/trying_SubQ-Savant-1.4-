@@ -443,7 +443,7 @@ pub fn single_event_incident(event: IncidentEvent) -> Incident {
         started_at_ms: event.at_ms,
         updated_at_ms: event.last_seen_ms,
         ended_at_ms: None,
-        severity: IncidentSeverity::Info,
+        severity: event.severity,
         status: crate::incident::ResolutionStatus::Open,
         title_key: event.title_key.clone(),
         summary: event.summary.clone(),
