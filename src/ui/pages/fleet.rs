@@ -27,6 +27,36 @@ fn availability_state(availability: AgentAvailability) -> Availability {
 }
 
 impl HardwareScopeApp {
+    /// Newest power reading of every source of the selected host. The values
+    /// are not added up: a CPU package already contains its cores.
+    pub(crate) fn fleet_power_text(&self) -> String {
+        let readings: Vec<String> = self
+            .fleet
+            .power
+            .iter()
+            .map(|reading| {
+                let kind = match reading.metric.as_str() {
+                    "gpu.power_watts" => "GPU",
+                    "battery.power_watts" => self.tr("power.battery"),
+                    _ => "CPU",
+                };
+                let value = match reading.watts {
+                    Some(watts) => hardwarescope::model::Unit::Watts.format(watts),
+                    None => self.tr_dynamic(&format!("common.{}", reading.availability)),
+                };
+                format!(
+                    "{kind} {}: {value}",
+                    reading.device.as_deref().unwrap_or("-")
+                )
+            })
+            .collect();
+        if readings.is_empty() {
+            self.tr("fleet.row.not_reported").to_string()
+        } else {
+            readings.join(" · ")
+        }
+    }
+
     pub(crate) fn page_fleet(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let totals = self.fleet.totals();
         let mut content = div()
@@ -273,45 +303,29 @@ impl HardwareScopeApp {
                     },
                     false,
                 ),
+                (self.tr("fleet.row.power"), self.fleet_power_text(), false),
                 (
-                    self.tr("fleet.row.energy_capability"),
+                    self.tr("fleet.row.power_age"),
                     {
-                        let capabilities: Vec<&str> = host
-                            .host
-                            .capabilities
+                        // Only readings with a value count.
+                        let newest = self
+                            .fleet
+                            .power
                             .iter()
-                            .filter(|capability| {
-                                let capability = capability.to_ascii_lowercase();
-                                capability.contains("power")
-                                    || capability.contains("battery")
-                                    || capability.contains("energy")
-                                    || capability.contains("rapl")
-                                    || capability.contains("gpu")
-                                    || capability.contains("thermal")
-                            })
-                            .map(String::as_str)
-                            .collect();
-                        if capabilities.is_empty() {
-                            self.tr("fleet.row.not_reported").to_string()
-                        } else {
-                            capabilities.join(", ")
-                        }
-                    },
-                    false,
-                ),
-                (
-                    self.tr("fleet.row.energy_freshness"),
-                    {
-                        let (age, freshness) =
-                            data_freshness(now_ms, host.host.last_telemetry_ms, 60_000);
-                        format!(
-                            "{age} ({})",
-                            match freshness {
-                                DataFreshness::Fresh => self.tr("fleet.row.fresh"),
-                                DataFreshness::Stale => self.tr("fleet.row.stale"),
-                                DataFreshness::Never => self.tr("fleet.row.no_telemetry"),
+                            .filter(|reading| reading.watts.is_some())
+                            .map(|reading| reading.timestamp_ms)
+                            .max();
+                        match data_freshness(now_ms, newest, 60_000) {
+                            (_, DataFreshness::Never) => {
+                                self.tr("fleet.row.not_reported").to_string()
                             }
-                        )
+                            (age, DataFreshness::Fresh) => {
+                                format!("{age} ({})", self.tr("fleet.row.fresh"))
+                            }
+                            (age, DataFreshness::Stale) => {
+                                format!("{age} ({})", self.tr("fleet.row.stale"))
+                            }
+                        }
                     },
                     false,
                 ),

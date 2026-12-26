@@ -133,7 +133,8 @@ Full suite: `passed=975 failed=0 ignored=2`.
 
 - Recorded power and temperature are compared around a stored incident and
   exported with it. They do not yet feed the diagnoses of the incident.
-- Fleet views do not summarize energy capabilities.
+- The fleet page shows the newest power reading of every source of a host. There
+  is no energy history or total for the fleet.
 - Numerical evaluation is a local dataset (12/12 cases), not physical
   calibration.
 
@@ -178,9 +179,7 @@ Open points:
 
 ## Next actionable step
 
-- Phase H of `docs/milestone-1.2.0.md`: summarize the energy capabilities of the
-  hosts in the fleet views.
-- Phase I: repeat the performance and endurance measurements on the audited code
+- Phase I of `docs/milestone-1.2.0.md`: repeat the performance and endurance measurements on the audited code
   and build the package.
 - Gate on `d6ddffb`: 1076 tests passed, 0 failed, 2 ignored; formatting, Clippy
   (all targets, headless, `gpu-compute`) and rustdoc clean. The new incident

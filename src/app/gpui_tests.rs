@@ -214,16 +214,38 @@ async fn fleet_remote_investigation_workflow(cx: &mut TestAppContext) {
                         boot_id: "boot-1".into(),
                         sequence: index + 1,
                         collected_at_ms: timestamp,
-                        samples: vec![MetricSample {
-                            metric: "cpu.utilization".into(),
-                            device: None,
-                            labels: BTreeMap::new(),
-                            unit: "percent".into(),
-                            value: Some(10.0 + index as f64),
-                            availability: Availability::Available,
-                            source: "test".into(),
-                            timestamp_ms: timestamp,
-                        }],
+                        samples: vec![
+                            MetricSample {
+                                metric: "cpu.utilization".into(),
+                                device: None,
+                                labels: BTreeMap::new(),
+                                unit: "percent".into(),
+                                value: Some(10.0 + index as f64),
+                                availability: Availability::Available,
+                                source: "test".into(),
+                                timestamp_ms: timestamp,
+                            },
+                            MetricSample {
+                                metric: "gpu.power_watts".into(),
+                                device: Some("card0".into()),
+                                labels: BTreeMap::new(),
+                                unit: "watts".into(),
+                                value: Some(20.0 + index as f64),
+                                availability: Availability::Available,
+                                source: "test".into(),
+                                timestamp_ms: timestamp,
+                            },
+                            MetricSample {
+                                metric: "power.average_watts".into(),
+                                device: Some("intel-rapl:0".into()),
+                                labels: BTreeMap::new(),
+                                unit: "watts".into(),
+                                value: None,
+                                availability: Availability::PermissionRestricted,
+                                source: "test".into(),
+                                timestamp_ms: timestamp,
+                            },
+                        ],
                         events: vec![hardwarescope::fleet::protocol::HostEvent {
                             kind: "test_event".into(),
                             severity: hardwarescope::fleet::protocol::EventSeverity::Info,
@@ -252,6 +274,11 @@ async fn fleet_remote_investigation_workflow(cx: &mut TestAppContext) {
     let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
     click(cx, "nav-FLT");
     click(cx, "fleet-host-0");
+    // Only measured power is shown; a source without permission says so.
+    assert_eq!(
+        app.read_with(cx, |app, _| app.fleet_power_text()),
+        "GPU card0: 24.00 W · CPU intel-rapl:0: Permission restricted"
+    );
     // The host detail distinguishes contact from telemetry and classifies the
     // age against the stale window using the loaded snapshot time.
     let (last_telemetry, loaded_at) = app.read_with(cx, |app, _| {

@@ -1017,6 +1017,39 @@ impl FleetStorage {
             .map_err(FleetStorageError::from)
     }
 
+    /// Newest power reading of every device that reported one since `since_ms`.
+    /// A device that could not be read keeps its state and has no value.
+    pub fn latest_power(
+        &self,
+        host_id: &str,
+        since_ms: u64,
+    ) -> Result<Vec<PowerReading>, FleetStorageError> {
+        let connection = self.connection();
+        // With MAX(), SQLite takes the other columns from the newest row.
+        let mut statement = connection.prepare(
+            "SELECT metric, device, value, availability, MAX(timestamp_ms)
+             FROM samples
+             WHERE host_id = ?1 AND timestamp_ms >= ?2
+               AND metric IN ('power.average_watts', 'gpu.power_watts', 'battery.power_watts')
+             GROUP BY metric, device
+             ORDER BY metric, device LIMIT 64",
+        )?;
+        let rows = statement.query_map(params![host_id, since_ms as i64], |row| {
+            let availability: String = row.get(3)?;
+            Ok(PowerReading {
+                metric: row.get(0)?,
+                device: row.get(1)?,
+                watts: row
+                    .get::<_, Option<f64>>(2)?
+                    .filter(|_| availability == "available"),
+                availability,
+                timestamp_ms: row.get::<_, i64>(4)? as u64,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(FleetStorageError::from)
+    }
+
     /// Exact aggregate for one host/metric/range.
     pub fn metric_summary(
         &self,
@@ -2136,6 +2169,16 @@ pub struct MetricSummaryRow {
     pub max: Option<f64>,
 }
 
+/// Newest power reading of one device of a host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PowerReading {
+    pub metric: String,
+    pub device: Option<String>,
+    pub watts: Option<f64>,
+    pub availability: String,
+    pub timestamp_ms: u64,
+}
+
 /// Stored notification delivery attempt.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NotificationRow {
@@ -2960,6 +3003,79 @@ mod tests {
             storage.host(HOST_A).unwrap().unwrap().status,
             HostStatus::Revoked
         );
+    }
+
+    #[test]
+    fn latest_power_keeps_the_newest_state_of_every_source() {
+        let storage = FleetStorage::in_memory().unwrap();
+        storage
+            .upsert_host(&registration("a"), HOST_A, 1, 0)
+            .unwrap();
+        let power = |metric: &str, device: &str, value: Option<f64>, state: Availability| {
+            let mut sample = batch("x", HOST_A, 1, 0).samples.remove(0);
+            sample.metric = metric.into();
+            sample.device = Some(device.into());
+            sample.unit = "watts".into();
+            sample.value = value;
+            sample.availability = state;
+            sample
+        };
+        let ingest = |sequence: u64, at_ms: u64, samples: Vec<MetricSample>| {
+            let mut batch = batch(&format!("b_{sequence}"), HOST_A, sequence, at_ms);
+            batch.samples = samples;
+            for sample in &mut batch.samples {
+                sample.timestamp_ms = at_ms;
+            }
+            storage.ingest_batch(&batch, "hash", at_ms).unwrap();
+        };
+        let ok = Availability::Available;
+        ingest(
+            1,
+            1_000,
+            vec![power("battery.power_watts", "BAT0", Some(5.0), ok)],
+        );
+        ingest(
+            2,
+            50_000,
+            vec![
+                power("gpu.power_watts", "card0", Some(30.0), ok),
+                power("gpu.power_watts", "card1", Some(9.0), ok),
+            ],
+        );
+        ingest(
+            3,
+            60_000,
+            vec![
+                power("gpu.power_watts", "card0", Some(40.0), ok),
+                power("gpu.power_watts", "card1", None, Availability::Stale),
+                power(
+                    "power.average_watts",
+                    "intel-rapl:0",
+                    None,
+                    Availability::PermissionRestricted,
+                ),
+            ],
+        );
+        let readings = storage.latest_power(HOST_A, 10_000).unwrap();
+        let seen: Vec<_> = readings
+            .iter()
+            .map(|one| {
+                (
+                    one.device.as_deref().unwrap(),
+                    one.watts,
+                    one.availability.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("card0", Some(40.0), "available"),
+                ("card1", None, "stale"),
+                ("intel-rapl:0", None, "permission_restricted"),
+            ]
+        );
+        assert!(storage.latest_power(HOST_B, 0).unwrap().is_empty());
     }
 
     #[test]

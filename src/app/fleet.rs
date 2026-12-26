@@ -14,7 +14,8 @@ use hardwarescope::fleet::evidence::{ExportOptions, InfrastructureEvidence};
 use hardwarescope::fleet::protocol::now_ms;
 use hardwarescope::fleet::report;
 use hardwarescope::fleet::storage::{
-    AnomalyRow, ContainerRow, FleetStorage, HostSummary, ServiceCheckRow, ServiceRow, StoredEvent,
+    AnomalyRow, ContainerRow, FleetStorage, HostSummary, PowerReading, ServiceCheckRow, ServiceRow,
+    StoredEvent,
 };
 use hardwarescope::history::SeriesPoint;
 
@@ -40,6 +41,8 @@ pub struct FleetUi {
     pub containers: Vec<ContainerRow>,
     pub services: Vec<ServiceRow>,
     pub checks: Vec<ServiceCheckRow>,
+    /// Newest power readings of the selected host.
+    pub power: Vec<PowerReading>,
     pub error: Option<String>,
     pub loaded_at_ms: u64,
     /// Remote investigation for the selected host, when opened.
@@ -93,6 +96,10 @@ pub enum DataFreshness {
     /// The newest observation is older than the stale window.
     Stale,
 }
+
+/// Power sources without a reading in this time before the last telemetry are
+/// not listed.
+const POWER_WINDOW_MS: u64 = 10 * 60 * 1_000;
 
 /// Human-readable age plus an explicit freshness classification.
 ///
@@ -736,6 +743,7 @@ impl FleetUi {
         self.containers.clear();
         self.services.clear();
         self.checks.clear();
+        self.power.clear();
         self.benchmarks.clear();
         self.benchmark_result = None;
         let Some(path) = self.database_path.clone() else {
@@ -795,6 +803,17 @@ impl FleetUi {
         self.containers = storage.containers(&selected).unwrap_or_default();
         self.services = storage.services(&selected).unwrap_or_default();
         self.checks = storage.service_checks(&selected).unwrap_or_default();
+        // Relative to the last telemetry, so a host that is offline still shows
+        // what it measured.
+        self.power = self
+            .selected_summary()
+            .and_then(|host| host.host.last_telemetry_ms)
+            .and_then(|last| {
+                storage
+                    .latest_power(&selected, last.saturating_sub(POWER_WINDOW_MS))
+                    .ok()
+            })
+            .unwrap_or_default();
         self.benchmarks = storage
             .benchmark_requests(Some(&selected), 100)
             .unwrap_or_default();

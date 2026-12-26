@@ -58,6 +58,9 @@ Development on `development/1.2.0`, created from the verified
   through its firmware discrepancies, and control characters to the text report.
 - Exporting an incident as an evidence bundle always failed with "duplicate
   event".
+- The fleet page listed enabled collectors as energy capabilities and showed the
+  age of any telemetry as the age of energy data. It now shows the newest power
+  reading of every source, or why it has none.
 - Interface text that bypassed localization or had no translation. Names of
   built-in workspaces, timeline entries and exported documents stay in English.
 - A metric without a value is never marked as available.
