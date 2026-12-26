@@ -2085,7 +2085,8 @@ impl HardwareScopeApp {
             inventory: Some(InventoryEvidence::from_inventory(&self.inventory)),
             sensors: Vec::new(),
             series: Vec::new(),
-            timeline: incident.events.clone(),
+            // Only for events outside of an incident; an event may occur once.
+            timeline: Vec::new(),
             incidents: vec![incident],
             anomalies,
             correlations: Vec::new(),

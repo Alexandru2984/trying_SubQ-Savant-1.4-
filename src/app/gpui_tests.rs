@@ -3007,6 +3007,39 @@ async fn health_history_compares_two_persisted_profiles(cx: &mut TestAppContext)
     }));
 }
 
+#[gpui::test]
+async fn an_exported_incident_can_be_imported(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let settings = Settings {
+        language: Language::English,
+        export_directory: Some(directory.path().to_path_buf()),
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, _| {
+        let event = hardwarescope::incident::IncidentEvent::new(
+            1_000,
+            hardwarescope::incident::EventCategory::Thermal,
+            hardwarescope::incident::IncidentSeverity::Warning,
+            "investigation.event.thermal",
+            hardwarescope::incident::Provenance::live("test"),
+        );
+        let id = app.incident_store.ingest(event).incident_id;
+        app.select_incident(&id);
+        app.export_incident_bundle();
+        let exported: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(exported.len(), 1, "{}", app.status_message);
+
+        app.incident_store = hardwarescope::incident::IncidentStore::new(8);
+        app.import_evidence_file(&exported[0]).unwrap();
+        assert_eq!(app.incident_store.get(&id).unwrap().events.len(), 1);
+    });
+}
+
 #[cfg(unix)]
 #[gpui::test]
 async fn local_inference_result_is_validated_in_the_workspace(cx: &mut TestAppContext) {

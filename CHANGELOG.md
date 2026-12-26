@@ -56,6 +56,8 @@ Development on `development/1.2.0`, created from the verified
 - The CPU temperature in a thermal correlation was shown as a percentage.
 - Security: a manipulated evidence bundle could add a script to the HTML report
   through its firmware discrepancies, and control characters to the text report.
+- Exporting an incident as an evidence bundle always failed with "duplicate
+  event".
 - Interface text that bypassed localization or had no translation. Names of
   built-in workspaces, timeline entries and exported documents stay in English.
 - A metric without a value is never marked as available.
