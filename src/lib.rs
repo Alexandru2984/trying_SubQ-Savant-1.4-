@@ -38,6 +38,7 @@ pub mod history;
 pub mod hypothesis;
 pub mod i18n;
 pub mod incident;
+pub mod incident_context;
 pub mod inventory;
 pub mod investigation;
 pub mod metrics;

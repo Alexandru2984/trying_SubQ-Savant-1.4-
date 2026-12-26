@@ -130,8 +130,8 @@ Full suite: `passed=975 failed=0 ignored=2`.
 
 ## Remaining integration gaps
 
-- Energy/thermal measurements are not yet correlated with stored incidents and
-  evidence bundles beyond the existing diagnostic sections.
+- Recorded power and temperature are compared around a stored incident and
+  exported with it. They do not yet feed the diagnoses of the incident.
 - Fleet views do not summarize energy capabilities.
 - Numerical evaluation is a local dataset (12/12 cases), not physical
   calibration.

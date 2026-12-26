@@ -76,6 +76,10 @@ Development on `development/1.2.0`, created from the verified
 
 ### Added
 
+- Recorded power and temperature around an incident
+  (`src/incident_context.rs`): the Investigation page compares the 10 minutes
+  before the incident with the time from its start on, and the evidence bundle
+  contains the energy per domain and the series that changed most.
 - Efficiency analysis (`src/efficiency.rs`): performance per watt, joules per operation, operations per joule and idle baselines with explicit missing prerequisites.
 - Energy/thermal evidence rules (`src/energy_diagnosis.rs`): sustained power change, battery capacity change and thermal recovery regression, each with abstention and no defect claim.
 - Thermal intelligence (`src/thermal.rs`): robust heating/cooling/plateau trends with sustained-change detection, observed recovery windows, and evidence-qualified throttling indicators that never infer thermal throttling from frequency alone.

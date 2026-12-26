@@ -14,7 +14,7 @@ Development branch: `development/1.2.0`.
 | E | Efficiency analysis | Implemented (core) | Joules/operation, performance per watt, idle baselines, repeatability, explicit missing prerequisites |
 | F | Explainable energy/thermal diagnostics | Implemented (core) | Versioned rules with evidence, contradictions, missing evidence, confidence and limitations |
 | G | Native GPUI workspaces | Implemented (core) | Energy, Thermal Intelligence, Battery Analytics and Efficiency Comparison with interactive charts and bounded background queries |
-| H | Integration and evaluation | Pending | Existing profile/incident/benchmark/configuration/evidence/fleet/firmware integration; deterministic numerical dataset with measured errors and diagnostic metrics |
+| H | Integration and evaluation | Partly implemented: incidents and evidence bundles; fleet views pending | Existing profile/incident/benchmark/configuration/evidence/fleet/firmware integration; deterministic numerical dataset with measured errors and diagnostic metrics |
 | I | Performance, endurance and packaging | Pending | Measurements, endurance/fault tests, full gate, pushed development branch, CI status and 1.2.0-dev artifact |
 
 ## Baseline notes

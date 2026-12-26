@@ -90,6 +90,23 @@ The GPUI page provides:
 
 Long database work remains on background workers; the page reads bounded state.
 
+## Recorded power and temperature
+
+For the selected incident, the page compares the recorded power and temperature
+metrics of two windows: the 10 minutes before the start, and the time from the
+start on, for at least 10 minutes and at most one hour. Each row shows both
+means, the peak after the start and the number of samples of each window. The
+largest changes come first.
+
+- Only recordings are used. Without a recording that covers the time, the panel
+  says so. A window without values is shown as "not recorded", never as zero.
+- A change happened at the same time as the incident. It is not its cause.
+- The values are read once, on a worker thread, when the incident is selected.
+
+An exported bundle contains the energy per measurement domain for the whole
+range and the eight power or temperature series that changed most. A long series
+keeps the minimum and maximum of each interval.
+
 ## Persistence
 
 SQLite schema v7 adds `incidents`, `incident_events`, `incident_diagnoses` and

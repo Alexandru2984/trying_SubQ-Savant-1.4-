@@ -3976,6 +3976,92 @@ impl Storage {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Measurements in an inclusive time range, oldest first. When there are
+    /// more than `limit`, the newest are returned.
+    pub fn energy_measurements_between(
+        &self,
+        start_ms: u64,
+        end_ms: u64,
+        limit: u32,
+    ) -> Result<Vec<crate::energy::Measurement>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT payload_json FROM energy_observations
+             WHERE at_ms BETWEEN ?1 AND ?2 ORDER BY at_ms DESC, id DESC LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![
+                to_sql_timestamp(start_ms)?,
+                to_sql_timestamp(end_ms)?,
+                limit
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let mut measurements = Vec::new();
+        for row in rows {
+            measurements.push(
+                crate::energy::Measurement::from_json(&row?)
+                    .map_err(|error| StorageError::InvalidEnergy(error.to_string()))?,
+            );
+        }
+        measurements.reverse();
+        Ok(measurements)
+    }
+
+    /// Recordings that overlap an inclusive time range, oldest first. One that
+    /// was interrupted has no end time and may still have samples in it.
+    pub fn sessions_between(&self, start_ms: u64, end_ms: u64) -> Result<Vec<i64>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id FROM sessions
+             WHERE started_at_ms <= ?2 AND COALESCE(ended_at_ms, ?2) >= ?1
+             ORDER BY started_at_ms, id",
+        )?;
+        let rows = statement.query_map(
+            params![to_sql_timestamp(start_ms)?, to_sql_timestamp(end_ms)?],
+            |row| row.get(0),
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Statistics of the recorded power and temperature metrics on both sides
+    /// of an incident. The flag tells whether a row is from its start on.
+    pub fn window_stats(
+        &self,
+        window: crate::incident_context::ContextWindow,
+    ) -> Result<Vec<(String, bool, crate::incident_context::WindowStats)>, StorageError> {
+        // CROSS JOIN fixes the order: first the few matching recordings, then
+        // their samples through the time index instead of the whole table.
+        let mut statement = self.connection.prepare(
+            "SELECT samples.metric_id, samples.timestamp_ms >= ?2 AS after,
+                    COUNT(value), AVG(value), MAX(value)
+             FROM sessions CROSS JOIN samples ON samples.session_id = sessions.id
+             WHERE sessions.started_at_ms <= ?3 AND COALESCE(sessions.ended_at_ms, ?3) >= ?1
+               AND samples.timestamp_ms BETWEEN ?1 AND ?3 AND value IS NOT NULL
+               AND (metric_id LIKE '%.temperature' OR metric_id LIKE '%.power'
+                    OR metric_id LIKE '%:sensor.category.temperature:%'
+                    OR metric_id LIKE '%:sensor.category.power:%')
+             GROUP BY samples.metric_id, after",
+        )?;
+        let rows = statement.query_map(
+            params![
+                to_sql_timestamp(window.start_ms)?,
+                to_sql_timestamp(window.incident_ms)?,
+                to_sql_timestamp(window.end_ms)?
+            ],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    crate::incident_context::WindowStats {
+                        samples: row.get::<_, i64>(2)? as u64,
+                        mean: row.get(3)?,
+                        peak: row.get(4)?,
+                    },
+                ))
+            },
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     /// Load and revalidate one stored measurement.
     pub fn load_energy_measurement(
         &self,

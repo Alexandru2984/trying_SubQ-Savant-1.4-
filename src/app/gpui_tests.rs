@@ -3040,6 +3040,109 @@ async fn an_exported_incident_can_be_imported(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+async fn recorded_power_and_temperature_are_shown_and_exported_with_an_incident(
+    cx: &mut TestAppContext,
+) {
+    use hardwarescope::energy::{Measurement, MeasurementDomain, MeasurementProvenance};
+    use hardwarescope::storage::SampleRow;
+
+    const START: u64 = 6_000_000;
+    const METRIC: &str = "k10temp:sensor.category.temperature:Tctl";
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("history.sqlite3");
+    let mut storage = Storage::open(&database).unwrap();
+    let session = storage
+        .start_session("test", START - 300_000, 1_000)
+        .unwrap();
+    let samples: Vec<SampleRow> = (0..600)
+        .map(|second| SampleRow {
+            metric_id: METRIC.into(),
+            timestamp_ms: START - 300_000 + second * 1_000,
+            value: Some(if second < 300 { 50.0 } else { 90.0 }),
+        })
+        .collect();
+    storage.insert_samples(session, &samples).unwrap();
+    let measurements: Vec<Measurement> = (0..5)
+        .map(|minute| {
+            Measurement::power(
+                MeasurementDomain::cpu_package(),
+                Some(20.0),
+                START + minute * 60_000,
+                MeasurementProvenance::new("test", "test", None),
+            )
+        })
+        .collect();
+    storage.save_energy_measurements(&measurements).unwrap();
+
+    let settings = Settings {
+        language: Language::English,
+        export_directory: Some(directory.path().to_path_buf()),
+        ..Settings::default()
+    };
+    let (app, cx) = cx.add_window_view(|_, cx| test_app(settings, Snapshot::default(), cx));
+    app.update(cx, |app, cx| {
+        app.storage = Some(storage);
+        app.database_path = database;
+        app.view.page = Page::Investigation;
+        let change = app
+            .incident_store
+            .ingest(hardwarescope::incident::IncidentEvent::new(
+                START,
+                hardwarescope::incident::EventCategory::Thermal,
+                hardwarescope::incident::IncidentSeverity::Warning,
+                "investigation.event.thermal",
+                hardwarescope::incident::Provenance::live("test"),
+            ));
+        app.select_incident(&change.incident_id);
+        cx.notify();
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while app.read_with(cx, |app, _| {
+        app.investigation.context.state == query::QueryState::Loading
+    }) {
+        app.update(cx, |app, cx| {
+            app.poll(cx);
+        });
+        assert!(std::time::Instant::now() < deadline, "context not loaded");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    app.read_with(cx, |app, _| {
+        let rows = &app.investigation.context_rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].change(), Some(40.0));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("incident-context").is_some());
+
+    app.update(cx, |app, _| app.export_incident_bundle());
+    let status = app.read_with(cx, |app, _| app.status_message.clone());
+    let file = std::fs::read_dir(directory.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "hseb")
+        })
+        .unwrap_or_else(|| panic!("no exported bundle: {status}"));
+    let bundle =
+        hardwarescope::evidence::EvidenceBundle::from_bytes(&std::fs::read(file).unwrap()).unwrap();
+    let energy = bundle.payload.diagnostics.unwrap().energy.unwrap();
+    assert_eq!(energy.domains[0].average_power_watts, Some(20.0));
+    assert_eq!(bundle.payload.series.len(), 1);
+    assert_eq!(bundle.payload.series[0].metric_id, METRIC);
+    // Constant values are reduced to one point per interval.
+    let points = &bundle.payload.series[0].points;
+    assert!(
+        points.len() > 100 && points.len() <= 600,
+        "{}",
+        points.len()
+    );
+    assert_eq!(points.first().unwrap().value, Some(50.0));
+    assert_eq!(points.last().unwrap().value, Some(90.0));
+}
+
 #[cfg(unix)]
 #[gpui::test]
 async fn local_inference_result_is_validated_in_the_workspace(cx: &mut TestAppContext) {

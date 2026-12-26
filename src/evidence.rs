@@ -1078,6 +1078,21 @@ fn sanitize_text(text: &str, privacy: BundlePrivacy) -> String {
     value
 }
 
+fn energy_domain_text(profile: &crate::energy_profile::EnergyDomainProfile) -> String {
+    use crate::model::Unit;
+    let value = |unit: Unit, value: Option<f64>| {
+        value.map_or_else(|| "unavailable".to_string(), |value| unit.format(value))
+    };
+    format!(
+        "{} · mean {} · peak {} · energy {} · coverage {}",
+        profile.domain.slug(),
+        value(Unit::Watts, profile.average_power_watts),
+        value(Unit::Watts, profile.peak_power_watts),
+        value(Unit::Joules, profile.integrated_energy_joules),
+        Unit::Percent.format(profile.coverage_percent)
+    )
+}
+
 fn validate_energy(energy: &crate::energy_profile::EnergyProfileSet) -> Result<(), EvidenceError> {
     if energy.domains.len() > 64 {
         return Err(EvidenceError::Invalid(
@@ -1649,6 +1664,9 @@ impl EvidenceBundle {
                     energy.domains.len(),
                     energy.aggregation
                 );
+                for domain in &energy.domains {
+                    let _ = writeln!(output, "  {}", energy_domain_text(domain));
+                }
             }
             if let Some(evaluation) = &diagnostics.evaluation {
                 let _ = writeln!(
@@ -1806,6 +1824,12 @@ impl EvidenceBundle {
                     energy.domains.len(),
                     energy.aggregation
                 ));
+                for domain in &energy.domains {
+                    rows.push_str(&format!(
+                        "<p class=mono>{}</p>",
+                        escape_html(&energy_domain_text(domain))
+                    ));
+                }
             }
             if let Some(evaluation) = &diagnostics.evaluation {
                 rows.push_str(&format!(
@@ -2596,6 +2620,42 @@ mod tests {
             transition_uncertain_end_ms: None,
         });
         assert!(firmware.validate().is_err());
+    }
+
+    #[test]
+    fn energy_domains_are_reported_and_escaped() {
+        use crate::energy::{Measurement, MeasurementDomain, MeasurementProvenance};
+
+        let measurements: Vec<Measurement> = [0, 60_000]
+            .into_iter()
+            .map(|at_ms| {
+                Measurement::power(
+                    MeasurementDomain::gpu("<b>card0</b>"),
+                    Some(20.0),
+                    at_ms,
+                    MeasurementProvenance::new("test", "test", None),
+                )
+            })
+            .collect();
+        let profiles = crate::energy_profile::build_energy_profiles(&measurements, 60_000);
+        let bundle = EvidenceBundle::new(
+            EvidencePayload {
+                diagnostics: Some(DiagnosticEvidence::default().with_energy(&profiles)),
+                ..EvidencePayload::default()
+            },
+            0,
+            "1.2.0",
+            BundlePrivacy::default(),
+        )
+        .unwrap();
+        let text = bundle.render_text();
+        assert!(
+            text.contains("mean 20.00 W · peak 20.00 W · energy 1200 J · coverage 100.0 %"),
+            "{text}"
+        );
+        let html = bundle.render_html();
+        assert!(html.contains("&lt;b&gt;card0"));
+        assert!(!html.contains("<b>card0"));
     }
 
     #[test]

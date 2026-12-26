@@ -5,6 +5,7 @@ use hardwarescope::assistant::AssistantQuestion;
 use hardwarescope::incident::{EvidenceClass, Incident, IncidentSeverity, ResolutionStatus};
 
 use super::*;
+use crate::app::query::QueryState;
 
 impl HardwareScopeApp {
     fn investigation_status_text(&self, status: ResolutionStatus) -> &'static str {
@@ -964,6 +965,7 @@ impl HardwareScopeApp {
             .child(section_title(theme, self.tr("investigation.timeline")))
             .child(events)
             .child(self.hypotheses_panel(theme, cx))
+            .child(self.incident_context_panel(theme))
             .child(self.firmware_context_panel(theme))
             .into_any_element()
     }
@@ -1105,6 +1107,69 @@ impl HardwareScopeApp {
 
     /// Firmware observations and imported metadata associated with the
     /// selected incident, kept distinct by source and observation domain.
+    /// Recorded power and temperature before the incident and from its start on.
+    fn incident_context_panel(&self, theme: &Theme) -> impl IntoElement {
+        let unavailable = || self.tr("investigation.context_no_value").to_string();
+        let rows: Vec<_> = self
+            .investigation
+            .context_rows
+            .iter()
+            .take(12)
+            .map(|row| {
+                let mean = |stats: Option<hardwarescope::incident_context::WindowStats>| {
+                    stats.map_or_else(unavailable, |stats| row.unit.format(stats.mean))
+                };
+                let peak = row
+                    .after
+                    .map_or_else(unavailable, |stats| row.unit.format(stats.peak));
+                div()
+                    .text_size(px(10.0))
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(format!(
+                        "{} · {} → {} · {} {} · n={}/{}",
+                        row.label(),
+                        mean(row.before),
+                        mean(row.after),
+                        self.tr("investigation.context_peak"),
+                        peak,
+                        row.before.map_or(0, |stats| stats.samples),
+                        row.after.map_or(0, |stats| stats.samples),
+                    )))
+            })
+            .collect();
+        let state = match &self.investigation.context.state {
+            QueryState::Loading => Some(self.tr("common.loading").to_string()),
+            QueryState::Failed(error) => Some(error.clone()),
+            QueryState::Idle | QueryState::Empty => {
+                Some(self.tr("investigation.context_none").to_string())
+            }
+            QueryState::Ready => None,
+        };
+        panel(theme)
+            .debug_selector(|| "incident-context".into())
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section_title(theme, self.tr("investigation.context")))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(theme.text_faint)
+                    .child(self.tr("investigation.context_hint")),
+            )
+            .when_some(state, |this, state| {
+                this.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(theme.text_faint)
+                        .child(state),
+                )
+            })
+            .children(rows)
+    }
+
     fn firmware_context_panel(&self, theme: &Theme) -> impl IntoElement {
         let observations: Vec<_> = self
             .investigation

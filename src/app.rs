@@ -363,6 +363,9 @@ pub(crate) struct InvestigationUi {
     pub local_result: Option<Result<GroundedDraft, String>>,
     pub benchmark_window: Option<BenchmarkWindowView>,
     pub benchmark_pending: Option<(i64, u64, u64, String)>,
+    /// Recorded power and temperature around the selected incident.
+    pub context: query::Query<Vec<hardwarescope::incident_context::ContextRow>>,
+    pub context_rows: Vec<hardwarescope::incident_context::ContextRow>,
     pub firmware_context: Vec<hardwarescope::firmware::FirmwareObservation>,
     pub firmware_imports: Vec<hardwarescope::firmware::ImportedFirmwareDocument>,
     pub firmware_discrepancies: Vec<hardwarescope::firmware::DiscrepancyRow>,
@@ -391,6 +394,8 @@ impl InvestigationUi {
             local_result: None,
             benchmark_window: None,
             benchmark_pending: None,
+            context: query::Query::default(),
+            context_rows: Vec::new(),
             firmware_context: Vec::new(),
             firmware_imports: Vec::new(),
             firmware_discrepancies: Vec::new(),
@@ -1243,6 +1248,9 @@ impl HardwareScopeApp {
         if self.energy.poll() {
             changed = true;
         }
+        if self.poll_incident_context() {
+            changed = true;
+        }
         if self.battery.poll() {
             changed = true;
         }
@@ -1293,6 +1301,45 @@ impl HardwareScopeApp {
         self.investigation.assistant_answer = None;
         self.investigation.local_result = None;
         self.refresh_firmware_context();
+        self.request_incident_context();
+    }
+
+    /// Read the recorded power and temperature around the selected incident on
+    /// a worker thread.
+    fn request_incident_context(&mut self) {
+        use hardwarescope::incident_context::{ContextWindow, load_rows};
+
+        self.investigation.context.cancel();
+        self.investigation.context_rows.clear();
+        let Some(incident) = self
+            .investigation
+            .selected_incident
+            .as_ref()
+            .and_then(|id| self.incident_store.get(id))
+        else {
+            return;
+        };
+        if self.storage.is_none() {
+            return;
+        }
+        let window = ContextWindow::of(incident);
+        self.investigation
+            .context
+            .request(self.database_path.clone(), move |path, _| {
+                Storage::open_read_only(path)
+                    .and_then(|storage| load_rows(&storage, window))
+                    .map_err(|error| error.to_string())
+            });
+    }
+
+    /// Take a finished context query. Returns true when the UI changed.
+    fn poll_incident_context(&mut self) -> bool {
+        match self.investigation.context.poll(Vec::is_empty) {
+            query::Polled::Unchanged => return false,
+            query::Polled::Failed => {}
+            query::Polled::Loaded(rows) => self.investigation.context_rows = rows,
+        }
+        true
     }
 
     /// Load firmware observations and imported metadata that overlap the
@@ -2079,12 +2126,32 @@ impl HardwareScopeApp {
         let diagnostic_report = hardwarescope::diagnosis::evaluate(
             &hardwarescope::diagnosis::EvidenceInput::new(&self.snapshot, &diagnostic_profiles),
         );
-        let diagnostics = (!diagnostic_report.findings.is_empty())
-            .then(|| DiagnosticEvidence::from_report(&diagnostic_report));
+        let window = hardwarescope::incident_context::ContextWindow::of(&incident);
+        let recorded = match self.storage.as_ref().map(|storage| {
+            Ok::<_, hardwarescope::storage::StorageError>((
+                hardwarescope::incident_context::load_energy(storage, window)?,
+                hardwarescope::incident_context::load_series(storage, window)?,
+            ))
+        }) {
+            Some(Ok(recorded)) => recorded,
+            Some(Err(error)) => {
+                self.status_message = format!("{} {error}", self.tr("history.export_failed"));
+                return;
+            }
+            None => (None, Vec::new()),
+        };
+        let (energy, series) = recorded;
+        let diagnostics = (!diagnostic_report.findings.is_empty() || energy.is_some()).then(|| {
+            let evidence = DiagnosticEvidence::from_report(&diagnostic_report);
+            match &energy {
+                Some(energy) => evidence.with_energy(energy),
+                None => evidence,
+            }
+        });
         let payload = EvidencePayload {
             inventory: Some(InventoryEvidence::from_inventory(&self.inventory)),
             sensors: Vec::new(),
-            series: Vec::new(),
+            series,
             // Only for events outside of an incident; an event may occur once.
             timeline: Vec::new(),
             incidents: vec![incident],
@@ -2095,6 +2162,7 @@ impl HardwareScopeApp {
             limitations: vec![
                 "Correlations are temporal, not causal".to_string(),
                 "Statistical anomalies are relative to configured baselines, not hardware safety limits".to_string(),
+                "Recorded power and temperature cover the time around the incident; a change is not its cause".to_string(),
             ],
             provenance,
             firmware,

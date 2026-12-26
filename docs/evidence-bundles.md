@@ -19,6 +19,8 @@ change system configuration.
 - Payload: optional hardware summary, sensor definitions, metric series,
   timeline events, incidents, anomalies, correlations, diagnoses, collector
   capabilities, limitations and provenance.
+- The timeline holds only events that belong to no incident of the bundle. An
+  event that occurs twice makes the bundle invalid.
 
 The digests detect accidental corruption or payload tampering, including a
 modified, missing or unexpected section. Version 2 hashes each section with a
