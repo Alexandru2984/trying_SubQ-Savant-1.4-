@@ -545,7 +545,7 @@ impl HardwareScopeApp {
             .inventory
             .network
             .iter()
-            .filter(|interface| !interface.virtual_interface)
+            .filter(|interface| !interface.virtual_interface && interface.kind != "loopback")
             .map(|interface| interface.name.as_str())
             .collect();
         let drivers: Vec<String> = self

@@ -63,6 +63,7 @@ Development on `development/1.2.0`, created from the verified
   reading of every source, or why it has none.
 - Every start could report "Network errors during traffic" for errors counted
   since the system booted. Only errors since the previous sample count now.
+- The hardware summary counted the loopback as a physical interface.
 - Interface text that bypassed localization or had no translation. Names of
   built-in workspaces, timeline entries and exported documents stay in English.
 - A metric without a value is never marked as available.
