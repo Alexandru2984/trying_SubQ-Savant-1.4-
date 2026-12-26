@@ -3111,19 +3111,25 @@ async fn recorded_power_and_temperature_are_shown_and_exported_with_an_incident(
     app.update(cx, |app, cx| {
         app.storage = Some(storage);
         app.database_path = database;
-        app.view.page = Page::Investigation;
-        let change = app
-            .incident_store
-            .ingest(hardwarescope::incident::IncidentEvent::new(
+        // Saved by an earlier run and selected by the start, without a click.
+        let incident = hardwarescope::assistant::single_event_incident(
+            hardwarescope::incident::IncidentEvent::new(
                 START,
                 hardwarescope::incident::EventCategory::Thermal,
                 hardwarescope::incident::IncidentSeverity::Warning,
                 "investigation.event.thermal",
                 hardwarescope::incident::Provenance::live("test"),
-            ));
-        app.select_incident(&change.incident_id);
+            ),
+        );
+        app.save_incident(&incident);
+        app.restore_incidents();
         cx.notify();
     });
+    click(cx, "nav-INV");
+    assert_eq!(
+        app.read_with(cx, |app, _| app.view.page),
+        Page::Investigation
+    );
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while app.read_with(cx, |app, _| {
         app.investigation.context.state == query::QueryState::Loading

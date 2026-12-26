@@ -3011,6 +3011,12 @@ impl HardwareScopeApp {
             self.energy.request(self.database_path.clone());
             self.battery.request(self.database_path.clone());
         }
+        if page == Page::Investigation {
+            // An incident can be selected without a click after a start, and an
+            // open incident grows.
+            self.refresh_firmware_context();
+            self.request_incident_context();
+        }
         if page == Page::Topology {
             self.reload_topology_history();
         }
