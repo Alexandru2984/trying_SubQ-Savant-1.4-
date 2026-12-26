@@ -61,6 +61,8 @@ Development on `development/1.2.0`, created from the verified
 - The fleet page listed enabled collectors as energy capabilities and showed the
   age of any telemetry as the age of energy data. It now shows the newest power
   reading of every source, or why it has none.
+- Every start could report "Network errors during traffic" for errors counted
+  since the system booted. Only errors since the previous sample count now.
 - Interface text that bypassed localization or had no translation. Names of
   built-in workspaces, timeline entries and exported documents stay in English.
 - A metric without a value is never marked as available.

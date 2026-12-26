@@ -2521,7 +2521,7 @@ impl HardwareScopeApp {
         }
 
         // Cross-domain correlations are logged once while they remain active.
-        let correlations = hardwarescope::correlation::correlate(&snapshot);
+        let correlations = hardwarescope::correlation::correlate(&self.snapshot, &snapshot);
         let active: std::collections::HashSet<&'static str> = correlations
             .iter()
             .map(|observation| observation.id)

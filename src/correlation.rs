@@ -71,21 +71,35 @@ fn max_storage_utilization(snapshot: &Snapshot) -> Option<f64> {
         .reduce(f64::max)
 }
 
-fn network_errors(snapshot: &Snapshot) -> u64 {
+/// Errors and drops since the previous snapshot. The kernel counts from the
+/// start of the interface, so a new interface or a counter that went back says
+/// nothing about this interval.
+fn new_network_errors(previous: &Snapshot, snapshot: &Snapshot) -> u64 {
+    let increase = |before: Option<u64>, now: Option<u64>| {
+        now.zip(before)
+            .map_or(0, |(now, before)| now.saturating_sub(before))
+    };
     snapshot
         .networks
         .iter()
-        .map(|interface| {
-            interface.rx_errors.unwrap_or(0)
-                + interface.tx_errors.unwrap_or(0)
-                + interface.rx_dropped.unwrap_or(0)
-                + interface.tx_dropped.unwrap_or(0)
+        .filter_map(|now| {
+            let before = previous
+                .networks
+                .iter()
+                .find(|interface| interface.name == now.name)?;
+            Some(
+                increase(before.rx_errors, now.rx_errors)
+                    + increase(before.tx_errors, now.tx_errors)
+                    + increase(before.rx_dropped, now.rx_dropped)
+                    + increase(before.tx_dropped, now.tx_dropped),
+            )
         })
         .sum()
 }
 
-/// Evidence-based cross-domain screening over one snapshot.
-pub fn correlate(snapshot: &Snapshot) -> Vec<CorrelationObservation> {
+/// Evidence-based cross-domain screening over one snapshot. The previous one is
+/// needed for counters without a reported increase.
+pub fn correlate(previous: &Snapshot, snapshot: &Snapshot) -> Vec<CorrelationObservation> {
     let mut observations = Vec::new();
     let cpu_usage = snapshot.cpu.total_usage_percent;
     let cpu_temperature = max_cpu_temperature(snapshot);
@@ -181,7 +195,7 @@ pub fn correlate(snapshot: &Snapshot) -> Vec<CorrelationObservation> {
         });
     }
 
-    let errors = network_errors(snapshot);
+    let errors = new_network_errors(previous, snapshot);
     let traffic: f64 = snapshot
         .networks
         .iter()
@@ -235,6 +249,19 @@ mod tests {
         }
     }
 
+    /// An interface with traffic and a total of `errors` since its start.
+    fn with_errors(errors: u64) -> Snapshot {
+        Snapshot {
+            networks: vec![NetworkSample {
+                name: "eth0".to_string(),
+                rx_bytes_per_sec: Some(2048.0),
+                rx_errors: Some(errors),
+                ..NetworkSample::default()
+            }],
+            ..Snapshot::default()
+        }
+    }
+
     fn busy_snapshot() -> Snapshot {
         Snapshot {
             cpu: CpuSample {
@@ -275,7 +302,7 @@ mod tests {
 
     #[test]
     fn sustained_evidence_produces_correlations() {
-        let observations = correlate(&busy_snapshot());
+        let observations = correlate(&with_errors(1), &busy_snapshot());
         let ids: Vec<&str> = observations.iter().map(|o| o.id).collect();
         for expected in [
             "correlation.cpu_thermal_throttle",
@@ -301,7 +328,7 @@ mod tests {
             },
             ..Snapshot::default()
         };
-        assert!(correlate(&snapshot).is_empty());
+        assert!(correlate(&Snapshot::default(), &snapshot).is_empty());
 
         // High CPU and temperature without an explicit throttle counter.
         let snapshot = Snapshot {
@@ -313,7 +340,7 @@ mod tests {
             ..Snapshot::default()
         };
         assert!(
-            !correlate(&snapshot)
+            !correlate(&Snapshot::default(), &snapshot)
                 .iter()
                 .any(|o| o.id == "correlation.cpu_thermal_throttle")
         );
@@ -333,7 +360,7 @@ mod tests {
             ..Snapshot::default()
         };
         assert!(
-            !correlate(&snapshot)
+            !correlate(&Snapshot::default(), &snapshot)
                 .iter()
                 .any(|o| o.id == "correlation.cpu_thermal_throttle")
         );
@@ -354,10 +381,28 @@ mod tests {
             },
             ..Snapshot::default()
         };
-        let observations = correlate(&snapshot);
+        let observations = correlate(&Snapshot::default(), &snapshot);
         let evidence = &observations[0].evidence;
         assert_eq!(evidence[0].1, "99.0 %");
         assert_eq!(evidence[1].1, "95.0 °C");
+    }
+
+    #[test]
+    fn only_new_network_errors_are_an_observation() {
+        let found = |previous: &Snapshot, now: &Snapshot| {
+            correlate(previous, now)
+                .into_iter()
+                .find(|o| o.id == "correlation.network_errors")
+                .map(|o| o.evidence[0].1.clone())
+        };
+        assert_eq!(
+            found(&with_errors(3), &with_errors(5)).as_deref(),
+            Some("2")
+        );
+        // Errors from before the start, a new interface and a counter reset.
+        assert_eq!(found(&with_errors(5), &with_errors(5)), None);
+        assert_eq!(found(&Snapshot::default(), &with_errors(5)), None);
+        assert_eq!(found(&with_errors(9), &with_errors(5)), None);
     }
 
     #[test]
@@ -371,7 +416,7 @@ mod tests {
             ..Snapshot::default()
         };
         assert!(
-            !correlate(&snapshot)
+            !correlate(&with_errors(1), &snapshot)
                 .iter()
                 .any(|o| o.id == "correlation.network_errors")
         );
